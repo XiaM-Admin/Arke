@@ -1327,12 +1327,19 @@ pub(crate) fn open_session_windows(
             let opened = cx.update(|cx| {
                 let path = saved.first_folder().cloned()?;
                 let restored = saved.place.and_then(|p| restored_bounds(p, cx));
+                // No place saved for it: it opens centered at the remembered size.
+                let size = restored
+                    .is_none()
+                    .then(|| settings::SettingsStore::global(cx).read(cx).settings.window)
+                    .flatten()
+                    .map(|p| (p.width, p.height));
                 let start = WindowStart {
                     path,
                     default: false,
                     session: Some(saved.session),
                     bounds: restored.map(|r| r.bounds),
                     display: restored.and_then(|r| r.display),
+                    size,
                     focus: false,
                 };
                 open_workspace_window(cx, &services, start, None, Instant::now(), None)
@@ -2117,6 +2124,33 @@ impl Asked {
     }
 }
 
+/// What a window not placed by the session opens with: the remembered place if it fits a screen,
+/// else centered at the remembered size.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the fields of `WindowStart`, passed through"
+)]
+fn window_start(
+    cx: &App,
+    path: PathBuf,
+    default: bool,
+    session: Option<settings::Session>,
+    place: Option<settings::WindowPlace>,
+    remembered_size: Option<(f32, f32)>,
+    focus: bool,
+) -> WindowStart {
+    let restored = place.and_then(|p| restored_bounds(p, cx));
+    WindowStart {
+        path,
+        default,
+        session,
+        bounds: restored.map(|r| r.bounds),
+        display: restored.and_then(|r| r.display),
+        size: restored.is_none().then_some(remembered_size).flatten(),
+        focus,
+    }
+}
+
 /// Opens a window on what was `asked` for, or where "New windows open to" says. The first window
 /// with "Last tabs" brings back the last session, also when something was asked for: that opens
 /// as a tab of the window used last in single window mode, else in a window of its own in front of
@@ -2133,7 +2167,7 @@ fn open_explorer_window(
     // touch locations that might block. No path given: if settings say "last location/last tabs",
     // open there (switching once settings finish loading).
     let first_window = cx.windows().is_empty();
-    let (last, mut sessions, pinned, place, single_window, loaded) = {
+    let (last, mut sessions, pinned, place, remembered_size, single_window, loaded) = {
         let store = settings::SettingsStore::global(cx).read(cx);
         let start = update::start_location(store.settings.start_location);
         let last =
@@ -2160,10 +2194,13 @@ fn open_explorer_window(
             .then(|| store.settings.last_pinned_tabs())
             .filter(|s| !s.tabs.is_empty());
         // Window position: the first window uses the last one; later windows are centered instead
-        // of stacking.
+        // of stacking. Every window keeps the remembered size, though: a second window opens the
+        // size the window was last resized to, not the default again.
+        let remembered = (bench.is_none()).then_some(store.settings.window).flatten();
         let place = (first_window && bench.is_none())
-            .then_some(store.settings.window)
+            .then_some(remembered)
             .flatten();
+        let remembered_size = remembered.map(|p| (p.width, p.height));
         if store.loaded {
             update::start_handled();
         }
@@ -2172,6 +2209,7 @@ fn open_explorer_window(
             sessions,
             pinned,
             place,
+            remembered_size,
             store.settings.single_window,
             store.loaded,
         )
@@ -2187,15 +2225,7 @@ fn open_explorer_window(
             Target::Folder(path) => path.clone(),
             Target::Home | Target::RecycleBin => home_folder(),
         };
-        let restored = place.and_then(|p| restored_bounds(p, cx));
-        let start = WindowStart {
-            path,
-            default: false,
-            session: None,
-            bounds: restored.map(|r| r.bounds),
-            display: restored.and_then(|r| r.display),
-            focus: true,
-        };
+        let start = window_start(cx, path, false, None, place, remembered_size, true);
         let wait_for_session = first_window && !loaded && bench.is_none();
         let handle = open_workspace_window(cx, services, start, bench, started_at, received)?;
         let _ = handle.update(cx, |workspace, window, cx| {
@@ -2221,15 +2251,15 @@ fn open_explorer_window(
         .or_else(|| front.as_ref().and_then(|w| w.first_folder().cloned()))
         .unwrap_or_else(home_folder);
     let place = front.as_ref().and_then(|w| w.place).or(place);
-    let restored = place.and_then(|p| restored_bounds(p, cx));
-    let start = WindowStart {
+    let start = window_start(
+        cx,
         path,
-        default: start_default,
-        session: front.map(|w| w.session),
-        bounds: restored.map(|r| r.bounds),
-        display: restored.and_then(|r| r.display),
-        focus: true,
-    };
+        start_default,
+        front.map(|w| w.session),
+        place,
+        remembered_size,
+        true,
+    );
     let handle = open_workspace_window(cx, services, start, bench, started_at, received)?;
     if let Some(asked) = as_tab {
         let _ = handle.update(cx, |workspace, window, cx| {
@@ -2262,6 +2292,7 @@ pub(crate) fn open_moved_tab_window(
         session: None,
         bounds: Some(WindowBounds::Windowed(bounds)),
         display,
+        size: None,
         focus: true,
     };
     let handle = open_workspace_window(cx, services, start, None, Instant::now(), None)?;
@@ -2278,10 +2309,14 @@ struct WindowStart {
     default: bool,
     /// Tabs to restore (the first opens on `path`).
     session: Option<settings::Session>,
-    /// `None`: centered, at the default size.
+    /// `None`: centered, at `size` or the default size.
     bounds: Option<WindowBounds>,
     /// The screen `bounds` are on; `None`: the main one.
     display: Option<gpui::DisplayId>,
+    /// The size in logical pixels to open at when `bounds` is `None`, `(width, height)`; the
+    /// remembered window size, so a second window opens the size the first was resized to.
+    /// `None`: the default size. A size smaller than the window's minimum grows to it.
+    size: Option<(f32, f32)>,
     /// Takes the foreground; the other windows of a restored session open behind.
     focus: bool,
 }
@@ -2296,7 +2331,19 @@ fn open_workspace_window(
 ) -> Option<gpui::WindowHandle<Workspace>> {
     let services = services.clone();
     let window_bounds = start.bounds.unwrap_or_else(|| {
-        WindowBounds::Windowed(Bounds::centered(None, default_window_size(cx), cx))
+        // The remembered size (a second window opens the size the window was resized to), else
+        // the default one; always centered.
+        let size = start.size.map_or_else(
+            || default_window_size(cx),
+            |(width, height)| {
+                let (min_w, min_h) = (
+                    f32::from(theme::scaled_px(720.)),
+                    f32::from(theme::scaled_px(480.)),
+                );
+                gpui::size(px(width.max(min_w)), px(height.max(min_h)))
+            },
+        );
+        WindowBounds::Windowed(Bounds::centered(None, size, cx))
     });
     let opened = cx.open_window(
         WindowOptions {
