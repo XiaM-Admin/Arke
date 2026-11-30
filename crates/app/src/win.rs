@@ -34,6 +34,7 @@ use windows::core::{GUID, Interface, PCWSTR};
 
 use crate::shell::{
     ClipboardFiles, CloudPin, FileOp, KnownFolder, OpOutcome, Place, PlaceKind, Shell, ShellError,
+    VideoEvent, VideoOpenOptions, VideoPlayerHandle,
 };
 use crate::win_fileops;
 
@@ -1171,6 +1172,15 @@ impl Shell for WinShell {
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::thumb_host::video_thumbnail(path, max_side)
             .map_err(|e| ShellError::Host(e.to_string()))
+    }
+
+    fn open_video_player(
+        &self,
+        path: &Path,
+        options: VideoOpenOptions,
+    ) -> Result<(Box<dyn VideoPlayerHandle>, flume::Receiver<VideoEvent>), ShellError> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        crate::video_host::open(path, &options)
     }
 
     fn shell_menu(

@@ -112,6 +112,7 @@ mod update;
 mod update_quiet;
 mod update_route;
 mod update_sig;
+mod video_host;
 mod whats_new;
 mod win;
 mod win_bin_evict;
@@ -145,6 +146,8 @@ mod win_purge;
 mod win_recycle;
 mod win_registry;
 mod win_takeover;
+#[cfg(not(test))]
+mod win_video;
 mod win_viewsite;
 mod win_virtual_drop;
 mod workspace;
@@ -425,7 +428,7 @@ fn main() -> std::process::ExitCode {
     reason = "Startup order (args, handoff to the resident process, window, settings-driven pieces) reads best top to bottom in one place"
 )]
 fn app_main(mut args: Args) {
-    if run_shell_host() || run_thumb_host() {
+    if run_shell_host() || run_thumb_host() || run_video_host() {
         return;
     }
     // Launched by the old version (auto-update): wait for it to exit before taking over residency.
@@ -1718,6 +1721,19 @@ fn run_thumb_host() -> bool {
         return false;
     }
     thumb_host::run();
+    true
+}
+
+/// `arke.exe --video-host`: the Quick Look player process. No window, no residency or settings;
+/// only plays the file Arke asks for and pushes its frames back.
+fn run_video_host() -> bool {
+    if std::env::args_os()
+        .nth(1)
+        .is_none_or(|a| a != video_host::HOST_ARG)
+    {
+        return false;
+    }
+    video_host::run();
     true
 }
 

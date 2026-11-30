@@ -6996,6 +6996,14 @@ sidebar.duplicate_tab:
   es: Duplicar pestaña
   pt-BR: Duplicar guia
   ja: タブを複製
+sidebar.compare_tab_files:
+  en: Compare tab files
+  zh-TW: 分頁檔案比對
+  zh-CN: 标签页文件比对
+  de: Dateien mit Registerkarte vergleichen
+  es: Comparar archivos de pestaña
+  pt-BR: Comparar arquivos da guia
+  ja: タブのファイルを比較
 sidebar.close_other_tabs:
   en: Close other tabs
   zh-TW: 關閉其他分頁
@@ -7404,6 +7412,14 @@ preview.dimensions:
   es: Dimensiones
   pt-BR: Dimensões
   ja: サイズ
+preview.duration:
+  en: Duration
+  zh-TW: 長度
+  zh-CN: 时长
+  de: Dauer
+  es: Duración
+  pt-BR: Duração
+  ja: 長さ
 preview.nothing_selected:
   en: Select an item to preview it
   zh-TW: "選取要預覽的項目"
@@ -9149,6 +9165,71 @@ preview.next_item:
   es: Elemento siguiente
   pt-BR: Próximo item
   ja: 次の項目
+preview.ql_key_play:
+  en: Play / pause
+  zh-TW: 播放／暫停
+  zh-CN: 播放/暂停
+  de: Wiedergabe / Pause
+  es: Reproducir / pausar
+  pt-BR: Reproduzir / pausar
+  ja: 再生 / 一時停止
+preview.ql_key_seek:
+  en: Seek
+  zh-TW: 跳轉
+  zh-CN: 跳转
+  de: Spulen
+  es: Desplazar
+  pt-BR: Avançar / voltar
+  ja: シーク
+# Quick Look's video controls
+preview.video_play:
+  en: Play
+  zh-TW: 播放
+  zh-CN: 播放
+  de: Wiedergeben
+  es: Reproducir
+  pt-BR: Reproduzir
+  ja: 再生
+preview.video_pause:
+  en: Pause
+  zh-TW: 暫停
+  zh-CN: 暂停
+  de: Pause
+  es: Pausar
+  pt-BR: Pausar
+  ja: 一時停止
+preview.video_replay:
+  en: Replay
+  zh-TW: 重新播放
+  zh-CN: 重新播放
+  de: Erneut abspielen
+  es: Reproducir de nuevo
+  pt-BR: Reproduzir novamente
+  ja: もう一度再生
+preview.video_mute:
+  en: Mute
+  zh-TW: 靜音
+  zh-CN: 静音
+  de: Stummschalten
+  es: Silenciar
+  pt-BR: Silenciar
+  ja: ミュート
+preview.video_unmute:
+  en: Unmute
+  zh-TW: 取消靜音
+  zh-CN: 取消静音
+  de: Ton einschalten
+  es: Activar sonido
+  pt-BR: Ativar som
+  ja: ミュート解除
+preview.video_unsupported:
+  en: Cannot play this video format internally
+  zh-TW: 無法在 Arke 內播放此影片格式
+  zh-CN: 无法在 Arke 内播放此视频格式
+  de: Dieses Videoformat kann intern nicht abgespielt werden
+  es: Este formato de vídeo no se puede reproducir internamente
+  pt-BR: Este formato de vídeo não pode ser reproduzido internamente
+  ja: この動画形式は内部で再生できません
 preview.zoom_fit:
   en: Fit
   zh-TW: 符合視窗
@@ -10892,3 +10973,381 @@ access.compare:
   es: "-"
   pt-BR: "-"
   ja: "M"
+
+# ─── Tab file comparison
+tab_compare.picker_title:
+  en: Compare tab files
+  zh-TW: 分頁檔案比對
+  zh-CN: 标签页文件比对
+  de: Dateien mit Registerkarte vergleichen
+  es: Comparar archivos de pestaña
+  pt-BR: Comparar arquivos da guia
+  ja: タブのファイルを比較
+tab_compare.picker_subtitle:
+  en: "Choose another open tab to compare with %{name} (%{path})"
+  zh-TW: "選擇另一個已開啟的分頁與 %{name}（%{path}）比對"
+  zh-CN: "选择另一个已打开的标签页与 %{name}（%{path}）比对"
+  de: "Wählen Sie eine andere geöffnete Registerkarte zum Vergleich mit %{name} (%{path})"
+  es: "Elija otra pestaña abierta para comparar con %{name} (%{path})"
+  pt-BR: "Escolha outra guia aberta para comparar com %{name} (%{path})"
+  ja: "%{name}（%{path}）と比較する別の開いているタブを選択"
+tab_compare.active_tab:
+  en: Current
+  zh-TW: 目前
+  zh-CN: 当前
+  de: Aktuell
+  es: Actual
+  pt-BR: Atual
+  ja: 現在
+tab_compare.same_folder:
+  en: Same folder
+  zh-TW: 相同資料夾
+  zh-CN: 相同文件夹
+  de: Gleicher Ordner
+  es: Misma carpeta
+  pt-BR: Mesma pasta
+  ja: 同じフォルダー
+tab_compare.no_other_tabs:
+  en: No other open folder tabs are available to compare.
+  zh-TW: 沒有其他可比對的已開啟資料夾分頁。
+  zh-CN: 没有其他可用于比对的已打开文件夹标签页。
+  de: Keine weiteren geöffneten Ordner-Registerkarten zum Vergleichen verfügbar.
+  es: No hay otras pestañas de carpeta abiertas para comparar.
+  pt-BR: Não há outras guias de pasta abertas para comparar.
+  ja: 比較できる他の開いているフォルダー タブがありません。
+tab_compare.result_title:
+  en: Tab file comparison
+  zh-TW: 分頁檔案比對結果
+  zh-CN: 标签页文件比对结果
+  de: Dateivergleich zwischen Registerkarten
+  es: Comparación de archivos entre pestañas
+  pt-BR: Comparação de arquivos entre guias
+  ja: タブのファイル比較結果
+tab_compare.comparing:
+  en: Comparing files by SHA-1, MD5, and CRC32…
+  zh-TW: 正在依 SHA-1、MD5 與 CRC32 比對檔案…
+  zh-CN: 正在按 SHA-1、MD5 和 CRC32 比对文件…
+  de: Dateien werden anhand von SHA-1, MD5 und CRC32 verglichen…
+  es: Comparando archivos por SHA-1, MD5 y CRC32…
+  pt-BR: Comparando arquivos por SHA-1, MD5 e CRC32…
+  ja: SHA-1、MD5、CRC32 でファイルを比較しています…
+tab_compare.progress_files:
+  en: "%{done} / %{total} matched files"
+  zh-TW: "已比對 %{done} / %{total} 個同名檔案"
+  zh-CN: "已比对 %{done} / %{total} 个同名文件"
+  de: "%{done} / %{total} übereinstimmende Dateien"
+  es: "%{done} / %{total} archivos coincidentes"
+  pt-BR: "%{done} / %{total} arquivos correspondentes"
+  ja: "%{done} / %{total} 個の一致ファイルを比較済み"
+tab_compare.current_file:
+  en: "Hashing: %{name}"
+  zh-TW: "正在計算：%{name}"
+  zh-CN: "正在计算：%{name}"
+  de: "Berechne: %{name}"
+  es: "Calculando: %{name}"
+  pt-BR: "Calculando: %{name}"
+  ja: "ハッシュ計算中: %{name}"
+tab_compare.failed:
+  en: "Comparison failed: %{error}"
+  zh-TW: "比對失敗：%{error}"
+  zh-CN: "比对失败：%{error}"
+  de: "Vergleich fehlgeschlagen: %{error}"
+  es: "Error al comparar: %{error}"
+  pt-BR: "Falha ao comparar: %{error}"
+  ja: "比較に失敗しました: %{error}"
+tab_compare.all_same:
+  en: "All %{count} files match across SHA-1, MD5, and CRC32."
+  zh-TW: "共 %{count} 個檔案的 SHA-1、MD5 與 CRC32 皆完全一致。"
+  zh-CN: "共 %{count} 个文件的 SHA-1、MD5 和 CRC32 全部一致。"
+  de: "Alle %{count} Dateien stimmen in SHA-1, MD5 und CRC32 überein."
+  es: "Los %{count} archivos coinciden en SHA-1, MD5 y CRC32."
+  pt-BR: "Todos os %{count} arquivos coincidem em SHA-1, MD5 e CRC32."
+  ja: "全 %{count} 個のファイルの SHA-1、MD5、CRC32 が一致しました。"
+tab_compare.summary:
+  en: "%{total} files · %{same} identical · %{differs} different · %{only_left} left only · %{only_right} right only"
+  zh-TW: "共 %{total} 個檔案 · %{same} 個相同 · %{differs} 個不同 · 僅左側 %{only_left} · 僅右側 %{only_right}"
+  zh-CN: "共 %{total} 个文件 · %{same} 个相同 · %{differs} 个不同 · 仅左侧 %{only_left} · 仅右侧 %{only_right}"
+  de: "%{total} Dateien · %{same} gleich · %{differs} unterschiedlich · %{only_left} nur links · %{only_right} nur rechts"
+  es: "%{total} archivos · %{same} iguales · %{differs} distintos · %{only_left} solo izq. · %{only_right} solo der."
+  pt-BR: "%{total} arquivos · %{same} iguais · %{differs} diferentes · %{only_left} só esq. · %{only_right} só dir."
+  ja: "%{total} 件 · 一致 %{same} · 相違 %{differs} · 左のみ %{only_left} · 右のみ %{only_right}"
+tab_compare.filter_all:
+  en: "All (%{count})"
+  zh-TW: "全部 (%{count})"
+  zh-CN: "全部 (%{count})"
+  de: "Alle (%{count})"
+  es: "Todos (%{count})"
+  pt-BR: "Todos (%{count})"
+  ja: "すべて (%{count})"
+tab_compare.filter_differs:
+  en: "Different (%{count})"
+  zh-TW: "不同 (%{count})"
+  zh-CN: "内容不同 (%{count})"
+  de: "Unterschiedlich (%{count})"
+  es: "Diferentes (%{count})"
+  pt-BR: "Diferentes (%{count})"
+  ja: "相違あり (%{count})"
+tab_compare.filter_same:
+  en: "Identical (%{count})"
+  zh-TW: "相同 (%{count})"
+  zh-CN: "内容相同 (%{count})"
+  de: "Gleich (%{count})"
+  es: "Iguales (%{count})"
+  pt-BR: "Iguais (%{count})"
+  ja: "一致 (%{count})"
+tab_compare.filter_only_left:
+  en: "Left only (%{count})"
+  zh-TW: "僅左側 (%{count})"
+  zh-CN: "仅左侧 (%{count})"
+  de: "Nur links (%{count})"
+  es: "Solo izquierda (%{count})"
+  pt-BR: "Só esquerda (%{count})"
+  ja: "左のみ (%{count})"
+tab_compare.filter_only_right:
+  en: "Right only (%{count})"
+  zh-TW: "僅右側 (%{count})"
+  zh-CN: "仅右侧 (%{count})"
+  de: "Nur rechts (%{count})"
+  es: "Solo derecha (%{count})"
+  pt-BR: "Só direita (%{count})"
+  ja: "右のみ (%{count})"
+tab_compare.filter_issues:
+  en: "Skipped/Errors (%{count})"
+  zh-TW: "跳過/失敗 (%{count})"
+  zh-CN: "跳过/失败 (%{count})"
+  de: "Übersprungen/Fehler (%{count})"
+  es: "Omitidos/Errores (%{count})"
+  pt-BR: "Ignorados/Erros (%{count})"
+  ja: "スキップ/エラー (%{count})"
+tab_compare.status_same:
+  en: Identical
+  zh-TW: 內容相同
+  zh-CN: 内容相同
+  de: Gleich
+  es: Igual
+  pt-BR: Igual
+  ja: 一致
+tab_compare.status_differs:
+  en: Different
+  zh-TW: 內容不同
+  zh-CN: 内容不同
+  de: Abweichend
+  es: Diferente
+  pt-BR: Diferente
+  ja: 相違あり
+tab_compare.status_size_differs:
+  en: Size differs
+  zh-TW: 大小不同
+  zh-CN: 大小不同
+  de: Größe abweichend
+  es: Tamaño distinto
+  pt-BR: Tamanho diferente
+  ja: サイズ相違
+tab_compare.status_only_left:
+  en: Left only
+  zh-TW: 僅左側
+  zh-CN: 仅左侧
+  de: Nur links
+  es: Solo izquierda
+  pt-BR: Só esquerda
+  ja: 左のみ
+tab_compare.status_only_right:
+  en: Right only
+  zh-TW: 僅右側
+  zh-CN: 仅右侧
+  de: Nur rechts
+  es: Solo derecha
+  pt-BR: Só direita
+  ja: 右のみ
+tab_compare.status_cloud:
+  en: Cloud only
+  zh-TW: 僅雲端
+  zh-CN: 仅云端
+  de: Nur Cloud
+  es: Solo en la nube
+  pt-BR: Só na nuvem
+  ja: クラウドのみ
+tab_compare.status_error:
+  en: Unreadable
+  zh-TW: 讀取失敗
+  zh-CN: 读取失败
+  de: Nicht lesbar
+  es: Ilegible
+  pt-BR: Ilegível
+  ja: 読み取り不可
+tab_compare.left_side:
+  en: Left
+  zh-TW: 左側
+  zh-CN: 左侧
+  de: Links
+  es: Izquierda
+  pt-BR: Esquerda
+  ja: 左側
+tab_compare.right_side:
+  en: Right
+  zh-TW: 右側
+  zh-CN: 右侧
+  de: Rechts
+  es: Derecha
+  pt-BR: Direita
+  ja: 右側
+tab_compare.size_label:
+  en: Size
+  zh-TW: 大小
+  zh-CN: 大小
+  de: Größe
+  es: Tamaño
+  pt-BR: Tamanho
+  ja: サイズ
+tab_compare.hashes_skipped_hint:
+  en: "File sizes differ (%{left} vs %{right}); checksums skipped for speed."
+  zh-TW: "檔案大小不同（%{left} 與 %{right}），已略過雜湊計算。"
+  zh-CN: "文件大小不同（%{left} 与 %{right}），已跳过哈希计算。"
+  de: "Dateigrößen unterscheiden sich (%{left} vs. %{right}); Prüfsummen übersprungen."
+  es: "Los tamaños difieren (%{left} frente a %{right}); sumas omitidas."
+  pt-BR: "Os tamanhos diferem (%{left} vs %{right}); hashes ignorados."
+  ja: "ファイルサイズが異なるため（%{left} と %{right}）、ハッシュ計算をスキップしました。"
+tab_compare.compute_hashes:
+  en: Compute hashes
+  zh-TW: 計算雜湊
+  zh-CN: 计算哈希
+  de: Prüfsummen berechnen
+  es: Calcular hashes
+  pt-BR: Calcular hashes
+  ja: ハッシュを計算
+tab_compare.computing_hashes:
+  en: Computing…
+  zh-TW: 計算中…
+  zh-CN: 计算中…
+  de: Berechne…
+  es: Calculando…
+  pt-BR: Calculando…
+  ja: 計算中…
+tab_compare.copy_hash:
+  en: Copy
+  zh-TW: 複製
+  zh-CN: 复制
+  de: Kopieren
+  es: Copiar
+  pt-BR: Copiar
+  ja: コピー
+tab_compare.copied:
+  en: Copied
+  zh-TW: 已複製
+  zh-CN: 已复制
+  de: Kopiert
+  es: Copiado
+  pt-BR: Copiado
+  ja: コピー済み
+tab_compare.hash_mismatch:
+  en: SHA-1 / MD5 / CRC32 mismatch
+  zh-TW: SHA-1 / MD5 / CRC32 不一致
+  zh-CN: SHA-1 / MD5 / CRC32 不一致
+  de: SHA-1 / MD5 / CRC32 weichen ab
+  es: SHA-1 / MD5 / CRC32 no coinciden
+  pt-BR: SHA-1 / MD5 / CRC32 divergem
+  ja: SHA-1 / MD5 / CRC32 不一致
+tab_compare.hash_match:
+  en: SHA-1 / MD5 / CRC32 match
+  zh-TW: SHA-1 / MD5 / CRC32 一致
+  zh-CN: SHA-1 / MD5 / CRC32 一致
+  de: SHA-1 / MD5 / CRC32 stimmen überein
+  es: SHA-1 / MD5 / CRC32 coinciden
+  pt-BR: SHA-1 / MD5 / CRC32 coincidem
+  ja: SHA-1 / MD5 / CRC32 一致
+tab_compare.empty:
+  en: Neither tab contains any files in its current folder.
+  zh-TW: 兩個分頁目前的資料夾中都沒有檔案。
+  zh-CN: 两个标签页当前文件夹中都没有文件。
+  de: Keiner der beiden Ordner enthält Dateien.
+  es: Ninguna de las dos carpetas contiene archivos.
+  pt-BR: Nenhuma das duas pastas contém arquivos.
+  ja: どちらのフォルダーにもファイルがありません。
+tab_compare.empty_filtered:
+  en: No files match this filter.
+  zh-TW: 沒有符合此篩選條件的檔案。
+  zh-CN: 没有符合当前筛选条件的文件。
+  de: Keine Dateien entsprechen diesem Filter.
+  es: Ningún archivo coincide con este filtro.
+  pt-BR: Nenhum arquivo corresponde a este filtro.
+  ja: このフィルターに一致するファイルはありません。
+tab_compare.select_hint:
+  en: Select a file above to inspect its SHA-1, MD5, and CRC32 checksums.
+  zh-TW: 點選上方任一檔案以檢視 SHA-1、MD5 與 CRC32 雜湊值。
+  zh-CN: 点击上方文件即可查看 SHA-1、MD5 和 CRC32 校验值。
+  de: Wählen Sie oben eine Datei aus, um SHA-1, MD5 und CRC32 anzuzeigen.
+  es: Seleccione un archivo arriba para ver sus sumas SHA-1, MD5 y CRC32.
+  pt-BR: Selecione um arquivo acima para ver seus hashes SHA-1, MD5 e CRC32.
+  ja: 上のファイルを選択すると SHA-1、MD5、CRC32 を表示します。
+tab_compare.recompare:
+  en: Re-compare
+  zh-TW: 重新比對
+  zh-CN: 重新比对
+  de: Erneut vergleichen
+  es: Volver a comparar
+  pt-BR: Comparar novamente
+  ja: 再比較
+tab_compare.retry:
+  en: Retry
+  zh-TW: 重試
+  zh-CN: 重试
+  de: Wiederholen
+  es: Reintentar
+  pt-BR: Tentar novamente
+  ja: 再試行
+tab_compare.cancel:
+  en: Cancel
+  zh-TW: 取消
+  zh-CN: 取消
+  de: Abbrechen
+  es: Cancelar
+  pt-BR: Cancelar
+  ja: キャンセル
+tab_compare.close:
+  en: Close
+  zh-TW: 關閉
+  zh-CN: 关闭
+  de: Schließen
+  es: Cerrar
+  pt-BR: Fechar
+  ja: 閉じる
+tab_compare.col_name:
+  en: Name
+  zh-TW: 名稱
+  zh-CN: 名称
+  de: Name
+  es: Nombre
+  pt-BR: Nome
+  ja: 名前
+tab_compare.col_size:
+  en: Size
+  zh-TW: 大小
+  zh-CN: 大小
+  de: Größe
+  es: Tamaño
+  pt-BR: Tamanho
+  ja: サイズ
+tab_compare.col_modified:
+  en: Modified
+  zh-TW: 修改日期
+  zh-CN: 修改日期
+  de: Geändert
+  es: Modificado
+  pt-BR: Modificado
+  ja: 更新日時
+tab_compare.swap:
+  en: Swap sides
+  zh-TW: 交換左右
+  zh-CN: 交换左右
+  de: Seiten tauschen
+  es: Intercambiar lados
+  pt-BR: Trocar lados
+  ja: 左右を入れ替え
+tab_compare.filter_placeholder:
+  en: Filter by filename…
+  zh-TW: 篩選檔名…
+  zh-CN: 筛选文件名…
+  de: Nach Dateinamen filtern…
+  es: Filtrar por nombre…
+  pt-BR: Filtrar por nome…
+  ja: ファイル名で絞り込み…

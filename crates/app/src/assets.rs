@@ -149,6 +149,11 @@ icons![
     OpenWith => "open-with",
     Zip => "zip",
     EyeOff => "eye-off",
+    // Quick Look's video controls (replay reuses `Refresh`)
+    Play => "play",
+    Pause => "pause",
+    Volume => "volume",
+    VolumeMute => "volume-mute",
     FileExt => "file-ext",
     Image => "image",
     Sort => "sort",

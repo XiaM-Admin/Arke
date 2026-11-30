@@ -64,7 +64,9 @@ mod pdf_pane;
 #[path = "explorer_text.rs"]
 mod text;
 use crate::a11y::A11yExt as _;
-use crate::shell::Shell;
+use crate::shell::{
+    Shell, VideoCommand, VideoEvent, VideoMeta, VideoOpenOptions, VideoPlayerHandle,
+};
 use crate::splitter::{DragEnd, Splitter};
 use crate::theme::{self, UiFont as _};
 pub(crate) use pdf_pane::RenderedPage;
@@ -93,6 +95,16 @@ const TEXT_LINES: usize = 400;
 const FOLDER_ITEMS: usize = 500;
 /// Max archive preview entries
 const ARCHIVE_ITEMS: usize = 300;
+
+/// A video or playback position as `MM:SS`, or `H:MM:SS` from an hour on.
+pub(crate) fn format_duration(ms: u64) -> String {
+    let (h, m, s) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
 
 /// One text preview line: the text and its highlight ranges (byte offsets within the line).
 pub(crate) struct CodeLine {
@@ -210,6 +222,8 @@ pub(crate) enum PreviewBody {
     Workbook(WorkbookView),
     /// PowerPoint slides (and the embedded thumbnail for the pane)
     Slides(SlidesView),
+    /// A video: Windows' frame of it, the player's frames, and what the player reported
+    Video(VideoView),
     /// Nothing to preview (shows a large icon and details)
     Nothing,
     /// Cloud placeholder: content isn't local and reading would trigger a download, so it's skipped
@@ -268,6 +282,10 @@ pub(crate) enum PreviewData {
         deck: arke_core::office::Presentation,
         thumb: Option<Arc<RenderImage>>,
     },
+    /// Windows' frame of a video, which the player's frames then replace.
+    VideoPoster {
+        poster: Option<Arc<RenderImage>>,
+    },
     Unreadable(String),
     Nothing,
 }
@@ -308,6 +326,69 @@ pub(crate) enum PageTurn {
     Next,
     First,
     Last,
+}
+
+/// A video on the stage or in the pane: Windows' frame of it, the player's frames, and what the
+/// player reported.
+pub(crate) struct VideoView {
+    /// Windows' frame of the file: the pane's picture, and the stage's until the first frame.
+    pub(crate) poster: Option<Arc<RenderImage>>,
+    /// The player's latest frame.
+    pub(crate) live: Option<Arc<RenderImage>>,
+    /// The file's own size and length, once the host reported them.
+    pub(crate) meta: Option<VideoMeta>,
+    pub(crate) state: VideoUiState,
+    /// Where playback is, in milliseconds.
+    pub(crate) position_ms: u64,
+    /// When the wait for the first frame began (the placeholder stays blank for a moment).
+    since: std::time::Instant,
+}
+
+impl VideoView {
+    const fn new(poster: Option<Arc<RenderImage>>, since: std::time::Instant) -> Self {
+        Self {
+            poster,
+            live: None,
+            meta: None,
+            state: VideoUiState::Starting,
+            position_ms: 0,
+            since,
+        }
+    }
+
+    /// The picture to draw: the player's frame, else Windows'.
+    fn image(&self) -> Option<&Arc<RenderImage>> {
+        self.live.as_ref().or(self.poster.as_ref())
+    }
+
+    /// Gives both pictures back to the GPU atlas.
+    fn drop_images(self, cx: &mut gpui::App) {
+        for image in [self.live, self.poster].into_iter().flatten() {
+            crate::media::drop_image_later(image, cx);
+        }
+    }
+}
+
+/// What the player is doing, as Quick Look's controls show it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VideoUiState {
+    /// The host is opening the file; nothing to show but the poster.
+    Starting,
+    Playing,
+    Paused,
+    /// Every frame is shown; Play starts again from the beginning.
+    Ended,
+    /// The format can't be played here: missing codec, damaged file, or the host timed out.
+    Unsupported,
+}
+
+/// The video player Quick Look has running for the preview.
+pub(crate) struct VideoSession {
+    /// Names the player's events and `AppEvent::VideoStarted`; an older one is dropped.
+    generation: u64,
+    path: PathBuf,
+    /// `None` while the host is still starting.
+    player: Option<Box<dyn VideoPlayerHandle>>,
 }
 
 /// The page a turn leads to, or `None` at the ends (and for single pages).
@@ -738,21 +819,20 @@ fn load(
         }
         FileKind::Pdf => load_pdf(shell, path, 0, pdf_target),
         // A frame, as in the icons view (made by Windows in the thumbnail host). The frame's size
-        // is not the video's, so no dimensions are shown for it.
-        FileKind::Video if arke_core::filetype::can_video_thumbnail(entry) => shell
-            .video_thumbnail(path, IMAGE_SIDE)
-            .ok()
-            .flatten()
-            .and_then(|frame| {
-                let (width, height) = (frame.width, frame.height);
-                crate::media::to_render_image(frame).map(|image| PreviewData::Image {
-                    image,
-                    width,
-                    height,
-                    info: None,
-                })
-            })
-            .unwrap_or(PreviewData::Nothing),
+        // is not the video's, so no dimensions are shown for it. The player itself is started
+        // only for Quick Look (`sync_video_session`).
+        FileKind::Video if arke_core::filetype::can_video_thumbnail(entry) => {
+            // A server's video would have to come down whole first.
+            if arke_core::remote::is_remote(path) {
+                return PreviewData::Nothing;
+            }
+            let poster = shell
+                .video_thumbnail(path, IMAGE_SIDE)
+                .ok()
+                .flatten()
+                .and_then(crate::media::to_render_image);
+            PreviewData::VideoPoster { poster }
+        }
         FileKind::Text | FileKind::Code => {
             let Ok(bytes) = fs.read_head(path, TEXT_HEAD) else {
                 return PreviewData::Nothing;
@@ -1039,6 +1119,10 @@ impl Explorer {
                 body: PreviewBody::Slides(view),
                 ..
             }) => view.drop_thumb(cx),
+            Some(Preview {
+                body: PreviewBody::Video(view),
+                ..
+            }) => view.drop_images(cx),
             _ => {}
         }
         // Different item: scroll back to the top.
@@ -1047,6 +1131,9 @@ impl Explorer {
             self.look_scroll.set_offset(point(px(0.), px(0.)));
         }
         self.preview = preview;
+        // Playing stops with the item it was started for (and starts for the next video, if Quick
+        // Look is open on one).
+        self.sync_video_session(cx);
     }
 
     pub(super) fn handle_preview(
@@ -1060,9 +1147,17 @@ impl Explorer {
                 PreviewData::Image { image, .. }
                 | PreviewData::Slides {
                     thumb: Some(image), ..
+                }
+                | PreviewData::VideoPoster {
+                    poster: Some(image),
+                    ..
                 } => crate::media::drop_image_later(image, cx),
                 _ => {}
             }
+            return;
+        }
+        if let PreviewData::VideoPoster { poster } = data {
+            self.handle_video_poster(poster, cx);
             return;
         }
         if self.handle_pdf_page(&data, cx) {
@@ -1142,6 +1237,9 @@ impl Explorer {
                     PreviewBody::Slides(SlidesView::new(deck, thumb))
                 }
                 PreviewData::Unreadable(reason) => PreviewBody::Unreadable(reason.into()),
+                // Merged above: the poster must not clobber a live frame, the metadata or the
+                // playback state.
+                PreviewData::VideoPoster { .. } => return,
                 PreviewData::Nothing => PreviewBody::Nothing,
             };
             cx.notify();
@@ -1164,6 +1262,419 @@ impl Explorer {
             doc.apply(update);
             cx.notify();
         }
+    }
+
+    // ───────────────────────── Quick Look video ─────────────────────────
+
+    /// Windows' frame of the video landed: it stands in for the picture until the player's frames
+    /// come, and never replaces one that is already there.
+    fn handle_video_poster(&mut self, poster: Option<Arc<RenderImage>>, cx: &mut Context<Self>) {
+        let Some(preview) = self.preview.as_mut() else {
+            if let Some(poster) = poster {
+                crate::media::drop_image_later(poster, cx);
+            }
+            return;
+        };
+        if let PreviewBody::Video(view) = &mut preview.body {
+            if view.poster.is_none() {
+                view.poster = poster;
+            } else if let Some(poster) = poster {
+                crate::media::drop_image_later(poster, cx);
+            }
+        } else {
+            let PreviewBody::Loading(since) = &preview.body else {
+                if let Some(poster) = poster {
+                    crate::media::drop_image_later(poster, cx);
+                }
+                return;
+            };
+            preview.body = PreviewBody::Video(VideoView::new(poster, *since));
+        }
+        cx.notify();
+        // Quick Look may have opened while the frame was being read.
+        self.sync_video_session(cx);
+    }
+
+    /// Starts or stops the player for the item on screen. The one place playback begins and ends:
+    /// Quick Look open on a playable video has a player, anything else has none.
+    pub(super) fn sync_video_session(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.video_target() else {
+            self.stop_video_session();
+            return;
+        };
+        if self.video_session.as_ref().is_some_and(|s| s.path == path) {
+            return;
+        }
+        self.stop_video_session();
+        self.video_gen += 1;
+        let generation = self.video_gen;
+        self.video_session = Some(VideoSession {
+            generation,
+            path: path.clone(),
+            player: None,
+        });
+        let (max_w, max_h) = self.video_frame_size();
+        let options = VideoOpenOptions {
+            max_w,
+            max_h,
+            autoplay: true,
+            volume: crate::prefs::video_volume(),
+            muted: crate::prefs::video_muted(),
+        };
+        let shell = Arc::clone(&self.services.shell);
+        let tx = self.events_tx.clone();
+        spawn_thread("video-session", move || {
+            let player = shell.open_video_player(&path, options);
+            let _ = tx.send(AppEvent::VideoStarted {
+                generation,
+                path,
+                player,
+            });
+        });
+        cx.notify();
+    }
+
+    /// Stops playback at once (Close silences the audio) and lets the player go. Does nothing when
+    /// none is running.
+    fn stop_video_session(&mut self) {
+        // A drag can end without its release when Quick Look closes; the next video starts clean.
+        self.video_seek_drag.set(false);
+        self.video_seek_target.set(None);
+        if let Some(mut session) = self.video_session.take()
+            && let Some(mut player) = session.player.take()
+        {
+            player.close();
+        }
+    }
+
+    /// The item Quick Look should play: a video with content on this device or a share. A server
+    /// file or a cloud placeholder would have to come down whole first.
+    fn video_target(&self) -> Option<PathBuf> {
+        if !self.quick_look {
+            return None;
+        }
+        let preview = self.preview.as_ref()?;
+        // Only a video the preview can show: one that failed to play fell back to its icon.
+        if !matches!(
+            preview.body,
+            PreviewBody::Loading(_) | PreviewBody::Video(_)
+        ) {
+            return None;
+        }
+        playable_video(&preview.path, &preview.entry).then(|| preview.path.clone())
+    }
+
+    /// The stage the frames are fitted to, in device pixels: what the host scales the video to.
+    fn video_frame_size(&self) -> (u32, u32) {
+        let stage = look_stage(self.screen.0);
+        let scale = self.screen.1.max(1.);
+        let side = |value: Pixels| (f32::from(value) * scale).round().max(1.) as u32;
+        (side(stage.width), side(stage.height))
+    }
+
+    /// The player for `generation` started, or could not. A player for an older generation is let
+    /// go of at once: the item it was started for is gone.
+    pub(super) fn handle_video_started(
+        &mut self,
+        generation: u64,
+        path: PathBuf,
+        player: Result<
+            (Box<dyn VideoPlayerHandle>, flume::Receiver<VideoEvent>),
+            crate::shell::ShellError,
+        >,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .video_session
+            .as_mut()
+            .is_some_and(|s| s.generation == generation && s.path == path);
+        if !current {
+            drop(player);
+            return;
+        }
+        match player {
+            Ok((handle, events)) => {
+                if let Some(session) = self.video_session.as_mut() {
+                    session.player = Some(handle);
+                }
+                Self::consume_video_events(generation, events, cx);
+            }
+            Err(err) => {
+                log::info!(
+                    "the video player did not start for {}: {err}",
+                    path.display()
+                );
+                self.video_failed(&path, cx);
+            }
+        }
+    }
+
+    /// Listens to the player's events until it stops or its session is replaced.
+    fn consume_video_events(
+        generation: u64,
+        events: flume::Receiver<VideoEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = events.recv_async().await {
+                let keep = this
+                    .update(cx, |this, cx| {
+                        this.handle_video_event(generation, event, cx)
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// One thing the player reported. Returns whether to keep listening.
+    fn handle_video_event(
+        &mut self,
+        generation: u64,
+        event: VideoEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(path) = self
+            .video_session
+            .as_ref()
+            .filter(|s| s.generation == generation)
+            .map(|s| s.path.clone())
+        else {
+            if let VideoEvent::Frame { image, .. } = event {
+                crate::media::drop_image_later(image, cx);
+            }
+            return false;
+        };
+        // The thumb follows the pointer while it is dragged; only the release seeks.
+        let scrubbing = self.video_seek_drag.get();
+        match event {
+            VideoEvent::Ready(meta) => {
+                if let Some(view) = self.video_view(&path) {
+                    view.meta = Some(meta);
+                    if view.state == VideoUiState::Starting {
+                        view.state = VideoUiState::Playing;
+                    }
+                }
+            }
+            VideoEvent::State {
+                playing,
+                ended,
+                position_ms,
+            } => {
+                if let Some(view) = self.video_view(&path) {
+                    view.state = if ended {
+                        VideoUiState::Ended
+                    } else if playing {
+                        VideoUiState::Playing
+                    } else {
+                        VideoUiState::Paused
+                    };
+                    if !scrubbing {
+                        view.position_ms = position_ms;
+                    }
+                }
+            }
+            VideoEvent::Frame { image, position_ms } => {
+                let old = if let Some(view) = self.video_view(&path) {
+                    if !scrubbing {
+                        view.position_ms = position_ms;
+                    }
+                    if view.state == VideoUiState::Starting {
+                        view.state = VideoUiState::Playing;
+                    }
+                    view.live.replace(image)
+                } else {
+                    crate::media::drop_image_later(image, cx);
+                    None
+                };
+                if let Some(old) = old {
+                    crate::media::drop_image_later(old, cx);
+                }
+            }
+            VideoEvent::Error(reason) => {
+                log::info!("the video player stopped for {}: {reason}", path.display());
+                self.video_failed(&path, cx);
+                return false;
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// The video view of the item at `path`, made from the loading body when the player's first
+    /// events beat Windows' frame.
+    fn video_view(&mut self, path: &Path) -> Option<&mut VideoView> {
+        let preview = self.preview.as_mut().filter(|p| p.path == path)?;
+        if let PreviewBody::Loading(since) = &preview.body {
+            let since = *since;
+            preview.body = PreviewBody::Video(VideoView::new(None, since));
+        }
+        match &mut preview.body {
+            PreviewBody::Video(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    /// The video the preview shows, for the controls (which act on what is on screen).
+    fn current_video_mut(&mut self) -> Option<&mut VideoView> {
+        match self.preview.as_mut().map(|p| &mut p.body) {
+            Some(PreviewBody::Video(view)) => Some(view),
+            _ => None,
+        }
+    }
+
+    fn current_video_state(&self) -> Option<VideoUiState> {
+        match self.preview.as_ref().map(|p| &p.body) {
+            Some(PreviewBody::Video(view)) => Some(view.state),
+            _ => None,
+        }
+    }
+
+    fn video_player(&self) -> Option<&dyn VideoPlayerHandle> {
+        self.video_session.as_ref()?.player.as_deref()
+    }
+
+    /// Quick Look is open on a video that has a player (not one that failed to play).
+    pub(super) fn has_active_video_preview(&self) -> bool {
+        self.video_session.is_some()
+            && matches!(
+                self.preview.as_ref().map(|p| &p.body),
+                Some(PreviewBody::Video(view)) if view.state != VideoUiState::Unsupported
+            )
+    }
+
+    /// Playback stopped for good: the picture stays under a notice that the format can't be played
+    /// here, or, with no picture at all, the item falls back to its icon and details.
+    fn video_failed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.stop_video_session();
+        let Some(preview) = self.preview.as_mut().filter(|p| p.path == path) else {
+            return;
+        };
+        let PreviewBody::Video(view) = &mut preview.body else {
+            return;
+        };
+        view.state = VideoUiState::Unsupported;
+        if view.image().is_none() {
+            preview.body = PreviewBody::Nothing;
+        }
+        cx.notify();
+    }
+
+    /// Play, pause, or play again from the start once the end was reached.
+    pub(super) fn toggle_video_playback(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.current_video_state() else {
+            return;
+        };
+        let commands: &[VideoCommand] = match state {
+            VideoUiState::Playing => &[VideoCommand::Pause],
+            VideoUiState::Paused | VideoUiState::Starting => &[VideoCommand::Play],
+            VideoUiState::Ended => &[VideoCommand::Seek(0), VideoCommand::Play],
+            VideoUiState::Unsupported => return,
+        };
+        let mut commands = commands.to_vec();
+        if let Some(view) = self.current_video_mut() {
+            if state == VideoUiState::Ended {
+                view.position_ms = 0;
+            }
+            view.state = if state == VideoUiState::Playing {
+                VideoUiState::Paused
+            } else {
+                VideoUiState::Playing
+            };
+        }
+        if let Some(player) = self.video_player() {
+            for command in commands.drain(..) {
+                player.control(command);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Seeks the video on screen (clamped to its length, once known) and shows where it went.
+    fn seek_video_to(&mut self, position_ms: u64, cx: &mut Context<Self>) {
+        let Some(view) = self.current_video_mut() else {
+            return;
+        };
+        let end = view.meta.map_or(u64::MAX, |meta| meta.duration_ms);
+        let position_ms = position_ms.min(end);
+        view.position_ms = position_ms;
+        if view.state == VideoUiState::Ended {
+            view.state = VideoUiState::Paused;
+        }
+        if let Some(player) = self.video_player() {
+            player.control(VideoCommand::Seek(position_ms));
+        }
+        cx.notify();
+    }
+
+    /// The seek bar's thumb was dragged: the time follows it and the player stays where it was.
+    fn scrub_video_to(&mut self, position_ms: u64, cx: &mut Context<Self>) {
+        if let Some(view) = self.current_video_mut() {
+            let end = view.meta.map_or(u64::MAX, |meta| meta.duration_ms);
+            view.position_ms = position_ms.min(end);
+            cx.notify();
+        }
+    }
+
+    /// ← and →: seek the video Quick Look plays by `delta_ms`, without moving the list's cursor.
+    /// Returns whether the key was used.
+    pub(super) fn seek_quick_look_video(&mut self, delta_ms: i64, cx: &mut Context<Self>) -> bool {
+        if !self.quick_look || self.video_session.is_none() {
+            return false;
+        }
+        let Some(view) = self.current_video_mut() else {
+            return false;
+        };
+        let by = delta_ms.unsigned_abs();
+        let target = if delta_ms < 0 {
+            view.position_ms.saturating_sub(by)
+        } else {
+            let end = view.meta.map_or(u64::MAX, |meta| meta.duration_ms);
+            view.position_ms.saturating_add(by).min(end)
+        };
+        self.seek_video_to(target, cx);
+        true
+    }
+
+    /// The volume slider: kept for the next video too, and applied to the one playing.
+    fn set_video_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
+        crate::prefs::set_video_volume(volume);
+        if let Some(player) = self.video_player() {
+            player.control(VideoCommand::SetVolume(crate::prefs::video_volume()));
+        }
+        cx.notify();
+    }
+
+    /// M: mute or unmute, kept for the next video too.
+    pub(super) fn toggle_video_mute(&mut self, cx: &mut Context<Self>) {
+        let muted = !crate::prefs::video_muted();
+        crate::prefs::set_video_muted(muted);
+        if let Some(player) = self.video_player() {
+            player.control(VideoCommand::SetMuted(muted));
+        }
+        cx.notify();
+    }
+
+    /// The seek bar was let go of: send where it was let go. While it is dragged, the picture and
+    /// the time follow the thumb and the player stays where it was.
+    pub(super) fn flush_video_seek(&mut self, cx: &mut Context<Self>) {
+        if self.video_seek_drag.get() {
+            return;
+        }
+        if let Some(position_ms) = self.video_seek_target.take() {
+            self.seek_video_to(position_ms, cx);
+        }
+    }
+
+    /// Tests: the player for the item on screen has started, so commands reach it.
+    #[cfg(test)]
+    pub(crate) fn video_player_ready_for_test(&self) -> bool {
+        self.video_session
+            .as_ref()
+            .is_some_and(|session| session.player.is_some())
     }
 
     /// Tests: show `entry` as loading since `since`, and drop any load in flight.
@@ -1269,6 +1780,9 @@ impl Explorer {
     /// fade is over so the ghost doesn't change under it.
     pub(super) fn toggle_quick_look(&mut self, cx: &mut Context<Self>) {
         self.quick_look = !self.quick_look;
+        // Playback starts and stops here, ahead of the fade: closing silences the audio at once and
+        // the last frame stays for the ghost to fade with.
+        self.sync_video_session(cx);
         if self.quick_look {
             self.closing_quick_look = None;
         } else {
@@ -1300,6 +1814,16 @@ impl Explorer {
         self.zoom.wheel = 0.;
         if !self.preview_pane {
             self.set_preview(None, cx);
+            return;
+        }
+        // The pane keeps the still (Windows' frame, else the last one played) and the details the
+        // player reported; only the frame being played goes.
+        if let Some(PreviewBody::Video(view)) = self.preview.as_mut().map(|p| &mut p.body) {
+            match view.live.take() {
+                Some(last) if view.poster.is_none() => view.poster = Some(last),
+                Some(last) => crate::media::drop_image_later(last, cx),
+                None => {}
+            }
         }
     }
 
@@ -1783,6 +2307,21 @@ impl Explorer {
                 arke_core::format::format_count(view.render.pages as usize),
             ));
         }
+        // Only what the player reported: the size of Windows' frame is not the video's.
+        if let PreviewBody::Video(view) = &preview.body
+            && let Some(meta) = view.meta
+        {
+            if meta.width > 0 && meta.height > 0 {
+                rows.push((
+                    t!("preview.dimensions").to_string(),
+                    format!("{} × {}", meta.width, meta.height),
+                ));
+            }
+            rows.push((
+                t!("preview.duration").to_string(),
+                format_duration(meta.duration_ms),
+            ));
+        }
         rows.extend(office::details(&preview.body));
         rows.push((
             t!("col.location").to_string(),
@@ -1847,6 +2386,7 @@ impl Explorer {
     }
 
     /// `frame_ratio`: width over height of the frame the body is drawn in.
+    #[allow(clippy::too_many_lines, reason = "one short arm per preview body kind")]
     fn preview_body(
         preview: &Preview,
         scroll: &gpui::ScrollHandle,
@@ -1867,6 +2407,26 @@ impl Explorer {
                 .size_full()
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
+            // The pane shows the still, never playback: Windows' frame of the file, else the last
+            // one played.
+            PreviewBody::Video(view) => match view.image() {
+                Some(image) => img(Arc::clone(image))
+                    .size_full()
+                    .aspect_ratio(frame_ratio)
+                    .object_fit(ObjectFit::Contain)
+                    .rounded(theme::r_8())
+                    .into_any_element(),
+                None => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(kind_icon(
+                        file_kind(&preview.entry),
+                        crate::theme::scaled_px(64.),
+                    ))
+                    .into_any_element(),
+            },
             PreviewBody::Text { doc, .. } => {
                 text::code_view(doc, None, !Self::is_table_text(preview), scroll)
             }
@@ -2812,6 +3372,7 @@ impl Explorer {
             || matches!(
                 preview.body,
                 PreviewBody::Image { .. }
+                    | PreviewBody::Video(_)
                     | PreviewBody::Loading(_)
                     | PreviewBody::Nothing
                     | PreviewBody::Gzip(_)
@@ -2962,6 +3523,154 @@ impl Explorer {
                     cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.turn_pdf_page(PageTurn::Next, cx);
                     }),
+                )),
+            false,
+        )
+    }
+
+    /// Quick Look's video on the stage: the player's frame, else Windows' frame of the file, else a
+    /// pulsing frame, fitted centered, with the controls over it. A click on the picture plays,
+    /// pauses or plays again from the start; the picture itself never zooms.
+    fn video_look(
+        &self,
+        preview: &Preview,
+        view: &VideoView,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let picture = match view.image() {
+            Some(image) => img(Arc::clone(image))
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => div()
+                .size_full()
+                .p(theme::s_8())
+                .child(media_placeholder(view.since, &preview.entry))
+                .into_any_element(),
+        };
+        let mut stage = div()
+            .id("ql-video")
+            .debug_selector(|| "ql-video".into())
+            .relative()
+            .size_full()
+            .child(picture);
+        if view.state == VideoUiState::Unsupported {
+            stage = stage.child(video_notice());
+        } else {
+            stage = stage
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_video_playback(cx)))
+                .child(self.video_controls(view, cx));
+        }
+        stage.into_any_element()
+    }
+
+    /// The bar over the video: play, pause or replay, where playback is and how long it runs around
+    /// the seek bar, then mute and the volume bar. The seek is sent when the bar is let go of (see
+    /// [`Self::flush_video_seek`]).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one short builder call per control in the bar"
+    )]
+    fn video_controls(&self, view: &VideoView, cx: &mut Context<Self>) -> AnyElement {
+        let (icon, tip) = match view.state {
+            VideoUiState::Playing => (
+                crate::assets::Icon::Pause,
+                t!("preview.video_pause").into_owned(),
+            ),
+            VideoUiState::Ended => (
+                crate::assets::Icon::Refresh,
+                t!("preview.video_replay").into_owned(),
+            ),
+            _ => (
+                crate::assets::Icon::Play,
+                t!("preview.video_play").into_owned(),
+            ),
+        };
+        let (mute_icon, mute_tip) = if crate::prefs::video_muted() {
+            (
+                crate::assets::Icon::VolumeMute,
+                t!("preview.video_unmute").into_owned(),
+            )
+        } else {
+            (
+                crate::assets::Icon::Volume,
+                t!("preview.video_mute").into_owned(),
+            )
+        };
+        let length = view.meta.map(|meta| meta.duration_ms).filter(|ms| *ms > 0);
+        let (shown, total) = match length {
+            Some(length) => (
+                format_duration(view.position_ms.min(length)),
+                format_duration(length),
+            ),
+            None => (String::from("--:--"), String::from("--:--")),
+        };
+        let seekable = length.unwrap_or(0);
+        let this = cx.entity().downgrade();
+        let seek_target = Rc::clone(&self.video_seek_target);
+        let on_seek: crate::slider::OnSlide = Rc::new(move |fraction, _, cx| {
+            if seekable == 0 {
+                return;
+            }
+            let position_ms = (f64::from(fraction) * seekable as f64).round() as u64;
+            seek_target.set(Some(position_ms));
+            let _ = this.update(cx, |this, cx| this.scrub_video_to(position_ms, cx));
+        });
+        let this = cx.entity().downgrade();
+        let on_seek_release: crate::slider::OnRelease = Rc::new(move |_, cx| {
+            let _ = this.update(cx, Self::flush_video_seek);
+        });
+        let this = cx.entity().downgrade();
+        let on_volume: crate::slider::OnSlide = Rc::new(move |fraction, _, cx| {
+            let _ = this.update(cx, |this, cx| this.set_video_volume(fraction, cx));
+        });
+        let time = |text: String, end: bool| {
+            div()
+                .min_w(crate::theme::scaled_px(38.))
+                .flex_none()
+                .flex()
+                .when(end, gpui::Styled::justify_end)
+                .child(text)
+        };
+        floating(
+            div()
+                .id("ql-video-controls")
+                .child(super::ghost_button(
+                    "ql-video-play",
+                    icon,
+                    true,
+                    tip,
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_video_playback(cx)),
+                ))
+                .child(time(shown, true))
+                .child(
+                    div()
+                        .id("ql-video-seek")
+                        .debug_selector(|| "ql-video-seek".into())
+                        .w(crate::theme::scaled_px(200.))
+                        .flex_none()
+                        .child(crate::slider::slider_with_release(
+                            view.position_ms as f32 / seekable.max(1) as f32,
+                            Rc::clone(&self.video_seek_drag),
+                            on_seek,
+                            on_seek_release,
+                        )),
+                )
+                .child(time(total, false))
+                .child(super::ghost_button(
+                    "ql-video-mute",
+                    mute_icon,
+                    true,
+                    mute_tip,
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_video_mute(cx)),
+                ))
+                .child(div().w(crate::theme::scaled_px(72.)).flex_none().child(
+                    crate::slider::slider(
+                        crate::prefs::video_volume(),
+                        Rc::clone(&self.video_volume_drag),
+                        on_volume,
+                    ),
                 )),
             false,
         )
@@ -3130,6 +3839,14 @@ impl Explorer {
                     PreviewBody::Slides(view) => {
                         parts.push(tn!("preview.slides_n", view.deck.count).into_owned());
                     }
+                    PreviewBody::Video(view) => {
+                        if let Some(meta) = view.meta {
+                            if meta.width > 0 && meta.height > 0 {
+                                parts.push(format!("{} × {}", meta.width, meta.height));
+                            }
+                            parts.push(format_duration(meta.duration_ms));
+                        }
+                    }
                     PreviewBody::Workbook(view) => {
                         parts.push(tn!("preview.sheets_n", view.book.names.len()).into_owned());
                     }
@@ -3162,6 +3879,8 @@ impl Explorer {
             PreviewBody::Slides(view) => view.deck.slides.len() > 1,
             _ => false,
         };
+        // A video's ← and → seek, so their hint shows for every video, one page or many.
+        let video = matches!(&preview.body, PreviewBody::Video(_));
         let hint = |keys: &[&'static str], label: String| {
             div()
                 .flex()
@@ -3184,6 +3903,10 @@ impl Explorer {
             .text_color(theme::text_subtle_raised())
             .when(width >= look_hints_min_w(), |d| {
                 d.child(hint(&["↑", "↓"], t!("preview.ql_key_move").into_owned()))
+                    .when(video, |d| {
+                        d.child(hint(&["P", "K"], t!("preview.ql_key_play").into_owned()))
+                            .child(hint(&["←", "→"], t!("preview.ql_key_seek").into_owned()))
+                    })
                     .when(pages, |d| {
                         d.child(hint(&["←", "→"], t!("preview.ql_key_pages").into_owned()))
                     })
@@ -3317,6 +4040,7 @@ fn detail_icon(key: &str) -> Option<crate::assets::Icon> {
         ("col.modified", Icon::Clock),
         ("col.location", Icon::Folder),
         ("preview.dimensions", Icon::Dimensions),
+        ("preview.duration", Icon::History),
         ("preview.taken", Icon::Image),
         ("preview.camera", Icon::Camera),
         ("preview.lens", Icon::Lens),
@@ -3384,6 +4108,7 @@ fn look_backdrop(preview: &Preview) -> gpui::Rgba {
         PreviewBody::Image { .. }
         | PreviewBody::Pdf(_)
         | PreviewBody::Slides(_)
+        | PreviewBody::Video(_)
         | PreviewBody::Markdown(_)
         | PreviewBody::Document(_) => theme::stage(),
         PreviewBody::Loading(_) if media_loading(&preview.entry) => theme::stage(),
@@ -3403,6 +4128,12 @@ fn on_stage(entry: &Entry) -> bool {
 /// (images, PDF pages, slides) and a video, which lands as its frame.
 fn media_loading(entry: &Entry) -> bool {
     on_stage(entry) || file_kind(entry) == FileKind::Video
+}
+
+/// Whether Quick Look plays this item in place: a video with content on this device or on a
+/// share. A cloud placeholder or a server file would have to come down whole first.
+fn playable_video(path: &Path, entry: &Entry) -> bool {
+    arke_core::filetype::can_video_thumbnail(entry) && !arke_core::remote::is_remote(path)
 }
 
 /// A pill floating at the bottom of Quick Look's stage (page control, zoom). It occludes, so
@@ -3430,6 +4161,34 @@ fn floating(pill: gpui::Stateful<gpui::Div>, end: bool) -> AnyElement {
                 .shadow(theme::elev_float())
                 .text_size(theme::fs_12())
                 .text_color(theme::text_muted()),
+        )
+        .into_any_element()
+}
+
+/// Over a video that can't be played here: the picture stays, with a pill saying why it doesn't
+/// move.
+fn video_notice() -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .id("ql-video-unsupported")
+                .debug_selector(|| "ql-video-unsupported".into())
+                .occlude()
+                .h(theme::h_ctl() + theme::s_4())
+                .px(theme::s_16())
+                .flex()
+                .items_center()
+                .rounded(theme::R_FULL)
+                .bg(theme::overlay())
+                .shadow(theme::elev_float())
+                .text_size(theme::fs_12())
+                .text_color(theme::text_muted())
+                .child(t!("preview.video_unsupported").into_owned()),
         )
         .into_any_element()
 }
@@ -3894,6 +4653,12 @@ impl Explorer {
     ) {
         if matches!(
             self.preview.as_ref().map(|p| &p.body),
+            Some(PreviewBody::Video(_))
+        ) {
+            return;
+        }
+        if matches!(
+            self.preview.as_ref().map(|p| &p.body),
             Some(PreviewBody::Image { .. })
         ) {
             self.wheel_zoom(at, notches, scale, cx);
@@ -3932,6 +4697,13 @@ impl Explorer {
     ) {
         if !self.quick_look {
             cx.propagate();
+            return;
+        }
+        // A video has no document to zoom.
+        if matches!(
+            self.preview.as_ref().map(|p| &p.body),
+            Some(PreviewBody::Video(_))
+        ) {
             return;
         }
         let image = matches!(
@@ -4091,6 +4863,7 @@ impl Explorer {
                 ..
             } => (*width, *height, image),
             PreviewBody::Pdf(view) => return self.pdf_look(view, cx),
+            PreviewBody::Video(view) => return self.video_look(preview, view, cx),
             PreviewBody::Text { doc, .. } => {
                 let wrap = !Self::is_table_text(preview);
                 return Self::with_preview_scrollbars(

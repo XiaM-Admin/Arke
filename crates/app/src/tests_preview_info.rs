@@ -224,8 +224,8 @@ fn quick_look_keeps_the_whole_card_for_the_preview(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("pane-info-value-0").is_none());
 }
 
-/// A video shows a frame in the preview pane, as in the icons view, without the frame's size as
-/// its dimensions.
+/// A video shows Windows' frame in the preview pane, without playing (only Quick Look plays),
+/// and without the frame's size as its dimensions.
 #[gpui::test]
 fn a_video_previews_a_frame(cx: &mut TestAppContext) {
     let dir = r"C:\clips";
@@ -243,10 +243,13 @@ fn a_video_previews_a_frame(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("down");
     wait_until(cx, &view, "previewed", previewed);
-    assert!(view.update(cx, |v, _| matches!(
-        v.preview.as_ref().map(|p| &p.body),
-        Some(PreviewBody::Image { .. })
-    )));
+    let (poster, live) = view.update(cx, |v, _| match v.preview.as_ref().map(|p| &p.body) {
+        Some(PreviewBody::Video(view)) => (view.poster.is_some(), view.live.is_some()),
+        _ => panic!("a video's frame"),
+    });
+    assert!(poster, "Windows' frame");
+    assert!(!live, "the pane never plays");
+    assert!(shell.video_opens.lock().is_empty(), "no player in the pane");
     assert!(
         shell
             .video_thumbs

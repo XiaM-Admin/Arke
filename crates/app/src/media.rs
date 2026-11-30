@@ -398,6 +398,17 @@ pub(crate) fn to_render_image(t: Thumbnail) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
+/// A video frame straight from the host, which writes BGRA premultiplied pixels (`RenderImage`
+/// wants that order, so no channel swap here). `None` when the buffer's size does not match.
+pub(crate) fn bgra_to_render_image(
+    width: u32,
+    height: u32,
+    bgra: Vec<u8>,
+) -> Option<Arc<RenderImage>> {
+    let buffer = image::RgbaImage::from_raw(width, height, bgra)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+}
+
 /// Pixels with less alpha than this are ignored when judging an icon (rounding noise).
 const FAINT_ALPHA: u8 = 16;
 /// Brightest channel a "dark" glyph pixel may have.

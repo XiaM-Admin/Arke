@@ -107,6 +107,8 @@ pub(crate) use menu::{app_name, open_with_list, pin_is_submenu};
 #[cfg(test)]
 pub(crate) use preview::PreviewBody;
 #[cfg(test)]
+pub(crate) use preview::VideoUiState;
+#[cfg(test)]
 pub(crate) use preview::{Saved, saved_since, take_built_rows_for_test};
 pub(crate) use top_bar::TitleLayout;
 
@@ -382,6 +384,19 @@ pub(crate) enum AppEvent {
     ZoomImage {
         generation: u64,
         image: Option<Arc<gpui::RenderImage>>,
+    },
+    /// The internal video player for the Quick Look session `generation` started, or why it did not.
+    VideoStarted {
+        generation: u64,
+        path: PathBuf,
+        /// The player and the channel its events come on; dropped at once when `generation` is stale.
+        player: Result<
+            (
+                Box<dyn crate::shell::VideoPlayerHandle>,
+                flume::Receiver<crate::shell::VideoEvent>,
+            ),
+            crate::shell::ShellError,
+        >,
     },
     /// A listing, change or failure for the column view's parent column (`column` tells it apart
     /// from an earlier parent's).
@@ -1075,6 +1090,14 @@ pub(crate) struct Explorer {
     /// Left column of the column view (parent folder).
     parent_column: Option<columns::ParentColumn>,
     pub(crate) preview_gen: u64,
+    /// The Quick Look video player (`explorer_preview.rs`): its generation and running session.
+    pub(crate) video_gen: u64,
+    pub(crate) video_session: Option<preview::VideoSession>,
+    /// The video seek bar is dragged; where to seek to when it is let go.
+    pub(crate) video_seek_drag: std::rc::Rc<std::cell::Cell<bool>>,
+    pub(crate) video_seek_target: std::rc::Rc<std::cell::Cell<Option<u64>>>,
+    /// The volume bar is dragged.
+    pub(crate) video_volume_drag: std::rc::Rc<std::cell::Cell<bool>>,
     preview_task: Option<Task<()>>,
     /// Quick Look actual-size mode.
     pub(crate) zoom: preview::Zoom,
@@ -1406,6 +1429,11 @@ impl Explorer {
             preview: None,
             parent_column: None,
             preview_gen: 0,
+            video_gen: 0,
+            video_session: None,
+            video_seek_drag: std::rc::Rc::default(),
+            video_seek_target: std::rc::Rc::default(),
+            video_volume_drag: std::rc::Rc::default(),
             zoom: preview::Zoom::default(),
             pdf_cache: preview::PdfCache,
             screen: (
@@ -2310,6 +2338,11 @@ impl Explorer {
             AppEvent::ZoomImage { generation, image } => {
                 self.handle_zoom_image(generation, image, cx);
             }
+            AppEvent::VideoStarted {
+                generation,
+                path,
+                player,
+            } => self.handle_video_started(generation, path, player, cx),
             AppEvent::PathFolders {
                 request,
                 dir,
@@ -3467,8 +3500,12 @@ impl Explorer {
     }
 
     fn move_left(&mut self, _: &MoveLeft, w: &mut Window, cx: &mut Context<Self>) {
-        // Quick Look on a PDF turns pages first; otherwise the Details tree collapses.
-        if self.turn_pdf_page(preview::PageTurn::Prev, cx) || self.tree_left(cx) {
+        // Quick Look on a video seeks first; a PDF turns pages; otherwise the Details tree
+        // collapses.
+        if self.seek_quick_look_video(-5_000, cx)
+            || self.turn_pdf_page(preview::PageTurn::Prev, cx)
+            || self.tree_left(cx)
+        {
             return;
         }
         if self.grid_active() {
@@ -3480,7 +3517,10 @@ impl Explorer {
     }
 
     fn move_right(&mut self, _: &MoveRight, w: &mut Window, cx: &mut Context<Self>) {
-        if self.turn_pdf_page(preview::PageTurn::Next, cx) || self.tree_right(cx) {
+        if self.seek_quick_look_video(5_000, cx)
+            || self.turn_pdf_page(preview::PageTurn::Next, cx)
+            || self.tree_right(cx)
+        {
             return;
         }
         if self.grid_active() {
@@ -4188,6 +4228,20 @@ impl Explorer {
             self.space_preview(cx);
             cx.stop_propagation();
             return;
+        }
+        // A video playing in Quick Look takes P/K (play, pause, replay) and M (mute) before
+        // typeahead can see them.
+        if self.quick_look && self.has_active_video_preview() {
+            if text.eq_ignore_ascii_case("p") || text.eq_ignore_ascii_case("k") {
+                self.toggle_video_playback(cx);
+                cx.stop_propagation();
+                return;
+            }
+            if text.eq_ignore_ascii_case("m") {
+                self.toggle_video_mute(cx);
+                cx.stop_propagation();
+                return;
+            }
         }
         if self.search_mode || self.is_filtering() {
             return;

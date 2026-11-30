@@ -339,7 +339,7 @@ fn spawn() -> std::io::Result<Host> {
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
         .spawn()?;
-    end_with_arke(&child);
+    end_with_arke(&child, "thumbnail");
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill();
         return Err(std::io::Error::other("no pipes to the thumbnail host"));
@@ -371,8 +371,8 @@ static JOB: OnceLock<Option<isize>> = OnceLock::new();
 
 /// Puts the host in a job object that ends its processes when Arke's last handle to it closes,
 /// which happens when Arke exits however it exits. Without it a host stuck in a decoder would
-/// outlive Arke.
-fn end_with_arke(child: &Child) {
+/// outlive Arke. `what` names the host in the log ("thumbnail", "video").
+pub(crate) fn end_with_arke(child: &Child, what: &str) {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -402,7 +402,7 @@ fn end_with_arke(child: &Child) {
             AssignProcessToJobObject(HANDLE(job as *mut _), HANDLE(child.as_raw_handle().cast()))
         };
         if let Err(err) = assigned {
-            log::info!("thumbnail host: not in a job ({err}); it may outlive Arke if stuck");
+            log::info!("{what} host: not in a job ({err}); it may outlive Arke if stuck");
         }
     }
 }

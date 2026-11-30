@@ -802,6 +802,69 @@ pub(crate) fn run_menu_verb(
     Ok(true)
 }
 
+/// What a video file is, as the decoder sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct VideoMeta {
+    /// Length in milliseconds.
+    pub(crate) duration_ms: u64,
+    /// The video's own size, before fitting it to the stage.
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) has_audio: bool,
+}
+
+/// How [`Shell::open_video_player`] should open the file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct VideoOpenOptions {
+    /// Largest frame to send; a smaller video keeps its own size.
+    pub(crate) max_w: u32,
+    pub(crate) max_h: u32,
+    /// Start playing as soon as the file is open (Quick Look does).
+    pub(crate) autoplay: bool,
+    /// 0 to 1, from the last time the user set it.
+    pub(crate) volume: f32,
+    pub(crate) muted: bool,
+}
+
+/// What the user asked a running player to do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum VideoCommand {
+    Play,
+    Pause,
+    /// Jump to `position_ms` and show the frame there.
+    Seek(u64),
+    /// 0 to 1.
+    SetVolume(f32),
+    SetMuted(bool),
+}
+
+/// What a running player reports.
+pub(crate) enum VideoEvent {
+    /// The file is open: its metadata is known and the first frame is on its way.
+    Ready(VideoMeta),
+    /// Playback moved: playing, paused or ended, and where it is.
+    State {
+        playing: bool,
+        ended: bool,
+        position_ms: u64,
+    },
+    /// A frame, made off the UI thread, and the position it shows.
+    Frame {
+        image: Arc<gpui::RenderImage>,
+        position_ms: u64,
+    },
+    /// Playback stopped for good; `reason` says why.
+    Error(String),
+}
+
+/// A player started by [`Shell::open_video_player`]. Dropping it stops playback.
+pub(crate) trait VideoPlayerHandle: Send + 'static {
+    /// Sends a command; ignored once the player has stopped.
+    fn control(&self, command: VideoCommand);
+    /// Stops playback, releasing the decoder and the audio. Calling it again does nothing.
+    fn close(&mut self);
+}
+
 pub(crate) trait Shell: Send + Sync + 'static {
     /// Last access time and space on disk of an item. Reads attributes only: a cloud file that is
     /// not on this device is never downloaded. Background thread.
@@ -1058,6 +1121,19 @@ pub(crate) trait Shell: Send + Sync + 'static {
     ) -> Result<Option<arke_core::thumbs::Thumbnail>, ShellError> {
         let _ = (path, max_side);
         Ok(None)
+    }
+
+    /// Starts the internal player for `path` (a separate process, `video_host.rs`), and returns it
+    /// with the channel its events come on. Frames arrive as `RenderImage`s built off the UI
+    /// thread. `Err` when no player could be started, which says nothing about the file.
+    /// Background thread, never the UI thread (same contract as `video_thumbnail`).
+    fn open_video_player(
+        &self,
+        path: &Path,
+        options: VideoOpenOptions,
+    ) -> Result<(Box<dyn VideoPlayerHandle>, flume::Receiver<VideoEvent>), ShellError> {
+        let _ = (path, options);
+        Err(ShellError::Unsupported)
     }
 
     /// "More options": reads the Windows context menu entries (including third-party shell extensions) for Arke to draw.

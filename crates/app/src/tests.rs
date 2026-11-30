@@ -85,6 +85,8 @@ mod preview_resave;
 mod preview_shelf;
 #[path = "tests_preview_text.rs"]
 mod preview_text;
+#[path = "tests_preview_video.rs"]
+mod preview_video;
 #[path = "tests_properties_card.rs"]
 mod properties_card;
 #[path = "tests_properties.rs"]
@@ -193,6 +195,15 @@ struct FakeShell {
     type_icon_sizes: Mutex<Vec<u32>>,
     /// Videos asked for a thumbnail; ones named `broken*` have none.
     video_thumbs: Mutex<Vec<PathBuf>>,
+    /// Videos handed to the internal player, with the options each was opened with. Ones named
+    /// `unavailable*` cannot be started.
+    video_opens: Mutex<Vec<(PathBuf, crate::shell::VideoOpenOptions)>>,
+    /// Commands those players were sent, in order.
+    video_commands: Arc<Mutex<Vec<crate::shell::VideoCommand>>>,
+    /// How many of those players were stopped (`close`, or dropped without it).
+    video_stops: Arc<AtomicU32>,
+    /// Channels to those players, so a test can send metadata, states, frames and errors.
+    video_senders: Mutex<Vec<flume::Sender<crate::shell::VideoEvent>>>,
     system_menus: Mutex<Vec<Vec<PathBuf>>>,
     shell_invoked: Mutex<Vec<(u64, u32)>>,
     shell_released: Mutex<Vec<u64>>,
@@ -325,6 +336,54 @@ impl FakeShell {
 
     fn clipboard(&self) -> Option<ClipboardFiles> {
         self.clipboard.lock().as_ref().map(|(c, _)| c.clone())
+    }
+
+    /// The commands the internal video players were sent, in order.
+    fn video_commands(&self) -> Vec<crate::shell::VideoCommand> {
+        self.video_commands.lock().clone()
+    }
+
+    /// Sends `event` to the video player opened last; the test must have waited for one.
+    fn send_video(&self, event: crate::shell::VideoEvent) {
+        let sender = self
+            .video_senders
+            .lock()
+            .last()
+            .cloned()
+            .expect("a video player to send to");
+        sender.send(event).expect("the player is still listened to");
+    }
+
+    /// How many video players were stopped.
+    fn stopped_videos(&self) -> u32 {
+        self.video_stops.load(Ordering::Relaxed)
+    }
+}
+
+/// The player [`FakeShell::open_video_player`] hands out: it logs the commands it is sent and
+/// counts itself as stopped once, whether `close` is called or it is dropped (as a real player
+/// stops either way).
+struct FakeVideoPlayer {
+    commands: Arc<Mutex<Vec<crate::shell::VideoCommand>>>,
+    stops: Arc<AtomicU32>,
+    stopped: std::sync::atomic::AtomicBool,
+}
+
+impl crate::shell::VideoPlayerHandle for FakeVideoPlayer {
+    fn control(&self, command: crate::shell::VideoCommand) {
+        self.commands.lock().push(command);
+    }
+
+    fn close(&mut self) {
+        if !self.stopped.swap(true, Ordering::Relaxed) {
+            self.stops.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for FakeVideoPlayer {
+    fn drop(&mut self) {
+        crate::shell::VideoPlayerHandle::close(self);
     }
 }
 
@@ -1266,6 +1325,40 @@ impl Shell for FakeShell {
                 rgba: vec![128; (max_side * (max_side * 9 / 16) * 4) as usize],
             }),
         )
+    }
+
+    fn open_video_player(
+        &self,
+        path: &Path,
+        options: crate::shell::VideoOpenOptions,
+    ) -> Result<
+        (
+            Box<dyn crate::shell::VideoPlayerHandle>,
+            flume::Receiver<crate::shell::VideoEvent>,
+        ),
+        ShellError,
+    > {
+        assert!(
+            !arke_core::fs::is_ui_thread(),
+            "open_video_player called on the UI thread"
+        );
+        self.video_opens.lock().push((path.to_path_buf(), options));
+        let name = path
+            .file_name()
+            .map_or_default(|n| n.to_string_lossy().into_owned());
+        if name.starts_with("unavailable") {
+            return Err(ShellError::Host("can't start".into()));
+        }
+        let (tx, rx) = flume::unbounded();
+        self.video_senders.lock().push(tx);
+        Ok((
+            Box::new(FakeVideoPlayer {
+                commands: Arc::clone(&self.video_commands),
+                stops: Arc::clone(&self.video_stops),
+                stopped: std::sync::atomic::AtomicBool::new(false),
+            }),
+            rx,
+        ))
     }
 }
 

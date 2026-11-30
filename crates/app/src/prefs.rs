@@ -29,6 +29,10 @@ static WIDTHS: [AtomicU32; Col::ALL.len()] = [const { AtomicU32::new(0) }; Col::
 static PREVIEW_W: AtomicU32 = AtomicU32::new(0);
 /// Dragged share of the preview pane's height for its content (thousandths, 0 = automatic).
 static PREVIEW_SPLIT: AtomicU32 = AtomicU32::new(0);
+/// Volume of the internal video player (f32 bits, 0 to 1).
+static VIDEO_VOLUME: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+/// Whether the internal video player is muted.
+static VIDEO_MUTED: AtomicBool = AtomicBool::new(false);
 /// Column view widths (px, 0 = default), in [`ViewColumn`] order.
 static VIEW_COLUMN_W: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 /// The columns after Name, left to right.
@@ -279,6 +283,28 @@ pub(crate) fn stored_preview_width() -> Option<u16> {
     u16::try_from(PREVIEW_W.load(Ordering::Relaxed))
         .ok()
         .filter(|&w| w != 0)
+}
+
+/// Volume the internal video player plays at (0 to 1).
+pub(crate) fn video_volume() -> f32 {
+    f32::from_bits(VIDEO_VOLUME.load(Ordering::Relaxed)).clamp(0., 1.)
+}
+
+/// Sets the player's volume (0 to 1), kept for the next video too. Callers redraw.
+pub(crate) fn set_video_volume(volume: f32) {
+    if volume.is_finite() {
+        VIDEO_VOLUME.store(volume.clamp(0., 1.).to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// Whether the internal video player is muted.
+pub(crate) fn video_muted() -> bool {
+    VIDEO_MUTED.load(Ordering::Relaxed)
+}
+
+/// Sets whether the player is muted, kept for the next video too. Callers redraw.
+pub(crate) fn set_video_muted(muted: bool) {
+    VIDEO_MUTED.store(muted, Ordering::Relaxed);
 }
 
 /// The column view's resizable columns (the third one, the preview, takes what they leave).

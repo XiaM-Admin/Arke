@@ -18,12 +18,25 @@ const KNOB: f32 = 18.;
 /// Called with the new position, 0 (left) to 1 (right), on press and while dragging.
 pub(crate) type OnSlide = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 
+/// Called once when the button is let go of and a drag ends.
+pub(crate) type OnRelease = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// Slider at `fraction` (0 to 1). `dragging` lives with the owner so a drag survives redraws.
 /// Height is fixed; the caller sets the width.
 pub(crate) fn slider(
     fraction: f32,
     dragging: Rc<Cell<bool>>,
     on_slide: OnSlide,
+) -> impl IntoElement + Styled {
+    slider_with_release(fraction, dragging, on_slide, Rc::new(|_, _| {}))
+}
+
+/// Same, with `on_release` run when a drag ends, after the `dragging` flag is down again.
+pub(crate) fn slider_with_release(
+    fraction: f32,
+    dragging: Rc<Cell<bool>>,
+    on_slide: OnSlide,
+    on_release: OnRelease,
 ) -> impl IntoElement + Styled {
     let fraction = if fraction.is_finite() {
         fraction.clamp(0., 1.)
@@ -86,9 +99,10 @@ pub(crate) fn slider(
                 }
                 window.refresh();
             });
-            let d = dragging;
+            let (d, release) = (dragging, on_release);
             window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && d.replace(false) {
+                    release(window, cx);
                     cx.stop_propagation();
                     window.refresh();
                 }
