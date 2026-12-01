@@ -3077,7 +3077,7 @@ impl Explorer {
     }
 
     /// Opens a terminal in the selected folder, or the current one if nothing is selected.
-    fn open_terminal(&self, targets: &[(PathBuf, bool)]) {
+    pub(super) fn open_terminal(&self, targets: &[(PathBuf, bool)]) {
         let dir = match targets.first() {
             Some((p, true)) => p.clone(),
             Some((_, false)) => return,

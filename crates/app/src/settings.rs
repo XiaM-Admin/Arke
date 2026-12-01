@@ -111,6 +111,23 @@ pub(crate) enum LastTabAction {
     Home,
 }
 
+/// What a double click on the file list's empty space does (off by default).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EmptyDoubleClickAction {
+    GoUp,
+    NewFolder,
+    NewTextFile,
+    Refresh,
+    Paste,
+    OpenTerminal,
+    SelectAll,
+    /// Last: `serde(other)` is only allowed on the last unit variant, and unknown values fall here.
+    #[default]
+    #[serde(other)]
+    None,
+}
+
 /// Dark, light, or follow the system.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -678,8 +695,9 @@ pub(crate) struct Settings {
     /// (`external.rs`). Empty: off. Before 0.10 `use_teracopy` (see
     /// [`Settings::migrate_external_tools`]).
     pub(crate) external_copy: String,
-    /// Double click on empty list space goes up one level.
-    pub(crate) double_click_up: bool,
+    /// What a double click on the file list's empty space does. Before 0.11 a fixed "go up"
+    /// switch (`double_click_up`, see [`Settings::migrate_empty_double_click`]).
+    pub(crate) empty_double_click: EmptyDoubleClickAction,
     /// Compute folder sizes in the background (local disks only).
     pub(crate) folder_sizes: bool,
     /// Treat dot-prefixed items (`.git`, `.vscode`) as hidden.
@@ -873,7 +891,7 @@ impl Default for Settings {
             queue_same_drive: true,
             verify_copies: false,
             external_copy: String::new(),
-            double_click_up: false,
+            empty_double_click: EmptyDoubleClickAction::default(),
             folder_sizes: true,
             hide_dotfiles: false,
             show_protected: false,
@@ -1457,6 +1475,7 @@ fn parse_settings_with(
             settings.migrate_this_pc_collapsed(bytes);
             settings.migrate_pin_owners(bytes);
             settings.migrate_external_tools(bytes, find);
+            settings.migrate_empty_double_click(bytes);
             Some(settings)
         }
         Err(err) => {
@@ -1593,6 +1612,24 @@ impl Settings {
                 Tool::TeraCopy => self.external_copy = line,
                 Tool::QuickLook => self.external_preview = line,
             }
+        }
+    }
+
+    /// Before 0.11 a switch made a double click on the list's empty space go up (`double_click_up`):
+    /// a file that has only the old switch keeps that. Read here like
+    /// [`Self::migrate_single_window`]; the old key is dropped on the next save.
+    fn migrate_empty_double_click(&mut self, bytes: &[u8]) {
+        const OLD: &str = "double_click_up";
+        if !bytes.windows(OLD.len()).any(|w| w == OLD.as_bytes()) {
+            return;
+        }
+        let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(bytes) else {
+            return;
+        };
+        if !map.contains_key("empty_double_click")
+            && map.get(OLD).and_then(serde_json::Value::as_bool) == Some(true)
+        {
+            self.empty_double_click = EmptyDoubleClickAction::GoUp;
         }
     }
 
@@ -1773,7 +1810,11 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Settings, BackupError> {
     if !value.is_object() || !arke {
         return Err(BackupError::NotArke);
     }
-    serde_json::from_value(value).map_err(BackupError::Broken)
+    // An imported file may be an older `settings.json`, which this also accepts: migrate it like
+    // the settings file, since nothing else here reads raw JSON.
+    let mut settings: Settings = serde_json::from_value(value).map_err(BackupError::Broken)?;
+    settings.migrate_empty_double_click(bytes);
+    Ok(settings)
 }
 
 #[cfg(test)]
@@ -1807,6 +1848,96 @@ mod tests {
         bytes.extend_from_slice(br#"{"global_search": true, "show_hidden": true}"#);
         let s = parse_settings(&bytes, Path::new("settings.json")).unwrap();
         assert!(s.global_search && s.show_hidden);
+    }
+
+    /// Off unless the user picks something: a double click on empty space does nothing by default.
+    #[test]
+    fn empty_double_click_is_off_by_default() {
+        assert_eq!(
+            Settings::default().empty_double_click,
+            EmptyDoubleClickAction::None
+        );
+        assert_eq!(
+            parse_settings(b"{}", Path::new("settings.json"))
+                .unwrap()
+                .empty_double_click,
+            EmptyDoubleClickAction::None
+        );
+    }
+
+    /// Every choice round-trips through settings.json, and a value this version doesn't know (one
+    /// added later) falls back to off instead of failing the whole file.
+    #[test]
+    fn empty_double_click_changes_round_trip() {
+        use EmptyDoubleClickAction::*;
+        for (action, key) in [
+            (GoUp, "go_up"),
+            (NewFolder, "new_folder"),
+            (NewTextFile, "new_text_file"),
+            (Refresh, "refresh"),
+            (Paste, "paste"),
+            (OpenTerminal, "open_terminal"),
+            (SelectAll, "select_all"),
+            (None, "none"),
+        ] {
+            let json = format!(r#"{{"empty_double_click": "{key}"}}"#);
+            let s = parse_settings(json.as_bytes(), Path::new("settings.json")).unwrap();
+            assert_eq!(s.empty_double_click, action, "{key} is read back");
+            let saved = serde_json::to_value(&s).unwrap();
+            assert_eq!(saved["empty_double_click"], key, "{key} is saved back");
+        }
+        let unknown = parse_settings(
+            br#"{"empty_double_click": "made_up_later"}"#,
+            Path::new("settings.json"),
+        )
+        .unwrap();
+        assert_eq!(unknown.empty_double_click, EmptyDoubleClickAction::None);
+    }
+
+    /// The old "double click goes up" switch becomes the matching choice, in settings.json and in
+    /// an imported backup, and is gone from what is saved next.
+    #[test]
+    fn old_double_click_up_switch_becomes_go_up() {
+        let path = Path::new("settings.json");
+        let legacy = |on: bool| {
+            format!(
+                r#"{{"tab_layout": "vertical", "density": "standard", "double_click_up": {on}}}"#
+            )
+        };
+        for on in [true, false] {
+            let json = legacy(on);
+            let wanted = if on {
+                EmptyDoubleClickAction::GoUp
+            } else {
+                EmptyDoubleClickAction::None
+            };
+            let loaded = parse_settings(json.as_bytes(), path).unwrap();
+            assert_eq!(loaded.empty_double_click, wanted, "double_click_up: {on}");
+            assert_eq!(
+                parse_export(json.as_bytes()).unwrap().empty_double_click,
+                wanted,
+                "imported backup with double_click_up: {on}"
+            );
+        }
+        let absent = br#"{"tab_layout": "vertical", "density": "standard"}"#;
+        assert_eq!(
+            parse_export(absent).unwrap().empty_double_click,
+            EmptyDoubleClickAction::None
+        );
+        // The new key wins over the old one in the same file.
+        let both = br#"{"empty_double_click": "paste", "double_click_up": true}"#;
+        assert_eq!(
+            parse_settings(both, path).unwrap().empty_double_click,
+            EmptyDoubleClickAction::Paste
+        );
+        let saved =
+            serde_json::to_vec(&parse_settings(legacy(true).as_bytes(), path).unwrap()).unwrap();
+        assert!(
+            !String::from_utf8(saved)
+                .unwrap()
+                .contains("double_click_up"),
+            "the old key is dropped on the next save"
+        );
     }
 
     /// #499: "first", as 0.10 saved it, now means "before files" (File Explorer); "always_first" is

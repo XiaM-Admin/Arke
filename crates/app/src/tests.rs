@@ -245,6 +245,8 @@ struct FakeShell {
     fill_gate: Mutex<Option<flume::Receiver<()>>>,
     clipboard_text: Mutex<Option<String>>,
     revealed: Mutex<Vec<(PathBuf, bool)>>,
+    /// Folders a terminal was opened on.
+    terminals: Mutex<Vec<PathBuf>>,
     /// Undos that ran.
     undone: Mutex<Vec<crate::shell::Undo>>,
     /// Fake recycle bin, plus names that were permanently deleted.
@@ -1077,6 +1079,12 @@ impl Shell for FakeShell {
     fn reveal_in_explorer(&self, path: &Path, select: bool) -> Result<(), ShellError> {
         assert!(!arke_core::fs::is_ui_thread());
         self.revealed.lock().push((path.to_path_buf(), select));
+        Ok(())
+    }
+
+    fn open_terminal(&self, dir: &Path) -> Result<(), ShellError> {
+        assert!(!arke_core::fs::is_ui_thread());
+        self.terminals.lock().push(dir.to_path_buf());
         Ok(())
     }
 
@@ -4701,11 +4709,358 @@ fn double_click_on_empty_space_goes_up_when_enabled(cx: &mut TestAppContext) {
         "off by default: should stay"
     );
     cx.update(|_, cx| {
-        crate::settings::SettingsStore::global(cx)
-            .update(cx, |s, cx| s.update(|st| st.double_click_up = true, cx));
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |st| st.empty_double_click = crate::settings::EmptyDoubleClickAction::GoUp,
+                cx,
+            );
+        });
     });
     double_click(cx);
     wait_until(cx, &view, "back up one level", loaded(r"C:\p"));
+}
+
+/// Sets the empty space double-click action, as the Settings dropdown does.
+fn set_empty_double_click(
+    cx: &mut VisualTestContext,
+    action: crate::settings::EmptyDoubleClickAction,
+) {
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.empty_double_click = action, cx);
+        });
+    });
+    cx.run_until_parked();
+}
+
+/// A point in the file list's empty space below its rows, right of Column View's parent column.
+fn empty_space(view: &Entity<Explorer>, cx: &mut VisualTestContext) -> gpui::Point<gpui::Pixels> {
+    cx.run_until_parked();
+    let (bounds, row) = view.update(cx, |v, _| (v.list_bounds_for_test(), v.row_height()));
+    let left = cx
+        .debug_bounds("parent-column")
+        .map_or_else(|| bounds.left(), |column| column.right());
+    let at = gpui::point(left + gpui::px(200.), bounds.top() + row * 6.);
+    assert!(bounds.contains(&at), "empty space in the list: {bounds:?}");
+    at
+}
+
+/// A click at `at`: press and release.
+fn click_at(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+    use gpui::{Modifiers, MouseButton};
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// A double click at `at`: two presses and releases, as a person clicks.
+fn double_click_at(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+    click_twice_at(cx, at, false);
+}
+
+/// Two presses at `at`, releasing the first. The second is released too unless `hold_second`,
+/// which leaves it down for the caller to drag and release.
+fn click_twice_at(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, hold_second: bool) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    for click_count in [1, 2] {
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        if click_count == 1 || !hold_second {
+            cx.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::none(),
+                click_count,
+            });
+        }
+    }
+    cx.run_until_parked();
+}
+
+/// A double click in the list's empty space below its rows.
+fn double_click_empty(view: &Entity<Explorer>, cx: &mut VisualTestContext) {
+    let at = empty_space(view, cx);
+    double_click_at(cx, at);
+}
+
+/// Double-clicking empty space with "New folder" makes one there and starts naming it. In search
+/// results there is no folder to make one in: the click is used up and makes nothing, without
+/// starting a marquee either.
+#[gpui::test]
+fn double_click_on_empty_space_makes_a_new_folder(cx: &mut TestAppContext) {
+    use crate::settings::EmptyDoubleClickAction;
+    let fs = FakeFs::new();
+    let dir_path = Path::new(r"C:\n");
+    let name = t!("ops.new_folder_name").into_owned();
+    fs.insert_dir(dir_path, vec![file("a.txt", 1), file("b.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    apply_to_fake_fs(&fs, &shell);
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\n");
+    wait_until(cx, &view, "load", loaded(r"C:\n"));
+    wait_watcher(&fs, dir_path);
+
+    set_empty_double_click(cx, EmptyDoubleClickAction::NewFolder);
+    double_click_empty(&view, cx);
+    wait_until(cx, &view, "new folder appears in rename mode", |v| {
+        v.renaming
+            .as_ref()
+            .is_some_and(|r| &*r.name == name.as_str())
+    });
+    assert_eq!(
+        shell.ops(),
+        [FileOp::NewFolder {
+            parent: dir_path.to_path_buf(),
+            name: name.clone(),
+        }]
+    );
+
+    cx.simulate_keystrokes("escape");
+    wait_until(cx, &view, "rename cancelled", |v| v.renaming.is_none());
+    cx.dispatch_action(FocusSearch);
+    cx.simulate_input("a");
+    wait_until(cx, &view, "search results", |v| {
+        v.search_mode && final_hits(v) == ["a.txt"]
+    });
+    // A plain press and drag from that empty space picks the result: the drag below would too.
+    let hit = cx
+        .debug_bounds("name:a.txt")
+        .expect("the result is drawn")
+        .center();
+    let at = empty_space(&view, cx);
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(hit, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+    cx.simulate_mouse_up(hit, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        view.update(cx, |v, _| v.search_selected_count()),
+        1,
+        "a marquee from there reaches the result"
+    );
+    click_at(cx, at);
+    assert_eq!(view.update(cx, |v, _| v.search_selected_count()), 0);
+
+    // A double click there is used up: nothing is made, and no marquee starts. Its second press
+    // is held and dragged over the result: one started there would pick the result up.
+    let at = empty_space(&view, cx);
+    click_twice_at(cx, at, true);
+    cx.simulate_mouse_move(hit, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+    cx.simulate_mouse_up(hit, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(shell.ops().len(), 1, "no folder made in search results");
+    assert_eq!(
+        view.update(cx, |v, _| v.search_selected_count()),
+        0,
+        "the press was used up, not a marquee"
+    );
+}
+
+/// Double-clicking empty space with "New text document" makes one there and starts naming it.
+#[gpui::test]
+fn double_click_on_empty_space_makes_a_new_text_file(cx: &mut TestAppContext) {
+    use crate::settings::EmptyDoubleClickAction;
+    let fs = FakeFs::new();
+    let dir_path = Path::new(r"C:\t");
+    let text_doc = t!("ops.new_text_file_name").into_owned();
+    let second = format!("{text_doc} (2).txt");
+    fs.insert_dir(dir_path, vec![file(&format!("{text_doc}.txt"), 0)]);
+    let shell = Arc::new(FakeShell::default());
+    apply_to_fake_fs(&fs, &shell);
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\t");
+    wait_until(cx, &view, "load", loaded(r"C:\t"));
+    wait_watcher(&fs, dir_path);
+
+    set_empty_double_click(cx, EmptyDoubleClickAction::NewTextFile);
+    double_click_empty(&view, cx);
+    wait_until(cx, &view, "new file appears in rename mode", |v| {
+        v.renaming
+            .as_ref()
+            .is_some_and(|r| &*r.name == second.as_str())
+    });
+    assert_eq!(
+        shell.ops(),
+        [FileOp::NewFile {
+            parent: dir_path.to_path_buf(),
+            name: second.clone(),
+        }]
+    );
+}
+
+/// Double-clicking empty space with "Refresh" lists what changed behind the view; with "Select
+/// all" it selects every item, and the click's release doesn't undo it.
+#[gpui::test]
+fn double_click_on_empty_space_refreshes_and_selects_all(cx: &mut TestAppContext) {
+    use crate::settings::EmptyDoubleClickAction;
+    let fs = FakeFs::new();
+    let dir_path = Path::new(r"C:\r");
+    fs.insert_dir(
+        dir_path,
+        vec![file("a.txt", 1), file("b.txt", 1), file("c.txt", 1)],
+    );
+    let shell = Arc::new(FakeShell::default());
+    apply_to_fake_fs(&fs, &shell);
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\r");
+    wait_until(cx, &view, "load", loaded(r"C:\r"));
+    wait_watcher(&fs, dir_path);
+
+    // Made behind the view's back (no watcher event): only a refresh lists it.
+    set_empty_double_click(cx, EmptyDoubleClickAction::Refresh);
+    fs.add_file(dir_path, "later.txt", 1);
+    double_click_empty(&view, cx);
+    wait_until(cx, &view, "the new file is listed", |v| {
+        names(v).contains(&"later.txt".to_owned())
+    });
+    assert!(
+        view.update(cx, |v, _| loaded(r"C:\r")(v)),
+        "refreshed in place"
+    );
+
+    set_empty_double_click(cx, EmptyDoubleClickAction::SelectAll);
+    double_click_empty(&view, cx);
+    let selected = view.update(cx, |v, _| selected_names(v));
+    assert_eq!(selected.len(), 4, "all four selected: {selected:?}");
+}
+
+/// Double-clicking empty space with "Paste" pastes the clipboard here; with "Open in Terminal"
+/// it opens a terminal on the folder.
+#[gpui::test]
+fn double_click_on_empty_space_pastes_and_opens_a_terminal(cx: &mut TestAppContext) {
+    use crate::settings::EmptyDoubleClickAction;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\a", vec![file("a.txt", 1), file("b.txt", 1)]);
+    fs.insert_dir(r"C:\b", vec![]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\a");
+    wait_until(cx, &view, "load", loaded(r"C:\a"));
+
+    cx.simulate_keystrokes("down ctrl-c");
+    wait_shell("put on clipboard", || shell.clipboard().is_some());
+    view.update(cx, |v, cx| {
+        v.navigate(PathBuf::from(r"C:\b"), NavKind::New, cx);
+    });
+    wait_until(cx, &view, "load b", loaded(r"C:\b"));
+
+    set_empty_double_click(cx, EmptyDoubleClickAction::Paste);
+    double_click_empty(&view, cx);
+    wait_until(cx, &view, "paste done", |v| {
+        v.ops_running == 0 && !shell.ops().is_empty()
+    });
+    assert_eq!(
+        shell.ops(),
+        [FileOp::Copy {
+            sources: vec![PathBuf::from(r"C:\a\a.txt")],
+            dest: PathBuf::from(r"C:\b"),
+        }]
+    );
+
+    set_empty_double_click(cx, EmptyDoubleClickAction::OpenTerminal);
+    assert!(shell.terminals.lock().is_empty(), "no terminal yet");
+    double_click_empty(&view, cx);
+    wait_shell_in(cx, "a terminal on the folder", || {
+        !shell.terminals.lock().is_empty()
+    });
+    let terminals = shell.terminals.lock().clone();
+    assert_eq!(terminals, [PathBuf::from(r"C:\b")], "the folder's terminal");
+}
+
+/// In Column View the parent column's empty space is not the list's: a double click there runs no
+/// action, while the current column's empty space still goes up.
+#[gpui::test]
+fn double_click_on_the_parent_column_runs_no_action(cx: &mut TestAppContext) {
+    use crate::settings::EmptyDoubleClickAction;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\m", vec![dir("one"), dir("two"), file("top.txt", 1)]);
+    fs.insert_dir(r"C:\m\one", vec![file("x.txt", 1), file("y.txt", 1)]);
+    fs.insert_many(r"C:\m\two", 1);
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\m\one");
+    wait_until(cx, &view, "load", loaded(r"C:\m\one"));
+    cx.dispatch_action(crate::explorer::ViewColumns);
+    wait_until(cx, &view, "parent column", |v| {
+        v.parent_column_names() == ["one", "two", "top.txt"]
+    });
+
+    set_empty_double_click(cx, EmptyDoubleClickAction::GoUp);
+    let column = cx
+        .debug_bounds("parent-column")
+        .expect("the parent column is drawn");
+    double_click_at(
+        cx,
+        gpui::point(
+            column.left() + gpui::px(60.),
+            column.bottom() - gpui::px(40.),
+        ),
+    );
+    // Going up would point the pane at the parent at once, before its listing arrives: the path
+    // read here needs no waiting to show that nothing ran.
+    assert_eq!(
+        view.update(cx, |v, _| v.display_path().map(Path::to_path_buf)),
+        Some(PathBuf::from(r"C:\m\one")),
+        "the parent column's empty space is not the list"
+    );
+    assert!(
+        view.update(cx, |v, _| loaded(r"C:\m\one")(v)),
+        "the listing is untouched"
+    );
+
+    double_click_empty(&view, cx);
+    wait_until(cx, &view, "up one level", loaded(r"C:\m"));
+}
+
+/// The Files page's empty-space double-click dropdown lists every action and picking one sets the
+/// setting.
+#[gpui::test]
+fn settings_empty_double_click_dropdown_changes_the_action(cx: &mut TestAppContext) {
+    use crate::popup::{Monitor, ScreenRect};
+    use crate::settings::EmptyDoubleClickAction;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\o");
+    let scale = cx.update(|window, _| window.scale_factor());
+    crate::popup::set_test_monitors(vec![Monitor {
+        bounds: ScreenRect::new(0, 0, 8000, 6000),
+        work: ScreenRect::new(0, 0, 8000, 6000),
+        scale,
+    }]);
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(3000.)));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    ws.update(cx, |ws, cx| {
+        ws.settings_category_for_test(&t!("settings.files"), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        settings(cx).empty_double_click,
+        EmptyDoubleClickAction::None,
+        "off by default"
+    );
+
+    let button = cx
+        .debug_bounds("empty-double-click")
+        .expect("the dropdown is drawn");
+    click_at(cx, button.center());
+    let popup = cx.update(|_, cx| crate::popup::open_popups(cx));
+    assert_eq!(popup.len(), 1, "the list opened in its own window");
+    let mut list = VisualTestContext::from_window(popup[0].into(), &cx.cx);
+    assert!(
+        list.debug_bounds("empty-double-click-7").is_some(),
+        "all eight options are listed"
+    );
+    assert!(
+        list.debug_bounds("empty-double-click-8").is_none(),
+        "no ninth option"
+    );
+    let option = list
+        .debug_bounds("empty-double-click-2")
+        .expect("New folder is listed");
+    click_at(&mut list, option.center());
+    assert_eq!(
+        settings(cx).empty_double_click,
+        EmptyDoubleClickAction::NewFolder
+    );
 }
 
 #[gpui::test]

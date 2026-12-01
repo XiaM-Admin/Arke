@@ -3756,14 +3756,86 @@ confirm.ext_ok:
   es: Cambiar nombre
   pt-BR: Renomear
   ja: 名前の変更
-settings.double_click_up:
-  en: "Double-click empty space to go up"
-  zh-TW: "在空白處按兩下回到上一層"
-  zh-CN: "双击空白处返回上一级"
-  de: Doppelklick auf leere Fläche geht nach oben
-  es: Doble clic en espacio vacío para subir
-  pt-BR: Clique duas vezes no espaço vazio para subir um nível
-  ja: 空白部分をダブルクリックして上の階層へ
+settings.empty_double_click:
+  en: "Double-click on empty space"
+  zh-TW: "在空白處按兩下"
+  zh-CN: "双击空白处"
+  de: Doppelklick auf leere Fläche
+  es: Doble clic en espacio vacío
+  pt-BR: Clique duplo em espaço vazio
+  ja: 空白部分のダブルクリック
+settings.empty_double_click_desc:
+  en: "What a double click on empty space does"
+  zh-TW: "在空白處按兩下時執行的動作"
+  zh-CN: "双击空白处时执行的操作"
+  de: Was ein Doppelklick auf leere Fläche tut
+  es: Qué hace un doble clic en el espacio vacío
+  pt-BR: O que um clique duplo no espaço vazio faz
+  ja: 空白部分をダブルクリックしたときの動作
+settings.empty_double_click_none:
+  en: "Do nothing"
+  zh-TW: "不執行任何動作"
+  zh-CN: "不做任何操作"
+  de: Nichts tun
+  es: No hacer nada
+  pt-BR: Não fazer nada
+  ja: 何もしない
+settings.empty_double_click_up:
+  en: "Go up one level"
+  zh-TW: "回到上一層"
+  zh-CN: "返回上一级"
+  de: Eine Ebene nach oben
+  es: Subir un nivel
+  pt-BR: Subir um nível
+  ja: 上の階層へ
+settings.empty_double_click_new_folder:
+  en: "New folder"
+  zh-TW: "新增資料夾"
+  zh-CN: "新建文件夹"
+  de: Neuer Ordner
+  es: Nueva carpeta
+  pt-BR: Nova pasta
+  ja: 新しいフォルダー
+settings.empty_double_click_new_text:
+  en: "New text document"
+  zh-TW: "新增文字文件"
+  zh-CN: "新建文本文档"
+  de: Neues Textdokument
+  es: Nuevo documento de texto
+  pt-BR: Novo documento de texto
+  ja: 新しいテキスト ドキュメント
+settings.empty_double_click_refresh:
+  en: "Refresh"
+  zh-TW: "重新整理"
+  zh-CN: "刷新"
+  de: Aktualisieren
+  es: Actualizar
+  pt-BR: Atualizar
+  ja: 最新の情報に更新
+settings.empty_double_click_paste:
+  en: "Paste"
+  zh-TW: "貼上"
+  zh-CN: "粘贴"
+  de: Einfügen
+  es: Pegar
+  pt-BR: Colar
+  ja: 貼り付け
+settings.empty_double_click_terminal:
+  en: "Open in Terminal"
+  zh-TW: "在終端機開啟"
+  zh-CN: "在终端中打开"
+  de: In Terminal öffnen
+  es: Abrir en Terminal
+  pt-BR: Abrir no Terminal
+  ja: ターミナルで開く
+settings.empty_double_click_select_all:
+  en: "Select all"
+  zh-TW: "全選"
+  zh-CN: "全选"
+  de: Alles auswählen
+  es: Seleccionar todo
+  pt-BR: Selecionar tudo
+  ja: すべて選択
 menu.open_terminal:
   en: "Open in Terminal"
   zh-TW: "在終端機開啟"

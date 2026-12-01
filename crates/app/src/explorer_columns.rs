@@ -26,9 +26,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use arke_core::filetype::FileKind;
 use arke_core::{DeltaOutcome, DirModel, DirService, Entry, IoEvent, NavKind, service};
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Entity, ExternalPaths, MouseDownEvent, Pixels,
-    ScrollStrategy, SharedString, UniformListScrollHandle, Window, div, prelude::*, px, svg,
-    uniform_list,
+    AnyElement, ClickEvent, Context, Div, Entity, ExternalPaths, MouseButton, MouseDownEvent,
+    Pixels, ScrollStrategy, SharedString, UniformListScrollHandle, Window, div, prelude::*, px,
+    svg, uniform_list,
 };
 use rust_i18n::t;
 
@@ -500,7 +500,13 @@ impl Explorer {
             .flex_col()
             .pt(theme::s_4())
             .border_r_1()
-            .border_color(theme::line());
+            .border_color(theme::line())
+            // This column's empty space is not the list's: a press here must not run the empty
+            // space double-click action. Rows keep their own clicks.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, _| this.row_pressed = true),
+            );
         let Some(parent) = &self.parent_column else {
             return column.into_any_element();
         };

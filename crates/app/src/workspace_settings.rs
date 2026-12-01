@@ -30,8 +30,9 @@ use crate::explorer::ViewMode;
 use crate::keynav::KeyStop;
 use crate::scrollbar::ScrollbarDrag;
 use crate::settings::{
-    Accent, DarkShade, Density, FolderOrder, Language, LastTabAction, Material, NavScope,
-    NewTabAction, Settings, SettingsStore, SortBy, StartLocation, TabLayout, ThemeMode, Tint,
+    Accent, DarkShade, Density, EmptyDoubleClickAction, FolderOrder, Language, LastTabAction,
+    Material, NavScope, NewTabAction, Settings, SettingsStore, SortBy, StartLocation, TabLayout,
+    ThemeMode, Tint,
 };
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{self, UiFont as _};
@@ -1572,12 +1573,49 @@ impl Workspace {
                 }),
             ),
             card(
-                Icon::ArrowUp,
-                t!("settings.double_click_up"),
-                None,
-                switch("double-click-up", s.double_click_up, |st| {
-                    st.double_click_up = !st.double_click_up;
-                }),
+                Icon::Bolt,
+                t!("settings.empty_double_click"),
+                Some(t!("settings.empty_double_click_desc")),
+                choice(
+                    "empty-double-click",
+                    &[
+                        (
+                            EmptyDoubleClickAction::None,
+                            t!("settings.empty_double_click_none"),
+                        ),
+                        (
+                            EmptyDoubleClickAction::GoUp,
+                            t!("settings.empty_double_click_up"),
+                        ),
+                        (
+                            EmptyDoubleClickAction::NewFolder,
+                            t!("settings.empty_double_click_new_folder"),
+                        ),
+                        (
+                            EmptyDoubleClickAction::NewTextFile,
+                            t!("settings.empty_double_click_new_text"),
+                        ),
+                        (
+                            EmptyDoubleClickAction::Refresh,
+                            t!("settings.empty_double_click_refresh"),
+                        ),
+                        (
+                            EmptyDoubleClickAction::Paste,
+                            t!("settings.empty_double_click_paste"),
+                        ),
+                        (
+                            EmptyDoubleClickAction::OpenTerminal,
+                            t!("settings.empty_double_click_terminal"),
+                        ),
+                        (
+                            EmptyDoubleClickAction::SelectAll,
+                            t!("settings.empty_double_click_select_all"),
+                        ),
+                    ],
+                    s.empty_double_click,
+                    |st, v| st.empty_double_click = v,
+                    ui,
+                ),
             ),
             preview_card(
                 s,

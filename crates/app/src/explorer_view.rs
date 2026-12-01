@@ -35,8 +35,8 @@ use super::ops::DeletePermanently;
 use super::toolbar::ToolbarStop as _;
 use super::{
     CopyFiles, CutFiles, DeleteFiles, ErrorAction, Escape, Explorer, ExplorerEvent, FocusOtherPane,
-    GoBack, GoForward, GoUp, NewFolder, OpenSelected, PasteFiles, RenameFile, ViewColumns,
-    ViewDetails, ViewMode,
+    GoBack, GoForward, GoUp, NewFolder, OpenSelected, PasteFiles, Refresh, RenameFile, SelectAll,
+    ViewColumns, ViewDetails, ViewMode,
 };
 use super::{DragPreview, DraggedFiles, drop_external_into, drop_into};
 use crate::a11y::A11yExt as _;
@@ -44,6 +44,7 @@ use crate::assets::Icon;
 use crate::media::MediaKey;
 use crate::op_center::ToastDelays;
 use crate::press_guard::is_double_click;
+use crate::settings::{EmptyDoubleClickAction, SettingsStore};
 use crate::text_input::TextInput;
 use crate::theme::{self, UiFont as _};
 use crate::workspace::TooltipBelowExt as _;
@@ -273,9 +274,8 @@ impl Explorer {
     /// The folder's info that never folds: the comparison's chip, paste and new folder, measured
     /// for the row (#474).
     fn render_folder_buttons(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        // A server's share list takes no new items.
-        let loaded = self.model.is_some() && !lists_shares(self.current_path());
-        let can_paste = loaded && !self.search_mode && self.services.shell.clipboard_has_files();
+        let can_create = self.can_create_in_current_view();
+        let can_paste = can_create && self.services.shell.clipboard_has_files();
         div()
             .relative()
             .child(slot_probe(&self.rest_slot))
@@ -296,7 +296,7 @@ impl Explorer {
             })
             // Regular button, not accent: new folder isn't common enough to be the loudest thing on
             // screen.
-            .when(loaded && !self.search_mode, |d| {
+            .when(can_create, |d| {
                 d.child(action_button(
                     "new-folder",
                     Icon::FolderPlus,
@@ -306,6 +306,13 @@ impl Explorer {
                     cx.listener(|this, _: &ClickEvent, w, cx| this.new_folder(&NewFolder, w, cx)),
                 ))
             })
+    }
+
+    /// Whether new items can be made where this view shows: a loaded folder, not a search, and not
+    /// a server's share list (which takes no new items). The folder buttons and the empty-space
+    /// double-click action both go by this.
+    pub(super) fn can_create_in_current_view(&self) -> bool {
+        self.model.is_some() && !self.search_mode && !lists_shares(self.current_path())
     }
 
     /// View tools: sort, details/icons/columns with the view options flyout, preview pane, split.
@@ -2069,6 +2076,47 @@ impl Explorer {
         }
     }
 
+    /// Runs the action picked in Settings for a double click on the list's empty space. False means
+    /// off: the press then starts a marquee as usual. Otherwise the press is used up, even when the
+    /// action doesn't apply to this folder.
+    fn handle_empty_double_click(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let action = SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .empty_double_click;
+        if action == EmptyDoubleClickAction::None {
+            return false;
+        }
+        self.marquee = None;
+        match action {
+            EmptyDoubleClickAction::GoUp => self.go_up(&GoUp, window, cx),
+            EmptyDoubleClickAction::NewFolder if self.can_create_in_current_view() => {
+                self.new_folder(&NewFolder, window, cx);
+            }
+            EmptyDoubleClickAction::NewTextFile if self.can_create_in_current_view() => {
+                self.new_text_file(cx);
+            }
+            EmptyDoubleClickAction::Paste if self.can_create_in_current_view() => {
+                self.paste_files(&PasteFiles, window, cx);
+            }
+            EmptyDoubleClickAction::Refresh if !self.search_global => {
+                self.refresh(&Refresh, window, cx);
+            }
+            EmptyDoubleClickAction::OpenTerminal
+                if self.current_path().is_some()
+                    && !self.search_global
+                    && !lists_shares(self.current_path()) =>
+            {
+                self.open_terminal(&[]);
+            }
+            EmptyDoubleClickAction::SelectAll if !self.search_global => {
+                self.select_all(&SelectAll, window, cx);
+            }
+            _ => {}
+        }
+        true
+    }
+
     fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.list_focus.is_focused(window);
         self.ui_scale = window.scale_factor();
@@ -2093,17 +2141,14 @@ impl Explorer {
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
                     window.focus(&this.list_focus, cx);
-                    // Double click on empty space goes up (setting, off by default); presses on
-                    // items are handled by the row.
-                    let up = is_double_click(e.click_count)
+                    // A double click on empty space runs the setting's action (off by default);
+                    // presses on items are handled by the row.
+                    if is_double_click(e.click_count)
                         && !this.row_pressed
-                        && crate::settings::SettingsStore::global(cx)
-                            .read(cx)
-                            .settings
-                            .double_click_up;
-                    if up {
-                        this.marquee = None;
-                        this.go_up(&GoUp, window, cx);
+                        && this.renaming.is_none()
+                        && this.model.is_some()
+                        && this.handle_empty_double_click(window, cx)
+                    {
                         return;
                     }
                     this.on_list_left_down(e, cx);
