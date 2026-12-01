@@ -2868,6 +2868,38 @@ settings.one_tab_per_folder:
   es: Una pestaña por carpeta
   pt-BR: Uma guia por pasta
   ja: フォルダーごとに 1 タブ
+settings.ctrl_double_click:
+  en: Ctrl+double-click a folder
+  zh-TW: Ctrl+按兩下資料夾
+  zh-CN: Ctrl+双击文件夹
+  de: Strg+Doppelklick auf einen Ordner
+  es: Ctrl+doble clic en una carpeta
+  pt-BR: Ctrl+clique duplo em uma pasta
+  ja: Ctrl+ダブルクリック（フォルダー）
+settings.ctrl_double_click_desc:
+  en: Opens it in a new tab; with Shift, the other way round
+  zh-TW: 在新分頁中開啟；按住 Shift 則相反
+  zh-CN: 在新标签页中打开；按住 Shift 则相反
+  de: Öffnet ihn in einer neuen Registerkarte; mit Umschalt umgekehrt
+  es: Lo abre en una pestaña nueva; con Mayús, al revés
+  pt-BR: Abre em uma guia nova; com Shift, ao contrário
+  ja: 新しいタブで開きます（Shift を押すと逆）
+settings.ctrl_double_click_background:
+  en: In the background
+  zh-TW: 在背景開啟
+  zh-CN: 在后台打开
+  de: Im Hintergrund
+  es: En segundo plano
+  pt-BR: Em segundo plano
+  ja: バックグラウンドで
+settings.ctrl_double_click_foreground:
+  en: In front
+  zh-TW: 切換到前景
+  zh-CN: 切换到前台
+  de: Im Vordergrund
+  es: En primer plano
+  pt-BR: Em primeiro plano
+  ja: 前面に表示
 settings.new_tab:
   en: Ctrl+T
   zh-TW: Ctrl+T

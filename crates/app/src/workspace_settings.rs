@@ -30,9 +30,9 @@ use crate::explorer::ViewMode;
 use crate::keynav::KeyStop;
 use crate::scrollbar::ScrollbarDrag;
 use crate::settings::{
-    Accent, DarkShade, Density, EmptyDoubleClickAction, FolderOrder, Language, LastTabAction,
-    Material, NavScope, NewTabAction, Settings, SettingsStore, SortBy, StartLocation, TabLayout,
-    ThemeMode, Tint,
+    Accent, CtrlDoubleClickTab, DarkShade, Density, EmptyDoubleClickAction, FolderOrder, Language,
+    LastTabAction, Material, NavScope, NewTabAction, Settings, SettingsStore, SortBy,
+    StartLocation, TabLayout, ThemeMode, Tint,
 };
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{self, UiFont as _};
@@ -2133,8 +2133,9 @@ fn sub_row_with(
     search::light(row, lit)
 }
 
-/// Tabs: where they go, then lines under it for one tab per folder, what Ctrl+T and closing the
-/// last tab do (#90), and whether the collapsed sidebar opens on a rest, all in one card.
+/// Tabs: where they go, then lines under it for one tab per folder, where a folder's
+/// Ctrl+double-click opens its tab, what Ctrl+T and closing the last tab do (#90), and whether the
+/// collapsed sidebar opens on a rest, all in one card.
 fn tabs_card(s: &Settings, ui: &Ui) -> AnyElement {
     div()
         .flex()
@@ -2159,6 +2160,26 @@ fn tabs_card(s: &Settings, ui: &Ui) -> AnyElement {
             switch("one-tab-per-folder", s.one_tab_per_folder, |st| {
                 st.one_tab_per_folder = !st.one_tab_per_folder;
             }),
+        ))
+        .child(sub_row_with(
+            t!("settings.ctrl_double_click"),
+            Some(t!("settings.ctrl_double_click_desc")),
+            choice(
+                "ctrl-double-click",
+                &[
+                    (
+                        CtrlDoubleClickTab::Background,
+                        t!("settings.ctrl_double_click_background"),
+                    ),
+                    (
+                        CtrlDoubleClickTab::Foreground,
+                        t!("settings.ctrl_double_click_foreground"),
+                    ),
+                ],
+                s.ctrl_double_click,
+                |st, v| st.ctrl_double_click = v,
+                ui,
+            ),
         ))
         .child(sub_row(
             t!("settings.new_tab"),

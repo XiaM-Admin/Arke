@@ -124,7 +124,7 @@ pub(crate) use view::{caption_buttons, error_toast, ghost_button, kind_icon, too
 use crate::bench::{Bench, BenchStep};
 use crate::media::MediaStore;
 use crate::press_guard::is_double_click;
-use crate::settings::{Density, SettingsStore};
+use crate::settings::{CtrlDoubleClickTab, Density, SettingsStore};
 use crate::shell::{Place, Shell};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
@@ -3975,15 +3975,21 @@ impl Explorer {
                 self.open_index(ix, cx);
             }
         }
-        // Ctrl+double-click on a folder: a new tab, in the background; with Shift too, in front, as
-        // Ctrl+click on a link in a browser (#291). Ctrl+click alone selects, as in File Explorer.
+        // Ctrl+double-click on a folder: a new tab, in the background by default, as Ctrl+click on
+        // a link in a browser; Settings can make it come to the front instead (#291). Shift opens
+        // it the other way round either way. Ctrl+click alone selects, as in File Explorer.
         if is_double_click(event.click_count)
             && m.control
             && let Some((path, true)) = self.path_at(ix)
         {
+            let in_front = SettingsStore::global(cx)
+                .read(cx)
+                .settings
+                .ctrl_double_click
+                == CtrlDoubleClickTab::Foreground;
             cx.emit(ExplorerEvent::OpenInNewTab {
                 path,
-                activate: m.shift,
+                activate: in_front != m.shift,
             });
         }
         cx.notify();

@@ -10126,6 +10126,80 @@ fn ctrl_double_click_opens_a_folder_in_a_new_tab(cx: &mut TestAppContext) {
     });
 }
 
+/// "In front" in Settings swaps the two: Ctrl+double-click brings the new tab to the front, and
+/// with Shift it opens in the background (#291).
+#[gpui::test]
+fn ctrl_double_click_setting_opens_in_front(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, point, px};
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\t", vec![dir("one")]);
+    fs.insert_dir(r"C:\t\one", vec![dir("inner")]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\t");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\t"));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |st| st.ctrl_double_click = crate::settings::CtrlDoubleClickTab::Foreground,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    let double_click =
+        |view: &Entity<Explorer>, ix: f32, modifiers: Modifiers, cx: &mut VisualTestContext| {
+            let (bounds, row) = view.update(cx, |v, _| (v.list_bounds_for_test(), v.row_height()));
+            let at = point(bounds.left() + px(60.), bounds.top() + row * (ix + 0.5));
+            for click_count in [1, 2] {
+                cx.simulate_event(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: at,
+                    modifiers,
+                    click_count,
+                    first_mouse: false,
+                });
+                cx.simulate_event(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: at,
+                    modifiers,
+                    click_count,
+                });
+            }
+            cx.run_until_parked();
+        };
+    let ctrl = Modifiers {
+        control: true,
+        ..Modifiers::default()
+    };
+    let ctrl_shift = Modifiers {
+        control: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    double_click(&view, 0., ctrl, cx);
+    ws.update(cx, |ws, cx| {
+        assert_eq!(tab_paths(ws, cx).len(), 2);
+        assert_eq!(
+            tab_paths(ws, cx)[ws.active],
+            Some(PathBuf::from(r"C:\t\one")),
+            "in front"
+        );
+    });
+    // Shift: the folder's list is active now; its folder opens in a background tab instead.
+    let front = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &front, "load the new tab", loaded(r"C:\t\one"));
+    double_click(&front, 0., ctrl_shift, cx);
+    ws.update(cx, |ws, cx| {
+        assert_eq!(tab_paths(ws, cx).len(), 3);
+        assert_eq!(
+            tab_paths(ws, cx)[ws.active],
+            Some(PathBuf::from(r"C:\t\one")),
+            "stays"
+        );
+    });
+}
+
 /// #330: a drive plugged in while Arke runs shows in the sidebar of every window right away,
 /// not only after a restart, and goes away when pulled out.
 #[gpui::test]

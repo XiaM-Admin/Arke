@@ -111,6 +111,19 @@ pub(crate) enum LastTabAction {
     Home,
 }
 
+/// Where Ctrl+double-click on a folder in the file list opens its new tab; with Shift, the other
+/// way round (#291).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CtrlDoubleClickTab {
+    /// Ctrl+double-click brings the new tab to the front.
+    Foreground,
+    /// Last: `serde(other)` is only allowed on the last unit variant, and unknown values fall here.
+    #[default]
+    #[serde(other)]
+    Background,
+}
+
 /// What a double click on the file list's empty space does (off by default).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -566,6 +579,8 @@ pub(crate) struct Settings {
     pub(crate) tab_layout: TabLayout,
     /// Opening a folder in a new tab switches to a tab already showing it instead.
     pub(crate) one_tab_per_folder: bool,
+    /// Where Ctrl+double-click on a folder opens its new tab; Shift opens it the other way (#291).
+    pub(crate) ctrl_double_click: CtrlDoubleClickTab,
     /// What Ctrl+T does (#90).
     pub(crate) new_tab: NewTabAction,
     /// What closing the last tab does (#253, #255).
@@ -833,6 +848,7 @@ impl Default for Settings {
             recent: Vec::new(),
             tab_layout: TabLayout::default(),
             one_tab_per_folder: true,
+            ctrl_double_click: CtrlDoubleClickTab::default(),
             new_tab: NewTabAction::default(),
             last_tab: LastTabAction::default(),
             density: Density::default(),
@@ -1892,6 +1908,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unknown.empty_double_click, EmptyDoubleClickAction::None);
+    }
+
+    /// The file list keeps opening Ctrl+double-clicked folders in the background unless the user
+    /// picks the front.
+    #[test]
+    fn ctrl_double_click_opens_in_the_background_by_default() {
+        assert_eq!(
+            Settings::default().ctrl_double_click,
+            CtrlDoubleClickTab::Background
+        );
+        assert_eq!(
+            parse_settings(b"{}", Path::new("settings.json"))
+                .unwrap()
+                .ctrl_double_click,
+            CtrlDoubleClickTab::Background
+        );
+    }
+
+    /// Both choices round-trip through settings.json, and a value this version doesn't know (one
+    /// added later) falls back to the default instead of failing the whole file.
+    #[test]
+    fn ctrl_double_click_changes_round_trip() {
+        use CtrlDoubleClickTab::*;
+        for (tab, key) in [(Foreground, "foreground"), (Background, "background")] {
+            let json = format!(r#"{{"ctrl_double_click": "{key}"}}"#);
+            let s = parse_settings(json.as_bytes(), Path::new("settings.json")).unwrap();
+            assert_eq!(s.ctrl_double_click, tab, "{key} is read back");
+            let saved = serde_json::to_value(&s).unwrap();
+            assert_eq!(saved["ctrl_double_click"], key, "{key} is saved back");
+        }
+        let unknown = parse_settings(
+            br#"{"ctrl_double_click": "made_up_later"}"#,
+            Path::new("settings.json"),
+        )
+        .unwrap();
+        assert_eq!(unknown.ctrl_double_click, CtrlDoubleClickTab::Background);
     }
 
     /// The old "double click goes up" switch becomes the matching choice, in settings.json and in
