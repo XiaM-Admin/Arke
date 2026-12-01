@@ -24,7 +24,7 @@ use parking_lot::Mutex;
 use crate::shell::{
     ClipboardFiles, CloudPin, CloudScan, DragImage, DragImageRequest, DragOutEnd, FileOp,
     NetConnect, OpOutcome, OpProgress, PdfRender, PickRequest, Place, RecycledItem, Shell,
-    ShellError, ShellMenu, Undo,
+    ShellError, ShellMenu, Undo, VideoEvent, VideoOpenOptions, VideoPlayerHandle,
 };
 
 /// Largest file opened from a server (it is downloaded first).
@@ -1178,6 +1178,16 @@ impl Shell for RemoteShell {
             return Ok(None);
         }
         self.inner.video_thumbnail(path, max_side)
+    }
+    fn open_video_player(
+        &self,
+        path: &Path,
+        options: VideoOpenOptions,
+    ) -> Result<(Box<dyn VideoPlayerHandle>, flume::Receiver<VideoEvent>), ShellError> {
+        if remote(path).is_some() {
+            return Err(ShellError::Unsupported);
+        }
+        self.inner.open_video_player(path, options)
     }
     fn shell_menu(
         &self,

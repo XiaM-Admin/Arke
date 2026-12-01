@@ -1131,10 +1131,7 @@ pub(crate) trait Shell: Send + Sync + 'static {
         &self,
         path: &Path,
         options: VideoOpenOptions,
-    ) -> Result<(Box<dyn VideoPlayerHandle>, flume::Receiver<VideoEvent>), ShellError> {
-        let _ = (path, options);
-        Err(ShellError::Unsupported)
-    }
+    ) -> Result<(Box<dyn VideoPlayerHandle>, flume::Receiver<VideoEvent>), ShellError>;
 
     /// "More options": reads the Windows context menu entries (including third-party shell extensions) for Arke to draw.
     /// With `background`, `paths` is one folder and the menu is its empty-space menu (New, Open in Terminal, ...).

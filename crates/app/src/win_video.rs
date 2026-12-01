@@ -11,15 +11,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use windows::Win32::Foundation::{HMODULE, RECT};
+use windows::Win32::Foundation::{HMODULE, RECT, S_OK};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
 };
+use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
-    ID3D11Texture2D,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ,
+    D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Media::MediaFoundation::{
@@ -35,6 +36,7 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
+use windows::core::Interface;
 
 use crate::video_host::{Command, Event, MappedFrames, file_url, fit_size};
 
@@ -113,6 +115,9 @@ mod notify {
 /// One opened file, playing until dropped.
 pub(crate) struct Player {
     engine: IMFMediaEngine,
+    /// Kept alive: the engine keeps drawing through it after `open` returns, and it goes after the
+    /// engine (field order).
+    _manager: IMFDXGIDeviceManager,
     /// Kept alive: the engine holds a raw pointer to it.
     _notify: IMFMediaEngineNotify,
     device: ID3D11Device,
@@ -188,6 +193,7 @@ impl Player {
             engine.Load().map_err(|e| format!("load: {e}"))?;
             Ok(Self {
                 engine,
+                _manager: manager,
                 _notify: notify,
                 device,
                 context,
@@ -368,12 +374,23 @@ impl Player {
         let (Some(target), Some(staging)) = (self.target.as_ref(), self.staging.as_ref()) else {
             return;
         };
+        // The engine reports "no new frame yet" with S_FALSE, which `windows` folds into the same
+        // `Ok` as S_OK, so ask the vtable for the raw result. Taking the stale frame again every
+        // few milliseconds instead of waiting for S_OK is what wedged playback in release builds.
+        let mut pts = 0i64;
+        // SAFETY: the engine is alive for as long as the player.
+        let tick = unsafe {
+            (Interface::vtable(&self.engine).OnVideoStreamTick)(
+                Interface::as_raw(&self.engine),
+                &raw mut pts,
+            )
+        };
+        if tick != S_OK {
+            return;
+        }
         // SAFETY: both textures and the engine are alive; the mapped pointer is released before
         // returning either way.
         unsafe {
-            if self.engine.OnVideoStreamTick().is_err() {
-                return;
-            }
             let (width, height) = self.size;
             let whole = RECT {
                 left: 0,
@@ -381,11 +398,10 @@ impl Player {
                 right: width.cast_signed(),
                 bottom: height.cast_signed(),
             };
-            if self
+            let transfer = self
                 .engine
-                .TransferVideoFrame(target, None, &raw const whole, None)
-                .is_err()
-            {
+                .TransferVideoFrame(target, None, &raw const whole, None);
+            if transfer.is_err() {
                 return;
             }
             // The engine waits for the frame to be taken; only the readback is rate limited.
@@ -459,7 +475,7 @@ fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
                 None,
                 driver,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
                 Some(&[D3D_FEATURE_LEVEL_11_0]),
                 D3D11_SDK_VERSION,
                 Some(&raw mut device),
@@ -468,7 +484,17 @@ fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
             )
         };
         match (created, device, context) {
-            (Ok(()), Some(device), Some(context)) => return Ok((device, context)),
+            (Ok(()), Some(device), Some(context)) => {
+                // The engine decodes and draws on its own threads through this same device; Media
+                // Foundation's video path on a shared immediate context needs that protection.
+                if let Ok(multithread) = context.cast::<ID3D10Multithread>() {
+                    // SAFETY: the context supports the interface; failure just leaves it off.
+                    unsafe {
+                        let _ = multithread.SetMultithreadProtected(true);
+                    }
+                }
+                return Ok((device, context));
+            }
             (Err(err), _, _) => last = Some(err.to_string()),
             _ => {}
         }

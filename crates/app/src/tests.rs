@@ -1362,6 +1362,32 @@ impl Shell for FakeShell {
     }
 }
 
+/// The app's shell is the remote wrapper, so a local video has to reach the Windows shell through
+/// it: when the wrapper missed this call, every video fell back to its icon as "not playable".
+#[test]
+fn the_remote_shell_starts_a_local_video_player() {
+    let remotes = crate::remote_shell::test_remotes_with(
+        Arc::new(arke_remote::testing_mtp::FakeDevices::default()),
+        std::env::temp_dir(),
+    );
+    let shell = crate::remote_shell::RemoteShell::new(Arc::new(FakeShell::default()), remotes);
+    let options = crate::shell::VideoOpenOptions {
+        max_w: 1920,
+        max_h: 1080,
+        autoplay: true,
+        volume: 1.,
+        muted: false,
+    };
+    let local = shell.open_video_player(Path::new(r"C:\Videos\clip.mp4"), options);
+    assert!(local.is_ok(), "a local video must reach the Windows shell");
+    // A file on a server would have to come down whole first: no player.
+    let remote = shell.open_video_player(Path::new("mtp://phone/Internal/DCIM/a.jpg"), options);
+    assert!(
+        matches!(&remote, Err(ShellError::Unsupported)),
+        "a remote file has no player"
+    );
+}
+
 fn file(name: &str, size: u64) -> Entry {
     Entry::new(name, EntryKind::File, size, None, 0)
 }
