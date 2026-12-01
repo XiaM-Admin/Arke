@@ -6,7 +6,7 @@
 //! items get selected as they appear.
 
 use rust_i18n::t;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1416,10 +1416,9 @@ impl Explorer {
         true
     }
 
-    /// Multi-item rename like Explorer: the typed name minus extension becomes the stem, and items
-    /// are
-    /// renamed in display order to "name (1)", "name (2)", ... keeping their own extensions.
-    /// Runs as one operation with a single undo.
+    /// Multi-item rename like Explorer: the typed name minus extension becomes the stem, every
+    /// item keeps its own extension, and only names that come out the same get "(n)", numbered in
+    /// display order. Runs as one operation with a single undo.
     fn commit_batch_rename(
         &mut self,
         dir: &Path,
@@ -1439,18 +1438,40 @@ impl Explorer {
         } else {
             typed.to_owned()
         };
-        let items: Vec<(PathBuf, String)> = renaming
+        let found: Vec<&arke_core::Entry> = renaming
             .batch
             .iter()
-            .enumerate()
-            .filter_map(|(ix, name)| {
-                let entry = view.iter().find(|e| e.name == *name)?;
+            .filter_map(|name| view.iter().find(|e| e.name == *name))
+            .collect();
+        let plans: Vec<(PathBuf, String, String)> = found
+            .iter()
+            .filter_map(|entry| {
                 let ext = (!entry.is_dir_like())
-                    .then(|| Path::new(&**name).extension())
+                    .then(|| Path::new(&*entry.name).extension())
                     .flatten()
-                    .map_or_default(|e| format!(".{}", e.to_string_lossy()));
-                let new_name = format!("{stem} ({}){ext}", ix + 1);
-                (new_name != arke_core::tree::leaf(name)).then(|| (dir.join(&**name), new_name))
+                    .map_or_default(|x| format!(".{}", x.to_string_lossy()));
+                let plain = format!("{stem}{ext}");
+                (plain != arke_core::tree::leaf(&entry.name))
+                    .then(|| (dir.join(&*entry.name), plain, ext))
+            })
+            .collect();
+        let mut totals: HashMap<String, usize> = HashMap::new();
+        for (_, plain, _) in &plans {
+            *totals.entry(plain.to_lowercase()).or_default() += 1;
+        }
+        let mut numbers: HashMap<String, usize> = HashMap::new();
+        let items: Vec<(PathBuf, String)> = plans
+            .into_iter()
+            .map(|(path, plain, ext)| {
+                let key = plain.to_lowercase();
+                let new_name = if totals.get(&key).is_some_and(|total| *total > 1) {
+                    let n = numbers.entry(key).or_insert(0);
+                    *n += 1;
+                    format!("{stem}({}){ext}", *n)
+                } else {
+                    plain
+                };
+                (path, new_name)
             })
             .collect();
         if items.is_empty() {

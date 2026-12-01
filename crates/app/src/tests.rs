@@ -8467,12 +8467,51 @@ fn move_selection_into_a_new_folder(cx: &mut TestAppContext) {
     );
 }
 
-/// Multi-item rename: items renamed in display order to "name (1)", "name (2)", ... keeping
-/// extensions, sent as one operation.
+/// Multi-item rename like Explorer: every item keeps its own extension, and only names that
+/// come out the same get "(n)", numbered in display order; sent as one operation.
 #[gpui::test]
-fn renaming_several_items_numbers_them(cx: &mut TestAppContext) {
+fn renaming_several_items_keeps_extensions_and_numbers_repeats(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     let dir_path = Path::new(r"C:b");
+    fs.insert_dir(
+        dir_path,
+        vec![
+            file("a.TXT", 1),
+            file("b.TXT", 1),
+            file("c.txt", 1),
+            file("d.GBL", 1),
+        ],
+    );
+    let shell = Arc::new(FakeShell::default());
+    apply_to_fake_fs(&fs, &shell);
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:b");
+    wait_until(cx, &view, "load", loaded(r"C:b"));
+    wait_watcher(&fs, dir_path);
+    // All four, with the cursor on d.GBL.
+    cx.simulate_keystrokes("down shift-down shift-down shift-down f2 ctrl-a");
+    cx.simulate_input("1");
+    cx.simulate_keystrokes("enter");
+    wait_shell("batch rename", || !shell.ops().is_empty());
+    let b = PathBuf::from(r"C:b");
+    assert_eq!(
+        shell.ops(),
+        [FileOp::RenameMany {
+            items: vec![
+                (b.join("a.TXT"), "1(1).TXT".into()),
+                (b.join("b.TXT"), "1(2).TXT".into()),
+                (b.join("c.txt"), "1(3).txt".into()),
+                (b.join("d.GBL"), "1.GBL".into()),
+            ],
+        }]
+    );
+}
+
+/// Multi-item rename with a folder in the batch: the folder gets the plain typed name, files
+/// keep their extensions, and different extensions never number.
+#[gpui::test]
+fn renaming_a_folder_with_files_keeps_each_extension(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let dir_path = Path::new(r"C:d");
     fs.insert_dir(
         dir_path,
         vec![
@@ -8484,22 +8523,53 @@ fn renaming_several_items_numbers_them(cx: &mut TestAppContext) {
     );
     let shell = Arc::new(FakeShell::default());
     apply_to_fake_fs(&fs, &shell);
-    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:b");
-    wait_until(cx, &view, "load", loaded(r"C:b"));
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:d");
+    wait_until(cx, &view, "load", loaded(r"C:d"));
     wait_watcher(&fs, dir_path);
     // Album, a.jpg, b.png: select the first three with the cursor on b.png.
     cx.simulate_keystrokes("down shift-down shift-down f2 ctrl-a");
     cx.simulate_input("trip.jpg");
     cx.simulate_keystrokes("enter");
     wait_shell("batch rename", || !shell.ops().is_empty());
-    let b = PathBuf::from(r"C:b");
+    let b = PathBuf::from(r"C:d");
     assert_eq!(
         shell.ops(),
         [FileOp::RenameMany {
             items: vec![
-                (b.join("album"), "trip (1)".into()),
-                (b.join("a.jpg"), "trip (2).jpg".into()),
-                (b.join("b.png"), "trip (3).png".into()),
+                (b.join("album"), "trip".into()),
+                (b.join("a.jpg"), "trip.jpg".into()),
+                (b.join("b.png"), "trip.png".into()),
+            ],
+        }]
+    );
+}
+
+/// Multi-item rename of one file type numbers every file, keeping the extension.
+#[gpui::test]
+fn renaming_several_files_of_one_type_keeps_the_extension(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let dir_path = Path::new(r"C:c");
+    fs.insert_dir(
+        dir_path,
+        vec![file("a.jpg", 1), file("b.jpg", 1), file("z.txt", 1)],
+    );
+    let shell = Arc::new(FakeShell::default());
+    apply_to_fake_fs(&fs, &shell);
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:c");
+    wait_until(cx, &view, "load", loaded(r"C:c"));
+    wait_watcher(&fs, dir_path);
+    // a.jpg and b.jpg: the first two, with the cursor on b.jpg.
+    cx.simulate_keystrokes("down shift-down f2 ctrl-a");
+    cx.simulate_input("trip");
+    cx.simulate_keystrokes("enter");
+    wait_shell("batch rename", || !shell.ops().is_empty());
+    let b = PathBuf::from(r"C:c");
+    assert_eq!(
+        shell.ops(),
+        [FileOp::RenameMany {
+            items: vec![
+                (b.join("a.jpg"), "trip(1).jpg".into()),
+                (b.join("b.jpg"), "trip(2).jpg".into()),
             ],
         }]
     );
