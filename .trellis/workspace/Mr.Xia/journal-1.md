@@ -28,3 +28,26 @@ Built in-app video playback for Space Quick Look: out-of-process Media Foundatio
 ### Status
 
 [OK] **Completed**
+
+
+## Session 2: Customizable empty-space double-click action
+<!-- trellis-session: v=2 fp=4f17f26e3c0788f3 -->
+
+**Date**: 2026-12-01
+**Task**: Customizable empty-space double-click action
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+Replaced the double_click_up boolean with an EmptyDoubleClickAction enum (8 actions; None default, serde other last) wired through parse_settings_with and parse_export migrates; Settings dropdown card + 10 locale keys x7 languages; guarded dispatch in Explorer::handle_empty_double_click with parent-column row_pressed fix and open_terminal pub(super); 3 settings unit tests + 6 GPUI tests (FakeShell terminal recording); full suite 1635 passed (12 known env/order-dependent failures); clippy/fmt clean; spec settings-json.md added; changeset empty-space-double-click
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ce1cb5d` | feat: customize the empty-space double-click action |
+
+### Status
+
+[OK] **Completed**
