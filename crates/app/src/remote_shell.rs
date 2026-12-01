@@ -758,7 +758,9 @@ impl RemoteShell {
         })
     }
 
-    fn touches_remote(op: &FileOp) -> bool {
+    /// Whether the operation reads or writes a path on a server, where nothing can be undone
+    /// (the test shell follows the same rule).
+    pub(crate) fn touches_remote(op: &FileOp) -> bool {
         match op {
             FileOp::Copy { sources, dest } | FileOp::Move { sources, dest } => {
                 remote(dest).is_some() || sources.iter().any(|p| remote(p).is_some())
@@ -774,6 +776,34 @@ impl RemoteShell {
 
     fn need(path: &Path) -> Result<RemoteUrl, RemoteError> {
         remote(path).ok_or(RemoteError::NotFound)
+    }
+
+    /// The names already in each folder of a remote batch rename, for the planner; a folder
+    /// that can't be listed counts as empty (the rename itself reports the server's answer).
+    fn siblings(
+        remotes: &Remotes,
+        items: &[(PathBuf, String)],
+    ) -> arke_core::batch_rename::Siblings {
+        let mut siblings = arke_core::batch_rename::Siblings::new();
+        let mut seen = HashSet::new();
+        for (path, _) in items {
+            let Some(folder) = path.parent() else {
+                continue;
+            };
+            if !seen.insert(arke_core::path::normalize(folder)) {
+                continue;
+            }
+            let names: Vec<String> = remote(folder)
+                .and_then(|url| remotes.list(&url).ok())
+                .map_or_else(Vec::new, |entries| {
+                    entries
+                        .into_iter()
+                        .map(|entry| entry.name.to_string())
+                        .collect()
+                });
+            siblings.add_folder(folder, names);
+        }
+        siblings
     }
 
     fn remote_op(
@@ -799,10 +829,19 @@ impl RemoteShell {
                 Ok(remotes.rename(&from, &to)?)
             }
             FileOp::RenameMany { items } => {
-                for (path, new_name) in items {
-                    let from = Self::need(path)?;
-                    let to = from.parent().unwrap_or_else(|| from.clone()).join(new_name);
-                    remotes.rename(&from, &to)?;
+                // The same phases as the local shell: swaps and chains decouple through
+                // temporary names, and a folder is renamed after the items inside it. There is
+                // no undo on servers; the first failing rename stops the rest.
+                let siblings = Self::siblings(remotes, items);
+                for phase in arke_core::batch_rename::plan_execution(items, &siblings) {
+                    for step in phase {
+                        let from = Self::need(&step.from)?;
+                        let to = from
+                            .parent()
+                            .unwrap_or_else(|| from.clone())
+                            .join(&step.to_name);
+                        remotes.rename(&from, &to)?;
+                    }
                 }
                 Ok(())
             }
@@ -1408,7 +1447,7 @@ impl Shell for RemoteShell {
         &self,
         request: &PickRequest,
         owner: Option<isize>,
-    ) -> Result<Option<PathBuf>, ShellError> {
+    ) -> Result<Vec<PathBuf>, ShellError> {
         self.inner.pick_file(request, owner)
     }
     fn drive_key(&self, path: &Path) -> String {

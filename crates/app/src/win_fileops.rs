@@ -9,6 +9,7 @@
 //! Everything here can block (dialogs, clipboard held by another app, network paths), so
 //! call only from background threads.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -814,6 +815,11 @@ fn perform_recorded(
     silent: bool,
     progress: Option<std::sync::Arc<crate::shell::OpProgress>>,
 ) -> (Result<OpOutcome, ShellError>, Option<Undo>) {
+    // A multi rename goes through the batch planner: swaps and chains decouple through
+    // temporary names, and a folder is renamed after the items inside it.
+    if let FileOp::RenameMany { items } = op {
+        return rename_many_recorded(items, owner, silent, progress);
+    }
     let recycled = match op {
         FileOp::Delete {
             paths,
@@ -850,6 +856,188 @@ fn perform_recorded(
         other => other,
     };
     (result, undo_from(done))
+}
+
+/// A path that compares case insensitively: normalized, then lowercased, the way the batch
+/// rename planner ([`arke_core::batch_rename`]) compares paths.
+fn lower_key(path: &Path) -> String {
+    arke_core::path::normalize(path)
+        .as_os_str()
+        .to_string_lossy()
+        .to_lowercase()
+}
+
+/// The names already in each folder of a batch rename, for the planner: one listing per
+/// distinct folder, best effort (a folder that can't be listed counts as empty).
+fn rename_siblings(changes: &[(PathBuf, String)]) -> arke_core::batch_rename::Siblings {
+    let mut siblings = arke_core::batch_rename::Siblings::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for (from, _) in changes {
+        let Some(folder) = from.parent() else {
+            continue;
+        };
+        if !seen.insert(lower_key(folder)) {
+            continue;
+        }
+        let names: Vec<String> = match std::fs::read_dir(arke_core::path::verbatim(folder)) {
+            Ok(entries) => entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        siblings.add_folder(folder, names);
+    }
+    siblings
+}
+
+/// Undo for a batch rename, from what the copy engine reported: a rename counts only when it
+/// reached one of the batch's final names; the temporary staging names never become undo steps.
+fn rename_many_undo(done: Vec<Done>, targets: &HashMap<String, PathBuf>) -> Option<Undo> {
+    let items: Vec<PutBack> = done
+        .into_iter()
+        .filter_map(|event| match event {
+            Done::Relocated { now, .. } => {
+                let original = targets.get(&lower_key(Path::new(&now)))?;
+                Some(PutBack {
+                    now,
+                    parent: original.parent()?.to_path_buf(),
+                    name: original.file_name()?.to_string_lossy().into_owned(),
+                })
+            }
+            Done::Created(_) => None,
+        })
+        .collect();
+    (!items.is_empty()).then_some(Undo::PutBack(items))
+}
+
+/// Runs a batch rename in the phases [`arke_core::batch_rename::plan_execution`] orders: one
+/// copy-engine operation per phase, so a phase boundary is one `PerformOperations`. A failed,
+/// cancelled or aborted phase stops the later ones; whatever is still under a temporary staging
+/// name is renamed back (and reported when that fails too). Undo keeps only the items that
+/// reached their final names.
+fn rename_many_recorded(
+    items: &[(PathBuf, String)],
+    owner: Option<isize>,
+    silent: bool,
+    progress: Option<std::sync::Arc<crate::shell::OpProgress>>,
+) -> (Result<OpOutcome, ShellError>, Option<Undo>) {
+    let siblings = rename_siblings(items);
+    let phases = arke_core::batch_rename::plan_execution(items, &siblings);
+    let mut targets: HashMap<String, PathBuf> = HashMap::new();
+    for (from, to_name) in items {
+        if let Some(folder) = from.parent() {
+            targets.insert(lower_key(&folder.join(to_name)), from.clone());
+        }
+    }
+    let recorder: IFileOperationProgressSink = Recorder {
+        done: std::cell::RefCell::new(Vec::new()),
+        progress,
+        failed: std::cell::RefCell::new(Vec::new()),
+        top: None,
+    }
+    .into();
+    let mut failed: Vec<ItemFailure> = Vec::new();
+    let mut result = Ok(OpOutcome::Done);
+    let mut aborted = false;
+    // The staging phase's (temporary name, original path) pairs, for the rollback.
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for phase in &phases {
+        let op = FileOp::RenameMany {
+            items: phase
+                .iter()
+                .map(|step| (step.from.clone(), step.to_name.clone()))
+                .collect(),
+        };
+        let mut skipped = Vec::new();
+        let outcome = run(&op, owner, silent, Some(&recorder), &mut skipped);
+        // SAFETY: recorder wraps the Recorder created above on this thread; as_impl returns it.
+        let sink = unsafe { windows::core::AsImpl::<Recorder>::as_impl(&recorder) };
+        let mut phase_failed = failures(sink.failed.take());
+        phase_failed.extend(skipped);
+        let phase_ok = phase_failed.is_empty() && matches!(&outcome, Ok(OpOutcome::Done));
+        failed.extend(phase_failed);
+        if phase.first().is_some_and(|step| step.staged) {
+            staged = phase
+                .iter()
+                .map(|step| (step.target(), step.from.clone()))
+                .collect();
+        }
+        if !phase_ok {
+            result = outcome;
+            aborted = true;
+            break;
+        }
+    }
+    if aborted && !staged.is_empty() {
+        failed.extend(
+            rollback_staged(&staged, owner, silent)
+                .into_iter()
+                .map(|temp| {
+                    let detail = format!("kept its temporary name {}", temp.display());
+                    ItemFailure::new(temp, arke_core::failure::FailReason::Other, detail)
+                }),
+        );
+    }
+    // SAFETY: recorder wraps the Recorder created above on this thread; as_impl returns it.
+    let sink = unsafe { windows::core::AsImpl::<Recorder>::as_impl(&recorder) };
+    let done = sink.done.take();
+    explain(&mut failed);
+    (
+        settle_rename_result(result, failed),
+        rename_many_undo(done, &targets),
+    )
+}
+
+/// A batch's outcome with what failed folded in: `failed` already holds every failure the run saw
+/// (the phase's own list included, and whatever the rollback left behind), so nothing it names is
+/// lost when the outcome carries a list of its own or none at all. With Arke's own progress there
+/// is no error UI (FOF_NOERRORUI), so failures are reported here at the end.
+fn settle_rename_result(
+    result: Result<OpOutcome, ShellError>,
+    failed: Vec<ItemFailure>,
+) -> Result<OpOutcome, ShellError> {
+    if failed.is_empty() {
+        return result;
+    }
+    match result {
+        Err(ShellError::Stopped { partial, .. }) => Err(ShellError::Stopped { partial, failed }),
+        _ => Err(ShellError::Items { failed }),
+    }
+}
+
+/// Renames items still under a temporary staging name back to their original names, best
+/// effort. Returns the temporary paths that are still there afterwards.
+fn rollback_staged(
+    staged: &[(PathBuf, PathBuf)],
+    owner: Option<isize>,
+    silent: bool,
+) -> Vec<PathBuf> {
+    let left: Vec<(PathBuf, String)> = staged
+        .iter()
+        .filter(|(temp, _)| std::fs::symlink_metadata(arke_core::path::verbatim(temp)).is_ok())
+        .filter_map(|(temp, original)| {
+            let name = original.file_name()?.to_string_lossy().into_owned();
+            Some((temp.clone(), name))
+        })
+        .collect();
+    if left.is_empty() {
+        return Vec::new();
+    }
+    // Failures are reported through the leftover check below.
+    let _ = run(
+        &FileOp::RenameMany {
+            items: left.clone(),
+        },
+        owner,
+        silent,
+        None,
+        &mut Vec::new(),
+    );
+    left.into_iter()
+        .map(|(temp, _)| temp)
+        .filter(|temp| std::fs::symlink_metadata(arke_core::path::verbatim(temp)).is_ok())
+        .collect()
 }
 
 /// A recycled item's key for [`long_names_back`]: its folder in long form plus its own name, both
@@ -1054,38 +1242,133 @@ fn undo_with(
         ),
         Undo::PutBack(items) => {
             let _com = Com::init()?;
-            // SAFETY: COM is initialized on this thread; arguments are valid interfaces or
-            // live wide strings.
-            let result = unsafe {
-                let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-                for item in items {
-                    let w = wide(std::ffi::OsStr::new(&item.now));
-                    let now =
-                        SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(w.as_ptr()), None)
-                            .map_err(|e| {
-                            log::warn!("undo: {} can't be found: {e}", item.now);
-                            ShellError::Missing {
-                                name: item.name.clone(),
-                            }
-                        })?;
-                    let name = wide(std::ffi::OsStr::new(&item.name));
-                    fo.MoveItem(
-                        &now,
-                        &shell_item(&item.parent)?,
-                        PCWSTR(name.as_ptr()),
-                        None,
-                    )?;
+            // Parents before children: restoring a folder is what brings the recorded
+            // locations of the renamed items inside it back.
+            let mut restores: Vec<PutBack> = items.clone();
+            restores.sort_by_key(|item| item.parent.components().count());
+            // Where each item goes back to.
+            let targets: Vec<String> = restores
+                .iter()
+                .map(|item| lower_key(&item.parent.join(&item.name)))
+                .collect();
+            // An item still sitting where another one goes back to moves aside first, to a
+            // temporary name of its own: that is what makes a ring of renames undoable. Only a
+            // plain file system path can move aside; a Recycle Bin item never forms a ring
+            // (its `now` is inside the bin, its restore target outside it).
+            let mut staging: Vec<(usize, PathBuf)> = Vec::new();
+            let mut taken: HashMap<String, HashSet<String>> = HashMap::new();
+            for (index, item) in restores.iter().enumerate() {
+                let now = Path::new(&item.now);
+                let now_key = lower_key(now);
+                let claimed = restores
+                    .iter()
+                    .enumerate()
+                    .any(|(other, _)| other != index && targets[other] == now_key);
+                if !claimed
+                    || in_recycle_bin(now)
+                    || std::fs::symlink_metadata(arke_core::path::verbatim(now)).is_err()
+                {
+                    continue;
                 }
-                let cookie = sink.and_then(|sink| fo.Advise(sink).ok());
-                let result = finish(&fo, FILEOPERATION_FLAGS(0), owner, silent);
-                if let Some(cookie) = cookie {
-                    let _ = fo.Unadvise(cookie);
+                let Some(folder) = now.parent() else { continue };
+                let folder_key = lower_key(folder);
+                let names = taken.entry(folder_key.clone()).or_insert_with(|| {
+                    match std::fs::read_dir(arke_core::path::verbatim(folder)) {
+                        Ok(entries) => entries
+                            .flatten()
+                            .map(|entry| entry.file_name().to_string_lossy().to_lowercase())
+                            .collect(),
+                        Err(_) => HashSet::new(),
+                    }
+                });
+                // The restore targets in this folder are taken too.
+                for other in &restores {
+                    if lower_key(&other.parent) == folder_key {
+                        names.insert(other.name.to_lowercase());
+                    }
                 }
-                result
-            };
+                let base = format!("__arke_undo_{}_{}__", std::process::id(), staging.len());
+                let name =
+                    arke_core::path::unique_name(&base, |candidate| names.contains(candidate));
+                names.insert(name.to_lowercase());
+                staging.push((index, folder.join(name)));
+            }
+            if !staging.is_empty() {
+                let moves: Vec<(&str, &Path, &str)> = staging
+                    .iter()
+                    .filter_map(|(index, temp)| {
+                        Some((
+                            restores[*index].now.as_str(),
+                            temp.parent()?,
+                            temp.file_name()?.to_str()?,
+                        ))
+                    })
+                    .collect();
+                put_back_op(&moves, owner, silent, sink)?;
+                // Restore from the temporary name only where the item really moved aside.
+                for (index, temp) in &staging {
+                    if std::fs::symlink_metadata(arke_core::path::verbatim(temp)).is_ok() {
+                        restores[*index].now = temp.to_string_lossy().into_owned();
+                    }
+                }
+            }
+            // One operation per folder depth, parents first: a child's recorded location only
+            // exists again once its folder has been restored.
+            let mut result = Ok(OpOutcome::Done);
+            let mut index = 0;
+            while index < restores.len() {
+                let depth = restores[index].parent.components().count();
+                let mut moves: Vec<(&str, &Path, &str)> = Vec::new();
+                while let Some(item) = restores
+                    .get(index)
+                    .filter(|item| item.parent.components().count() == depth)
+                {
+                    moves.push((item.now.as_str(), item.parent.as_path(), item.name.as_str()));
+                    index += 1;
+                }
+                match put_back_op(&moves, owner, silent, sink) {
+                    Ok(OpOutcome::Done) => {}
+                    other => {
+                        result = other;
+                        break;
+                    }
+                }
+            }
             forget_recycled(items.iter().map(|item| item.now.as_str()));
             result
         }
+    }
+}
+
+/// Runs one copy-engine operation that moves each `(from, destination folder, new name)`.
+fn put_back_op(
+    moves: &[(&str, &Path, &str)],
+    owner: Option<isize>,
+    silent: bool,
+    sink: Option<&IFileOperationProgressSink>,
+) -> Result<OpOutcome, ShellError> {
+    // SAFETY: COM is initialized on this thread by the caller; arguments are valid interfaces
+    // or live wide strings.
+    unsafe {
+        let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+        for &(from, parent, name) in moves {
+            let w = wide(std::ffi::OsStr::new(from));
+            let now = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(w.as_ptr()), None)
+                .map_err(|e| {
+                    log::warn!("undo: {from} can't be found: {e}");
+                    ShellError::Missing {
+                        name: name.to_owned(),
+                    }
+                })?;
+            let name = wide(std::ffi::OsStr::new(name));
+            fo.MoveItem(&now, &shell_item(parent)?, PCWSTR(name.as_ptr()), None)?;
+        }
+        let cookie = sink.and_then(|sink| fo.Advise(sink).ok());
+        let result = finish(&fo, FILEOPERATION_FLAGS(0), owner, silent);
+        if let Some(cookie) = cookie {
+            let _ = fo.Unadvise(cookie);
+        }
+        result
     }
 }
 
@@ -2985,6 +3268,259 @@ mod tests {
                 let _ = fs::remove_dir_all(leftover.path());
             }
         }
+    }
+
+    /// Undo pairs of a batch rename as (final path, original name), sorted.
+    fn rename_undo_pairs(undo: &Undo) -> Vec<(String, String)> {
+        let Undo::PutBack(items) = undo else {
+            panic!("{undo:?}");
+        };
+        let mut pairs: Vec<(String, String)> = items
+            .iter()
+            .map(|item| (item.now.clone(), item.name.clone()))
+            .collect();
+        pairs.sort();
+        pairs
+    }
+
+    /// `a.txt` <-> `b.txt`: neither name is free, so the planner stages both before the swap.
+    #[test]
+    fn batch_rename_swap_executes_and_undoes() {
+        let sb = Sandbox::new("batch-swap");
+        let folder = sb.0.join("d");
+        let a = sb.file(r"d\a.txt", "aaa");
+        let b = sb.file(r"d\b.txt", "bbb");
+        let undo_step = run_undoable(&FileOp::RenameMany {
+            items: vec![(a.clone(), "b.txt".into()), (b.clone(), "a.txt".into())],
+        });
+        assert_eq!(
+            sb.names("d"),
+            ["a.txt", "b.txt"],
+            "no temporary name is left"
+        );
+        assert_eq!(fs::read_to_string(folder.join("b.txt")).unwrap(), "aaa");
+        assert_eq!(fs::read_to_string(folder.join("a.txt")).unwrap(), "bbb");
+        assert_eq!(
+            rename_undo_pairs(&undo_step),
+            [
+                (
+                    folder.join("a.txt").to_string_lossy().into_owned(),
+                    "b.txt".to_owned()
+                ),
+                (
+                    folder.join("b.txt").to_string_lossy().into_owned(),
+                    "a.txt".to_owned()
+                ),
+            ]
+        );
+
+        assert_eq!(
+            undo(&undo_step, None, true).map_err(|e| e.to_string()),
+            Ok(OpOutcome::Done)
+        );
+        assert_eq!(sb.names("d"), ["a.txt", "b.txt"]);
+        assert_eq!(fs::read_to_string(&a).unwrap(), "aaa");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "bbb");
+    }
+
+    /// `1.txt` -> `2.txt`, `2.txt` -> `3.txt`: the middle name is freed before it is taken.
+    #[test]
+    fn batch_rename_chain_executes_and_undoes() {
+        let sb = Sandbox::new("batch-chain");
+        let folder = sb.0.join("d");
+        let one = sb.file(r"d\1.txt", "one");
+        let two = sb.file(r"d\2.txt", "two");
+        let undo_step = run_undoable(&FileOp::RenameMany {
+            items: vec![(one.clone(), "2.txt".into()), (two.clone(), "3.txt".into())],
+        });
+        assert_eq!(sb.names("d"), ["2.txt", "3.txt"]);
+        assert_eq!(fs::read_to_string(folder.join("2.txt")).unwrap(), "one");
+        assert_eq!(fs::read_to_string(folder.join("3.txt")).unwrap(), "two");
+        assert_eq!(
+            undo(&undo_step, None, true).map_err(|e| e.to_string()),
+            Ok(OpOutcome::Done)
+        );
+        assert_eq!(sb.names("d"), ["1.txt", "2.txt"]);
+        assert_eq!(fs::read_to_string(&one).unwrap(), "one");
+        assert_eq!(fs::read_to_string(&two).unwrap(), "two");
+    }
+
+    /// A rename that only changes case is a real rename on NTFS, and undo changes it back.
+    #[test]
+    fn batch_rename_case_only_change_executes_and_undoes() {
+        let sb = Sandbox::new("batch-case");
+        sb.file(r"d\A.txt", "aaa");
+        let undo_step = run_undoable(&FileOp::RenameMany {
+            items: vec![(sb.0.join(r"d\A.txt"), "a.txt".into())],
+        });
+        assert_eq!(sb.names("d"), ["a.txt"]);
+        assert_eq!(
+            undo(&undo_step, None, true).map_err(|e| e.to_string()),
+            Ok(OpOutcome::Done)
+        );
+        assert_eq!(sb.names("d"), ["A.txt"]);
+    }
+
+    /// A folder and an item inside it: the item moves first, and undo brings the folder back
+    /// before the item's recorded location exists again.
+    #[test]
+    fn batch_rename_folder_and_child_undo_restores_parent_first() {
+        let sb = Sandbox::new("batch-nested");
+        sb.file(r"d\sub\inner.txt", "inner");
+        let undo_step = run_undoable(&FileOp::RenameMany {
+            items: vec![
+                (sb.0.join(r"d\sub"), "renamed".into()),
+                (sb.0.join(r"d\sub\inner.txt"), "other.txt".into()),
+            ],
+        });
+        assert_eq!(sb.names("d"), ["renamed"]);
+        assert_eq!(sb.names(r"d\renamed"), ["other.txt"]);
+        assert_eq!(
+            fs::read_to_string(sb.0.join(r"d\renamed\other.txt")).unwrap(),
+            "inner"
+        );
+        assert_eq!(
+            undo(&undo_step, None, true).map_err(|e| e.to_string()),
+            Ok(OpOutcome::Done)
+        );
+        assert_eq!(sb.names("d"), ["sub"]);
+        assert_eq!(sb.names(r"d\sub"), ["inner.txt"]);
+        assert_eq!(
+            fs::read_to_string(sb.0.join(r"d\sub\inner.txt")).unwrap(),
+            "inner"
+        );
+    }
+
+    /// Two renames whose new locations are each other's old ones: undo moves both aside to
+    /// temporary names first, so neither restore meets an existing item.
+    #[test]
+    fn undo_put_back_ring_restores_both() {
+        let sb = Sandbox::new("undo-ring");
+        let x = sb.file(r"d\x.txt", "X");
+        let y = sb.file(r"d\y.txt", "Y");
+        let back = Undo::PutBack(vec![
+            PutBack {
+                now: x.to_string_lossy().into_owned(),
+                parent: x.parent().unwrap().to_path_buf(),
+                name: "y.txt".into(),
+            },
+            PutBack {
+                now: y.to_string_lossy().into_owned(),
+                parent: y.parent().unwrap().to_path_buf(),
+                name: "x.txt".into(),
+            },
+        ]);
+        assert_eq!(
+            undo(&back, None, true).map_err(|e| e.to_string()),
+            Ok(OpOutcome::Done)
+        );
+        assert_eq!(
+            sb.names("d"),
+            ["x.txt", "y.txt"],
+            "no temporary name is left"
+        );
+        assert_eq!(fs::read_to_string(&x).unwrap(), "Y");
+        assert_eq!(fs::read_to_string(&y).unwrap(), "X");
+    }
+
+    /// No name overlaps: one phase renames everything, and undo records final -> original.
+    #[test]
+    fn batch_rename_plain_batch_records_final_to_original() {
+        let sb = Sandbox::new("batch-plain");
+        let folder = sb.0.join("d");
+        let a = sb.file(r"d\a.txt", "aaa");
+        let b = sb.file(r"d\b.txt", "bbb");
+        let undo_step = run_undoable(&FileOp::RenameMany {
+            items: vec![(a.clone(), "x.txt".into()), (b.clone(), "y.txt".into())],
+        });
+        assert_eq!(sb.names("d"), ["x.txt", "y.txt"]);
+        let mut expected = vec![
+            (
+                folder.join("x.txt").to_string_lossy().into_owned(),
+                "a.txt".to_owned(),
+            ),
+            (
+                folder.join("y.txt").to_string_lossy().into_owned(),
+                "b.txt".to_owned(),
+            ),
+        ];
+        expected.sort();
+        assert_eq!(rename_undo_pairs(&undo_step), expected);
+        assert_eq!(
+            undo(&undo_step, None, true).map_err(|e| e.to_string()),
+            Ok(OpOutcome::Done)
+        );
+        assert_eq!(sb.names("d"), ["a.txt", "b.txt"]);
+        assert_eq!(fs::read_to_string(&a).unwrap(), "aaa");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "bbb");
+    }
+
+    /// Whatever the outcome carried, a batch reports every failure it saw (a rollback leftover
+    /// included); with nothing failed the outcome is kept as it is.
+    #[test]
+    fn a_batch_rename_reports_every_failure_it_saw() {
+        let failure =
+            |name: &str| ItemFailure::new(PathBuf::from(name), FailReason::Other, String::new());
+        let names = |result: Result<OpOutcome, ShellError>| match result {
+            Err(ShellError::Items { failed }) => {
+                failed.iter().map(ItemFailure::name).collect::<Vec<_>>()
+            }
+            other => panic!("expected item failures, got {other:?}"),
+        };
+
+        // Nothing failed: the outcome is what the shell said.
+        assert_eq!(
+            settle_rename_result(Ok(OpOutcome::Done), Vec::new()).map_err(|e| e.to_string()),
+            Ok(OpOutcome::Done)
+        );
+        assert_eq!(
+            settle_rename_result(Ok(OpOutcome::Cancelled), Vec::new()).map_err(|e| e.to_string()),
+            Ok(OpOutcome::Cancelled)
+        );
+        // Rows that took their names do not hide one that did not.
+        assert_eq!(
+            names(settle_rename_result(
+                Ok(OpOutcome::Done),
+                vec![failure("a.txt")]
+            )),
+            ["a.txt"]
+        );
+        // The outcome's own list and a rollback leftover are both reported, in full.
+        assert_eq!(
+            names(settle_rename_result(
+                Err(ShellError::Items {
+                    failed: vec![failure("a.txt")],
+                }),
+                vec![failure("a.txt"), failure("b.tmp")]
+            )),
+            ["a.txt", "b.tmp"]
+        );
+        // A stop keeps what it said and takes the whole list.
+        match settle_rename_result(
+            Err(ShellError::Stopped {
+                partial: Some("half".to_owned()),
+                failed: vec![failure("a.txt")],
+            }),
+            vec![failure("a.txt"), failure("b.tmp")],
+        ) {
+            Err(ShellError::Stopped { partial, failed }) => {
+                assert_eq!(partial.as_deref(), Some("half"));
+                assert_eq!(
+                    failed.iter().map(ItemFailure::name).collect::<Vec<_>>(),
+                    ["a.txt", "b.tmp"]
+                );
+            }
+            other => panic!("expected a stop, got {other:?}"),
+        }
+        // An outcome with no list of its own still reports the failures (a rollback that failed
+        // while the phase stopped for a reason of its own).
+        assert_eq!(
+            names(settle_rename_result(
+                Err(ShellError::Unsupported),
+                vec![failure("a.txt"), failure("b.tmp")]
+            )),
+            ["a.txt", "b.tmp"]
+        );
     }
 }
 

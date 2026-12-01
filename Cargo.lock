@@ -349,6 +349,7 @@ dependencies = [
  "pulldown-cmark",
  "quick-xml 0.42.0",
  "rayon-core",
+ "regex",
  "rust-i18n",
  "ruzstd",
  "serde",

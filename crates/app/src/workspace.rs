@@ -24,6 +24,7 @@ use gpui::{
 use rust_i18n::t;
 
 use crate::a11y::A11yExt as _;
+use crate::batch_rename;
 use crate::bench::Bench;
 use crate::explorer::{Explorer, ExplorerEvent, PaneInfo, Services, StartClock, kind_icon};
 use crate::net_dialog::{NetDialog, NetDialogEvent, NetDialogKind};
@@ -462,6 +463,8 @@ pub(crate) struct Workspace {
     archive_password_waiting: Vec<(Entity<Explorer>, crate::archive_password::PasswordAsk)>,
     /// Saved workspaces panel.
     workspaces: Option<(Entity<saved::WorkspacesPanel>, Subscription)>,
+    /// The batch rename dialog: the rules and the preview over the panes.
+    batch_rename: Option<BatchRenameSlot>,
     /// The saved workspace this window was opened from or saved as last (#269).
     saved_shown: Option<saved::ShownWorkspace>,
     _saved_workspaces: Subscription,
@@ -549,6 +552,15 @@ struct NetDialogSlot {
     _events: Subscription,
 }
 
+/// Open batch rename dialog, kept tied to the tab it renames in. The source explorer's release
+/// takes the dialog down: a tab closed under a running batch never reports back, and a running
+/// dialog refuses to close, so without it the dialog would never be dismissible.
+struct BatchRenameSlot {
+    dialog: Entity<batch_rename::BatchRenameDialog>,
+    _events: Subscription,
+    _source: Subscription,
+}
+
 impl Workspace {
     /// Opens Arke's network login/connect dialog.
     pub(crate) fn open_net_dialog(
@@ -632,6 +644,11 @@ impl Workspace {
         self.archive_password
             .as_ref()
             .map(|slot| slot.dialog.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn batch_rename_for_test(&self) -> Option<Entity<batch_rename::BatchRenameDialog>> {
+        self.batch_rename.as_ref().map(|slot| slot.dialog.clone())
     }
 
     fn on_net_dialog(
@@ -931,6 +948,7 @@ impl Workspace {
             archive_password: None,
             archive_password_waiting: Vec::new(),
             workspaces: None,
+            batch_rename: None,
             saved_shown: None,
             _saved_workspaces: saved_workspaces,
             settings_panel: None,
@@ -1631,7 +1649,81 @@ impl Workspace {
             ExplorerEvent::Arrived { dir, names } => {
                 self.select_arrived_beside(tab_ix, pane_ix, dir, names, cx);
             }
+            ExplorerEvent::BatchRename { items } => {
+                self.open_batch_rename(source, items.clone(), window, cx);
+            }
+            ExplorerEvent::BatchRenameFinished {
+                close_on_done,
+                renamed,
+                failures,
+            } => {
+                // The dialog keeps or closes itself (`close_on_done`); the slot clears on `Closed`.
+                if let Some(slot) = self.batch_rename.as_ref() {
+                    let (dialog, close_on_done) = (slot.dialog.clone(), *close_on_done);
+                    let (renamed, failures) = (renamed.clone(), failures.clone());
+                    dialog.update(cx, |dialog, cx| {
+                        dialog.finished(renamed, failures, close_on_done, cx);
+                    });
+                }
+            }
         }
+    }
+
+    /// Opens the batch rename dialog over this window for the rows the explorer sent.
+    fn open_batch_rename(
+        &mut self,
+        source: &Entity<Explorer>,
+        items: Vec<arke_core::batch_rename::RenameItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // One dialog at a time: a live one owns the (single) batch slot it submits into.
+        if self.batch_rename.is_some() {
+            return;
+        }
+        let fs = Arc::clone(&self.services.fs);
+        let shell = Arc::clone(&self.services.shell);
+        let dialog =
+            cx.new(|cx| batch_rename::BatchRenameDialog::new(items, fs, shell, window, cx));
+        let release = cx.observe_release(source, |this, _, cx| {
+            // The tab went away with the dialog still up (closed under a running batch, or the
+            // last tab replaced by Home): the batch's report would never come, and a running
+            // dialog refuses to close, so the dialog goes with its tab.
+            this.batch_rename = None;
+            cx.notify();
+        });
+        let source = source.downgrade();
+        let sub = cx.subscribe_in(&dialog, window, move |this, _, event, window, cx| {
+            match event {
+                batch_rename::BatchRenameEvent::Submit {
+                    changes,
+                    close_on_done,
+                } => {
+                    let (changes, close_on_done) = (changes.clone(), *close_on_done);
+                    // The tab went away meanwhile: nothing is left to report to, so the dialog
+                    // goes with it.
+                    if source
+                        .update(cx, |explorer, cx| {
+                            explorer.run_batch_rename(changes, close_on_done, cx);
+                        })
+                        .is_err()
+                    {
+                        this.batch_rename = None;
+                    }
+                }
+                batch_rename::BatchRenameEvent::Closed => {
+                    this.batch_rename = None;
+                    this.focus_active(window, cx);
+                }
+            }
+            cx.notify();
+        });
+        self.batch_rename = Some(BatchRenameSlot {
+            dialog,
+            _events: sub,
+            _source: release,
+        });
+        cx.notify();
     }
 
     /// A copy or move from pane `pane_ix` landed in `dir`: if the other side of the split shows
@@ -3469,6 +3561,9 @@ impl Render for Workspace {
                     .map(|slot| slot.dialog.clone()),
             )
             .children(self.workspaces.as_ref().map(|(panel, _)| panel.clone()))
+            .children(
+                self.batch_rename.as_ref().map(|slot| slot.dialog.clone()),
+            )
             .children(self.palette.as_ref().map(|(palette, _)| {
                 // Ctrl+T: clicking the backdrop closes it.
                 let veil = div()

@@ -131,6 +131,13 @@ pub(crate) const MENU_PREFS: &[MenuPref] = &[
         note: None,
     },
     MenuPref {
+        key: "batch_rename",
+        switch_id: Some("menu-pref-batch_rename"),
+        icon: Icon::Rename,
+        label: "menu.batch_rename",
+        note: Some("menupref.multi"),
+    },
+    MenuPref {
         key: "new_window",
         switch_id: Some("menu-pref-new_window"),
         icon: Icon::External,

@@ -552,6 +552,18 @@ pub(crate) enum ExplorerEvent {
         path: PathBuf,
         position: gpui::Point<Pixels>,
     },
+    /// The batch rename dialog was asked for: these rows, in the order the list shows them. The
+    /// workspace opens the dialog (it holds the file system and shell it needs).
+    BatchRename {
+        items: Vec<arke_core::batch_rename::RenameItem>,
+    },
+    /// A batch rename is over: the workspace tells the dialog, which closes or stays with what
+    /// happened. `failures` are ready to show (one localized line each).
+    BatchRenameFinished {
+        close_on_done: bool,
+        renamed: Vec<(PathBuf, String)>,
+        failures: Vec<(PathBuf, String)>,
+    },
 }
 
 /// Where this `Explorer` sits in its tab. Set by `Workspace` before every render.
@@ -1084,6 +1096,8 @@ pub(crate) struct Explorer {
     /// Items a recycle left because they are too big for the Recycle Bin, waiting to be asked
     /// about (the dialog needs a Window; asked during render, once no other dialog is open).
     pub(crate) too_big_ask: Option<(Vec<PathBuf>, ops::OpFollowUp)>,
+    /// The batch rename dialog's rows, while its two operations (here, then on servers) run.
+    pub(crate) batch_pending: Option<ops::BatchRenamePending>,
     /// Subfolder sizes, computed in the background.
     folder_sizes: sizes::FolderSizes,
     pub(crate) preview: Option<preview::Preview>,
@@ -1425,6 +1439,7 @@ impl Explorer {
             confirm: None,
             closing_confirm: None,
             too_big_ask: None,
+            batch_pending: None,
             folder_sizes: sizes::FolderSizes::default(),
             preview: None,
             parent_column: None,
@@ -3286,6 +3301,73 @@ impl Explorer {
             self.sync_search_pick();
         }
         cx.notify();
+    }
+
+    /// Rows renamed in the search results take their new names there, and the walk's late hits
+    /// under the old paths are dropped (they are in `search_gone`, like a move's).
+    pub(crate) fn rename_search_hits(
+        &mut self,
+        renamed: &[(PathBuf, String)],
+        cx: &mut Context<Self>,
+    ) {
+        fn retaken(
+            hits: &Arc<Vec<Arc<arke_core::SearchHit>>>,
+            new_names: &std::collections::HashMap<String, String>,
+        ) -> Arc<Vec<Arc<arke_core::SearchHit>>> {
+            Arc::new(
+                hits.iter()
+                    .map(|hit| match new_names.get(&*hit.rel.to_lowercase()) {
+                        Some(name) => Arc::new(arke_core::SearchHit {
+                            rel: arke_core::tree::join(arke_core::tree::parent(&hit.rel), name),
+                            entry: hit.entry.renamed(name),
+                            snippet: hit.snippet.clone(),
+                        }),
+                        None => Arc::clone(hit),
+                    })
+                    .collect(),
+            )
+        }
+        if renamed.is_empty() || !self.search_mode {
+            return;
+        }
+        let Some(mut results) = self.search_results.take() else {
+            return;
+        };
+        // The hits below the root take the new names; rows added from elsewhere don't show there.
+        let new_names: std::collections::HashMap<String, String> = renamed
+            .iter()
+            .filter(|(path, _)| path.starts_with(&results.root))
+            .filter_map(|(path, name)| {
+                let rel = path.strip_prefix(&results.root).ok()?;
+                Some((rel.to_string_lossy().to_lowercase(), name.clone()))
+            })
+            .collect();
+        if new_names.is_empty() {
+            self.search_results = Some(results);
+            return;
+        }
+        self.search_gone
+            .extend(renamed.iter().map(|(path, _)| path.clone()));
+        results.hits = retaken(&results.hits, &new_names);
+        // The relevance order holds the same hits: it takes the new names too.
+        self.search_relevance = self
+            .search_relevance
+            .as_ref()
+            .map(|hits| retaken(hits, &new_names));
+        let len = results.hits.len();
+        self.search_cursor = self
+            .search_cursor
+            .filter(|_| len > 0)
+            .map(|ix| ix.min(len.saturating_sub(1)));
+        self.search_results = Some(results);
+        self.sync_search_pick();
+        cx.notify();
+    }
+
+    /// The hits the walk's late results leave out: deleted, moved away or renamed.
+    #[cfg(test)]
+    pub(crate) fn search_gone_for_test(&self) -> &[PathBuf] {
+        &self.search_gone
     }
 
     pub(crate) fn focus_filter(

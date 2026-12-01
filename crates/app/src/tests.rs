@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use arke_core::failure::FailReason;
 use arke_core::fake::FakeFs;
+use arke_core::fs::Fs as _;
 use arke_core::path::NameError;
 use arke_core::{Entry, EntryKind, NavKind, SortColumn, SortSpec};
 use gpui::{App, Entity, TestAppContext, VisualTestContext};
@@ -31,6 +32,8 @@ use crate::workspace::{CloseTab, NewTab, Workspace};
 mod a11y_tree;
 #[path = "tests_archive_password.rs"]
 mod archive_password;
+#[path = "tests_batch_rename.rs"]
+mod batch_rename;
 #[path = "tests_click_parity.rs"]
 mod click_parity;
 #[path = "tests_column_view.rs"]
@@ -461,6 +464,11 @@ impl Shell for FakeShell {
         owner: Option<isize>,
     ) -> (Result<OpOutcome, ShellError>, Option<crate::shell::Undo>) {
         use crate::shell::{PutBack, Undo};
+        // Operations on servers take no undo, as with the real `RemoteShell`: there is nothing on
+        // a server to put anything back from.
+        if crate::remote_shell::RemoteShell::touches_remote(op) {
+            return (self.file_op(op, owner), None);
+        }
         let put_back = |paths: &[PathBuf], now: &dyn Fn(&Path) -> String| {
             Undo::PutBack(
                 paths
@@ -1269,7 +1277,7 @@ impl Shell for FakeShell {
         &self,
         request: &crate::shell::PickRequest,
         _owner: Option<isize>,
-    ) -> Result<Option<PathBuf>, ShellError> {
+    ) -> Result<Vec<PathBuf>, ShellError> {
         assert!(
             !arke_core::fs::is_ui_thread(),
             "file dialog shown on the UI thread"
@@ -1277,9 +1285,9 @@ impl Shell for FakeShell {
         self.pick_requests.lock().push(request.clone());
         let mut picks = self.picks.lock();
         Ok(if picks.is_empty() {
-            None
+            Vec::new()
         } else {
-            picks.remove(0)
+            picks.remove(0).map_or_else(Vec::new, |p| vec![p])
         })
     }
 
@@ -3470,6 +3478,19 @@ fn settle_watcher(fs: &FakeFs, dir: &Path) {
     }
 }
 
+/// The names FakeFs lists in `dir` (worker thread only).
+fn fake_names(fs: &FakeFs, dir: &Path) -> Vec<String> {
+    fs.read_dir(dir).map_or_else(
+        |_| Vec::new(),
+        |entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.name.to_string())
+                .collect()
+        },
+    )
+}
+
 /// Simulates IFileOperation's effect on the file system and sends watcher events.
 fn apply_to_fake_fs(fs: &Arc<FakeFs>, shell: &FakeShell) {
     let fs = Arc::clone(fs);
@@ -3505,12 +3526,27 @@ fn apply_to_fake_fs(fs: &Arc<FakeFs>, shell: &FakeShell) {
             fs.emit_changed(dir, &[old, new_name]);
         }
         FileOp::RenameMany { items } => {
-            for (path, new_name) in items {
-                let dir = path.parent().unwrap();
-                let old = path.file_name().unwrap().to_str().unwrap();
-                fs.remove(dir, old);
-                fs.add_file(dir, new_name, 1);
-                fs.emit_changed(dir, &[old, new_name]);
+            // The same phase planning as the real shell, so swaps, chains and folder/child
+            // pairs behave the same way in these tests.
+            let mut siblings = arke_core::batch_rename::Siblings::new();
+            let mut seen = std::collections::HashSet::new();
+            for (path, _) in items {
+                let Some(dir) = path.parent() else { continue };
+                if seen.insert(dir.to_path_buf()) {
+                    siblings.add_folder(dir, fake_names(&fs, dir));
+                }
+            }
+            for phase in arke_core::batch_rename::plan_execution(items, &siblings) {
+                for step in phase {
+                    let dir = step.from.parent().unwrap();
+                    let old = step.from.file_name().unwrap().to_str().unwrap();
+                    let kind = fs
+                        .stat(&step.from)
+                        .map_or(EntryKind::File, |entry| entry.kind);
+                    fs.remove(dir, old);
+                    fs.add_entry(dir, Entry::new(step.to_name.as_str(), kind, 1, None, 0));
+                    fs.emit_changed(dir, &[old, step.to_name.as_str()]);
+                }
             }
         }
         FileOp::Copy { .. } | FileOp::Move { .. } => {}

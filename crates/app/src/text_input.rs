@@ -108,6 +108,11 @@ pub(crate) enum InputEvent {
     Changed,
 }
 
+/// What a hook makes of pasted text that spans several lines: the replacement to insert, or
+/// `None` to flatten as ever.
+pub(crate) type MultilinePasteHook =
+    Box<dyn FnMut(&str, &mut Context<TextInput>) -> Option<String>>;
+
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent facts about one field: masked, being selected, a tab stop"
@@ -139,6 +144,9 @@ pub(crate) struct TextInput {
     menu: Option<EditMenu>,
     /// Closes the edit menu when the window goes to the background.
     activation: Option<gpui::Subscription>,
+    /// Multi-line clipboard text, before it is flattened into the one line a field shows: returns
+    /// the text to insert instead, or `None` to flatten as ever.
+    multiline_paste: Option<MultilinePasteHook>,
 }
 
 /// Steps kept for Undo.
@@ -218,7 +226,14 @@ impl TextInput {
             erasing: None,
             menu: None,
             activation: None,
+            multiline_paste: None,
         }
+    }
+
+    /// Takes over pasted text that spans several lines: the hook gets the clipboard text and
+    /// returns what to insert in its place, or `None` for the usual flattening into one line.
+    pub(crate) fn set_multiline_paste(&mut self, hook: MultilinePasteHook) {
+        self.multiline_paste = Some(hook);
     }
 
     /// Make this a password field: content drawn as dots, copy and cut do nothing (passwords stay
@@ -764,7 +779,18 @@ impl TextInput {
             // A paste is a step of its own: it doesn't join the word typed before it, and what is
             // typed after it doesn't join the paste.
             self.step = None;
-            self.replace_text_in_range(None, &text.replace(['\r', '\n'], " "), window, cx);
+            let taken = match (text.contains(['\r', '\n']), self.multiline_paste.as_mut()) {
+                (true, Some(hook)) => hook(&text, cx),
+                _ => None,
+            };
+            let hooked = taken.is_some();
+            let text = taken.unwrap_or_else(|| text.replace(['\r', '\n'], " "));
+            if hooked {
+                // The hook fills whole names: the line it gives this field is its whole new name,
+                // so it replaces the content rather than landing at the caret.
+                self.selected_range = 0..self.content.len();
+            }
+            self.replace_text_in_range(None, &text, window, cx);
             self.step = None;
         }
     }

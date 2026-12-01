@@ -1,12 +1,13 @@
 //! The Windows "Open" dialog behind the Browse buttons in Settings (background image, "Open
-//! with" program, settings import).
+//! with" program, settings import) and the batch rename dialog's add-file/add-folder buttons.
 //!
 //! `IFileOpenDialog` loads third-party shell extensions (namespace extensions, thumbnail and
 //! preview handlers, icon overlays) into the process that shows it, and Arke never loads those
 //! itself (see `shell_host.rs`). So the dialog runs in a short-lived child, `arke.exe
 //! --pick-file`: Arke writes one JSON request line to its stdin, the child shows the dialog
 //! owned by Arke's window (modal to it, as an in-process dialog would be) and writes one JSON
-//! reply line with the chosen path, then exits.
+//! reply line with the chosen paths (one or more files, or folders), then exits. An empty list
+//! is cancel.
 //!
 //! Arke waits for the reply on a background thread; the UI thread never blocks on the dialog.
 
@@ -22,13 +23,14 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTask
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FileOpenDialog,
-    IFileOpenDialog, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+    FOS_ALLOWMULTISELECT, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+    FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
+    SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use windows::core::PCWSTR;
 
-use crate::shell::{PickRequest, ShellError};
+use crate::shell::{PickRequest, PickTarget, ShellError};
 use crate::win_fileops::{Com, wide};
 
 /// Starts arke.exe as a one-shot file dialog: no window of its own, no tray, no settings.
@@ -42,10 +44,10 @@ struct Request {
     pick: PickRequest,
 }
 
-/// The chosen file (`None` on cancel), or why the dialog failed.
+/// The chosen paths (empty on cancel), or why the dialog failed.
 #[derive(Debug, Serialize, Deserialize)]
 struct Reply {
-    result: Result<Option<PathBuf>, String>,
+    result: Result<Vec<PathBuf>, String>,
 }
 
 // ───────────────────────── Child side ─────────────────────────
@@ -70,7 +72,7 @@ pub(crate) fn run() {
 }
 
 /// Shows the dialog and waits for it to close.
-fn show(pick: &PickRequest, owner: Option<isize>) -> Result<Option<PathBuf>, ShellError> {
+fn show(pick: &PickRequest, owner: Option<isize>) -> Result<Vec<PathBuf>, ShellError> {
     let _com = Com::init()?;
     let title = wide(std::ffi::OsStr::new(&pick.title));
     let filter_name = wide(std::ffi::OsStr::new(&pick.filter_name));
@@ -80,20 +82,23 @@ fn show(pick: &PickRequest, owner: Option<isize>) -> Result<Option<PathBuf>, She
         pszSpec: PCWSTR(patterns.as_ptr()),
     }];
     // SAFETY: COM is initialized on this thread for the whole block; every string pointer
-    // handed to the dialog outlives the calls that use it; the display name is freed once.
+    // handed to the dialog outlives the calls that use it; each display name is freed once.
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         dialog.SetFileTypes(&filters)?;
         dialog.SetTitle(PCWSTR(title.as_ptr()))?;
-        let options = dialog.GetOptions()?;
-        dialog.SetOptions(
-            options
-                | FOS_FILEMUSTEXIST
-                | FOS_PATHMUSTEXIST
-                | FOS_FORCEFILESYSTEM
-                | FOS_DONTADDTORECENT,
-        )?;
+        let mut options =
+            dialog.GetOptions()? | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT;
+        match pick.target {
+            // Folders exist by definition; files must too.
+            PickTarget::SingleFile | PickTarget::MultiFiles => options |= FOS_FILEMUSTEXIST,
+            PickTarget::Folders => options |= FOS_PICKFOLDERS,
+        }
+        if pick.target != PickTarget::SingleFile {
+            options |= FOS_ALLOWMULTISELECT;
+        }
+        dialog.SetOptions(options)?;
         if let Some(folder) = &pick.folder {
             let folder = wide(folder.as_os_str());
             if let Ok(item) = SHCreateItemFromParsingName::<
@@ -108,28 +113,34 @@ fn show(pick: &PickRequest, owner: Option<isize>) -> Result<Option<PathBuf>, She
         let owner = owner.map(|h| HWND(h as *mut core::ffi::c_void));
         if let Err(e) = dialog.Show(owner) {
             return if e.code() == ERROR_CANCELLED.to_hresult() {
-                Ok(None)
+                Ok(Vec::new())
             } else {
                 Err(e.into())
             };
         }
-        let item = dialog.GetResult()?;
-        let name = item.GetDisplayName(SIGDN_FILESYSPATH)?;
-        // Wide string as is, so unpaired surrogates in names survive.
-        let path = PathBuf::from(std::ffi::OsString::from_wide(name.as_wide()));
-        CoTaskMemFree(Some(name.0 as *const _));
-        Ok(Some(path))
+        let items = dialog.GetResults()?;
+        let mut paths = Vec::new();
+        for ix in 0..items.GetCount()? {
+            let Ok(item) = items.GetItemAt(ix) else {
+                continue;
+            };
+            // Virtual items (no file-system path) can't be picked with these options.
+            let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH) else {
+                continue;
+            };
+            // Wide string as is, so unpaired surrogates in names survive.
+            paths.push(PathBuf::from(std::ffi::OsString::from_wide(name.as_wide())));
+            CoTaskMemFree(Some(name.0 as *const _));
+        }
+        Ok(paths)
     }
 }
 
 // ───────────────────────── Arke side ─────────────────────────
 
-/// Shows the dialog in a child process owned by `owner` and returns the chosen file, or `None`
-/// on cancel. Blocks until the dialog closes; background thread.
-pub(crate) fn pick(
-    pick: &PickRequest,
-    owner: Option<isize>,
-) -> Result<Option<PathBuf>, ShellError> {
+/// Shows the dialog in a child process owned by `owner` and returns the chosen files or folders
+/// (empty on cancel). Blocks until the dialog closes; background thread.
+pub(crate) fn pick(pick: &PickRequest, owner: Option<isize>) -> Result<Vec<PathBuf>, ShellError> {
     debug_assert!(!arke_core::fs::is_ui_thread());
     let request = serde_json::to_string(&Request {
         owner,
@@ -190,15 +201,24 @@ mod tests {
                 filter_name: "Images".into(),
                 patterns: "*.png;*.jpg".into(),
                 folder: Some(PathBuf::from(r"C:\Users\me\圖片")),
+                target: PickTarget::MultiFiles,
             },
         };
         let back: Request =
             serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
         assert_eq!(back.owner, Some(0x1234));
         assert_eq!(back.pick, request.pick);
+        // A request written before `target` existed still parses: one file.
+        let old =
+            r#"{"owner":null,"pick":{"title":"T","filter_name":"F","patterns":"*","folder":null}}"#;
+        let back: Request = serde_json::from_str(old).unwrap();
+        assert_eq!(back.pick.target, PickTarget::SingleFile);
         for result in [
-            Ok(Some(PathBuf::from(r"D:\相片\a.png"))),
-            Ok(None),
+            Ok(vec![
+                PathBuf::from(r"D:\相片\a.png"),
+                PathBuf::from(r"D:\相片\b.png"),
+            ]),
+            Ok(Vec::new()),
             Err("x".to_string()),
         ] {
             let reply = Reply {

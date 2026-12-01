@@ -200,6 +200,8 @@ pub(crate) enum MenuCommand {
     ToggleSync,
     /// Split view, from the pane row's "⋯": compare the two folders, or stop.
     ToggleCompare,
+    /// Batch rename dialog for several selected items.
+    BatchRename,
 }
 
 /// An app listed under "Open with": one the user added in Settings › Context menu.
@@ -238,7 +240,7 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::Cut | C::DropMove | C::MoveToPeer => Icon::Cut,
         C::Copy | C::CopyAddress | C::DropCopy | C::CopyToPeer => Icon::Copy,
         C::Paste => Icon::Paste,
-        C::Rename | C::EditAddress => Icon::Rename,
+        C::Rename | C::EditAddress | C::BatchRename => Icon::Rename,
         C::Delete | C::DeleteForever | C::ClearHistory => Icon::Trash,
         C::CopyPath | C::CopyRelativePath => Icon::CopyPath,
         C::NewFolder | C::NewFolderIn | C::MoveToNewFolder => Icon::FolderPlus,
@@ -2131,6 +2133,16 @@ impl Explorer {
                 C::MoveToNewFolder,
             ));
         }
+        // Several items (files, folders or both): the batch rename dialog. Also while searching,
+        // where it is the only rename entry (the button row's Rename is off there).
+        if !single {
+            entries.push(MenuEntry::Separator);
+            entries.push(item(
+                lab("batch_rename", t!("menu.batch_rename")),
+                None,
+                C::BatchRename,
+            ));
+        }
         // Split view: Alt+C / Alt+M are hard to find from the keyboard alone.
         if self.pane.peer.is_some() {
             entries.push(MenuEntry::Separator);
@@ -2659,6 +2671,12 @@ impl Explorer {
             C::OpenTerminal => self.open_terminal(&targets),
             C::Compress => self.start_compress(&targets, cx),
             C::MoveToNewFolder => self.move_into_new_folder(cx),
+            C::BatchRename => {
+                let items = self.batch_rename_items(&targets);
+                if items.len() >= 2 {
+                    cx.emit(ExplorerEvent::BatchRename { items });
+                }
+            }
             C::CopyToPeer | C::MoveToPeer => self.transfer_to_peer(command == C::MoveToPeer, cx),
             C::OpenInNewWindow => {
                 if let Some((path, true)) = targets.first().cloned() {
@@ -2964,6 +2982,59 @@ impl Explorer {
             .index_of(&name.to_string_lossy())
             .and_then(|ix| model.entries.get(ix))
             .is_some_and(arke_core::Entry::is_link)
+    }
+
+    /// The entry the menu target `path` names, when this pane lists it: a search hit, an expanded
+    /// folder's row, or a row of the folder shown.
+    fn target_entry(&self, path: &std::path::Path) -> Option<arke_core::Entry> {
+        if self.search_mode {
+            return self
+                .selected_hits()
+                .into_iter()
+                .find(|(at, _)| at == path)
+                .map(|(_, hit)| hit.entry.clone());
+        }
+        let (model, view) = (self.model.as_ref()?, self.view()?);
+        let row = path
+            .strip_prefix(&model.path)
+            .ok()
+            .and_then(std::path::Path::to_str)
+            .map_or_else(
+                || {
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                },
+                |row| Some(row.to_owned()),
+            )?;
+        view.iter()
+            .find(|entry| entry.name.as_ref() == row)
+            .cloned()
+    }
+
+    /// The rows the batch rename dialog opens on: `targets` in display order, with the size and
+    /// times of the entries they name (0 and `None` for what this pane doesn't list).
+    fn batch_rename_items(
+        &self,
+        targets: &[(PathBuf, bool)],
+    ) -> Vec<arke_core::batch_rename::RenameItem> {
+        targets
+            .iter()
+            .enumerate()
+            .map(|(id, (path, is_dir))| {
+                let entry = self.target_entry(path);
+                arke_core::batch_rename::RenameItem {
+                    id: id as u64,
+                    name: path
+                        .file_name()
+                        .map_or_default(|name| name.to_string_lossy().into_owned()),
+                    path: path.clone(),
+                    is_dir: *is_dir,
+                    size: entry.as_ref().map_or(0, |entry| entry.size),
+                    modified: entry.as_ref().and_then(|entry| entry.modified),
+                    created: entry.as_ref().and_then(|entry| entry.created),
+                }
+            })
+            .collect()
     }
 
     /// Right-click on the Details header: every optional column with a check mark when shown (the
@@ -4524,6 +4595,7 @@ fn pref_key(entry: &MenuEntry) -> Option<&'static str> {
             C::KeepOnDevice | C::FreeUpSpace => Some("cloud"),
             C::AddToShelf => Some("shelf"),
             C::MoveToNewFolder => Some("move_new_folder"),
+            C::BatchRename => Some("batch_rename"),
             _ => None,
         },
         MenuEntry::Submenu { shell: true, .. } => Some("more_options"),
@@ -4988,8 +5060,8 @@ mod access_tests {
         ),
         (
             "files_archives",
-            "open compress move_new shelf copy_path reveal props more cut copy rename delete \
-         extract_each extract_here copy_rel keep free",
+            "open compress move_new batch_rename shelf copy_path reveal props more cut copy \
+         rename delete extract_each extract_here copy_rel keep free",
         ),
         (
             "file_image",
@@ -5046,6 +5118,7 @@ mod access_tests {
          terminal=menu.open_terminal extract_to=menu.extract_to extract_each=menu.extract_each \
          extract_here=menu.extract_here set_bg=menu.set_background \
          import=menu.import_settings compress=menu.compress move_new=menu.move_to_new_folder \
+         batch_rename=menu.batch_rename \
          new_window=menu.open_new_window link=menu.go_to_link_target \
          file_location=menu.open_file_location choose_app=menu.choose_app \
          shelf=menu.add_to_shelf copy_path=menu.copy_path copy_rel=menu.copy_relative_path \

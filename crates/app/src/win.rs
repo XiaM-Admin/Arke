@@ -1797,7 +1797,7 @@ impl Shell for WinShell {
         &self,
         request: &crate::shell::PickRequest,
         owner: Option<isize>,
-    ) -> Result<Option<PathBuf>, ShellError> {
+    ) -> Result<Vec<PathBuf>, ShellError> {
         crate::win_picker::pick(request, owner)
     }
 

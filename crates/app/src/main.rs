@@ -49,6 +49,7 @@ mod a11y;
 mod api;
 mod archive_password;
 mod assets;
+mod batch_rename;
 mod bench;
 mod bench_index;
 mod bench_list;

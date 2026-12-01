@@ -277,6 +277,9 @@ pub(crate) struct OpFollowUp {
     /// Copied or moved into this folder under these names: once done, they are selected there,
     /// in this pane or in the other one (whichever shows the folder), like a paste.
     arrive: Option<(PathBuf, Vec<Arc<str>>)>,
+    /// This is one part of a batch rename ([`Explorer::run_batch_rename`]): what it renamed and
+    /// what failed is collected for the batch, not shown as an operation of its own.
+    batch: bool,
 }
 
 impl OpFollowUp {
@@ -297,6 +300,25 @@ impl OpFollowUp {
             ..self
         }
     }
+}
+
+/// A batch rename runs as two operations one after the other (the rows on this machine, then the
+/// ones on servers, which take no undo); the dialog hears once, when both are over.
+pub(crate) struct BatchRenamePending {
+    /// The rows on servers, still to run.
+    remote: Option<FileOp>,
+    /// Names to select once they are done (relative to `dest`, which must still be shown).
+    remote_select: Vec<Arc<str>>,
+    /// The folder the dialog was opened from.
+    dest: Option<PathBuf>,
+    /// Rows renamed so far: the path they were at and their new name.
+    renamed: Vec<(PathBuf, String)>,
+    /// Rows that failed so far, one already worded line each.
+    failures: Vec<(PathBuf, String)>,
+    /// Whether the dialog goes away once every row is done.
+    close_on_done: bool,
+    /// Every row the batch asked for, in the order the dialog lists them.
+    items: Vec<(PathBuf, String)>,
 }
 
 /// What "New folder" and "New file" make.
@@ -598,6 +620,49 @@ pub(crate) fn removed_paths(op: &FileOp, result: &Result<OpOutcome, ShellError>)
         // Cancelled or failed as a whole: what was done shows when the search runs again.
         _ => Vec::new(),
     }
+}
+
+/// Rows of a batch rename: the path they are at and the name they take.
+type BatchChanges = Vec<(PathBuf, String)>;
+
+/// The two halves of a batch rename, in the order they run: the rows on this machine (which take
+/// an undo) and the rows on servers (which never do, as everywhere else).
+fn batch_split(changes: &[(PathBuf, String)]) -> (BatchChanges, BatchChanges) {
+    changes
+        .iter()
+        .cloned()
+        .partition(|(path, _)| arke_core::remote::is_remote(path))
+}
+
+/// What one part of a batch rename (the rows here, or the rows on servers) did: the rows it
+/// renamed and why the others failed (one already worded line each). Nothing counts as renamed
+/// once the part was cancelled or the shell rejected all of it.
+fn batch_part_result(
+    items: &[(PathBuf, String)],
+    result: &Result<OpOutcome, ShellError>,
+) -> (BatchChanges, BatchChanges) {
+    let failed: &[crate::shell::ItemFailure] = match result {
+        Err(ShellError::Items { failed } | ShellError::Stopped { failed, .. }) => failed,
+        _ => &[],
+    };
+    let failures: Vec<(PathBuf, String)> = failed
+        .iter()
+        .map(|failure| (failure.path.clone(), failure.text()))
+        .collect();
+    // The rows the shell did not report took their new names, even when it reported others.
+    let renamed = match result {
+        Ok(OpOutcome::Done) | Err(ShellError::Items { .. } | ShellError::Stopped { .. }) => items
+            .iter()
+            .filter(|(path, _)| {
+                !failed
+                    .iter()
+                    .any(|failure| arke_core::path::is_same_or_inside(&failure.path, path))
+            })
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
+    (renamed, failures)
 }
 
 /// Paths an operation reads or writes, for the queue.
@@ -1494,6 +1559,109 @@ impl Explorer {
         self.run_op(FileOp::RenameMany { items }, follow, cx);
     }
 
+    /// Renames the rows of the batch rename dialog: those on this machine first, those on
+    /// servers right after them, so the dialog can report the whole batch at once. Each side is
+    /// one operation (the local one has an undo; remote renames never do, as everywhere else).
+    pub(crate) fn run_batch_rename(
+        &mut self,
+        changes: Vec<(PathBuf, String)>,
+        close_on_done: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if changes.is_empty() {
+            return;
+        }
+        let (remote, local) = batch_split(&changes);
+        let dest = self.current_path().map(PathBuf::from);
+        // The rows of the folder shown are selected under their new names, as a rename is.
+        let select = |items: &[(PathBuf, String)]| -> Vec<Arc<str>> {
+            let Some(dir) = dest.as_deref() else {
+                return Vec::new();
+            };
+            items
+                .iter()
+                .filter_map(|(path, name)| {
+                    let old = path.strip_prefix(dir).ok()?.to_str()?;
+                    Some(arke_core::tree::join(arke_core::tree::parent(old), name))
+                })
+                .collect()
+        };
+        let local_select = select(&local);
+        let remote_select = select(&remote);
+        self.batch_pending = Some(BatchRenamePending {
+            remote: (!remote.is_empty()).then_some(FileOp::RenameMany { items: remote }),
+            remote_select,
+            dest: dest.clone(),
+            renamed: Vec::new(),
+            failures: Vec::new(),
+            close_on_done,
+            items: changes,
+        });
+        if local.is_empty() {
+            // Nothing to do here: the rows on servers are the whole batch.
+            self.run_batch_remote(cx);
+            return;
+        }
+        let follow = OpFollowUp {
+            dest,
+            select: local_select,
+            batch: true,
+            ..OpFollowUp::default()
+        };
+        self.run_op(FileOp::RenameMany { items: local }, follow, cx);
+    }
+
+    /// Runs the rows on servers, the batch's second part.
+    fn run_batch_remote(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.batch_pending.as_mut() else {
+            return;
+        };
+        let Some(op) = pending.remote.take() else {
+            return;
+        };
+        let follow = OpFollowUp {
+            dest: pending.dest.clone(),
+            select: pending.remote_select.clone(),
+            batch: true,
+            ..OpFollowUp::default()
+        };
+        self.run_op(op, follow, cx);
+    }
+
+    /// One part of a batch rename is over: the rows on servers run next, or the batch is whole
+    /// and the dialog hears what it did.
+    fn batch_part_done(
+        &mut self,
+        renamed: Vec<(PathBuf, String)>,
+        failures: Vec<(PathBuf, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.batch_pending.as_mut() else {
+            return;
+        };
+        pending.renamed.extend(renamed);
+        pending.failures.extend(failures);
+        if pending.remote.is_some() {
+            self.run_batch_remote(cx);
+            return;
+        }
+        let Some(pending) = self.batch_pending.take() else {
+            return;
+        };
+        // The rows in the order the dialog lists them.
+        let renamed: Vec<(PathBuf, String)> = pending
+            .items
+            .iter()
+            .filter(|(path, _)| pending.renamed.iter().any(|(done, _)| done == path))
+            .cloned()
+            .collect();
+        cx.emit(super::ExplorerEvent::BatchRenameFinished {
+            close_on_done: pending.close_on_done,
+            renamed,
+            failures: pending.failures,
+        });
+    }
+
     pub(super) fn new_folder(&mut self, _: &NewFolder, _: &mut Window, cx: &mut Context<Self>) {
         self.create_new(NewItem::Folder, None, cx);
     }
@@ -2019,6 +2187,21 @@ impl Explorer {
         if let Some(op) = follow.op.as_deref() {
             self.forget_search_hits(&removed_paths(op, &result), cx);
         }
+        // A batch rename's part: what it renamed and why the rest failed, for the batch. Read
+        // before the outcome is settled below (`follow.select` and the like move there).
+        let rename_part = match follow.op.as_deref() {
+            Some(FileOp::RenameMany { items }) => Some(batch_part_result(items, &result)),
+            _ => None,
+        };
+        // Rows renamed in the search results take their new names there, the ones that went
+        // through even when the part had failures of its own.
+        if self.search_mode
+            && let Some((renamed, _)) = &rename_part
+            && !renamed.is_empty()
+        {
+            self.rename_search_hits(renamed, cx);
+        }
+        let batch_part = follow.batch.then(|| rename_part.unwrap_or_default());
         let recycled = matches!(
             follow.op.as_deref(),
             Some(FileOp::Delete { recycle: true, .. })
@@ -2068,6 +2251,9 @@ impl Explorer {
                 self.resolve_cursor();
             }
             Ok(OpOutcome::Done) => {}
+        }
+        if let Some((renamed, failures)) = batch_part {
+            self.batch_part_done(renamed, failures, cx);
         }
         cx.notify();
     }
@@ -2224,5 +2410,79 @@ mod tests {
 
         let bin = [failure(r"\\server\share\x.txt", FailReason::NoRecycleBin)];
         assert!(items_failed(&bin).ends_with(&*t!("fail.hint_permanent")));
+    }
+
+    /// The batch rename splits by where the rows live: this machine's first and undoable, the
+    /// servers' after it; each row keeps the dialog's order.
+    #[test]
+    fn batch_rename_splits_local_rows_from_server_rows() {
+        let changes: Vec<(PathBuf, String)> = [
+            (r"C:\p\a.txt", "a1.txt"),
+            (r"sftp://host/p/b.txt", "b1.txt"),
+            (r"C:\p\c", "c1"),
+        ]
+        .into_iter()
+        .map(|(path, name)| (PathBuf::from(path), name.to_owned()))
+        .collect();
+        let (remote, local) = batch_split(&changes);
+        assert_eq!(
+            local,
+            [
+                (PathBuf::from(r"C:\p\a.txt"), "a1.txt".to_owned()),
+                (PathBuf::from(r"C:\p\c"), "c1".to_owned()),
+            ]
+        );
+        assert_eq!(
+            remote,
+            [(PathBuf::from("sftp://host/p/b.txt"), "b1.txt".to_owned())]
+        );
+    }
+
+    /// A batch rename's part counts as renamed every row the shell did not report, and takes the
+    /// reason of each row it did (a folder when the failure is inside it); a cancelled part, or
+    /// one the shell rejected whole, renames none.
+    #[test]
+    fn batch_parts_keep_what_the_shell_renamed() {
+        use arke_core::failure::FailReason;
+        let items: Vec<(PathBuf, String)> = [r"C:\p\a.txt", r"C:\p\dir", r"C:\p\c.txt"]
+            .into_iter()
+            .map(|path| (PathBuf::from(path), "new".to_owned()))
+            .collect();
+        let (renamed, failures) = batch_part_result(&items, &Ok(OpOutcome::Done));
+        assert_eq!(renamed, items);
+        assert!(failures.is_empty());
+
+        let partial = Err(ShellError::Items {
+            failed: vec![
+                failure(r"C:\p\a.txt", FailReason::InUse),
+                failure(r"C:\p\DIR\inner\held.txt", FailReason::AccessDenied),
+            ],
+        });
+        let (renamed, failures) = batch_part_result(&items, &partial);
+        assert_eq!(renamed, [(PathBuf::from(r"C:\p\c.txt"), "new".to_owned())]);
+        assert_eq!(failures.len(), 2);
+        assert_eq!(failures[0].0, PathBuf::from(r"C:\p\a.txt"));
+        assert!(!failures[0].1.is_empty());
+
+        let (renamed, _) = batch_part_result(
+            &items,
+            &Err(ShellError::Stopped {
+                partial: None,
+                failed: vec![failure(r"C:\p\c.txt", FailReason::Gone)],
+            }),
+        );
+        assert_eq!(
+            renamed,
+            [
+                (PathBuf::from(r"C:\p\a.txt"), "new".to_owned()),
+                (PathBuf::from(r"C:\p\dir"), "new".to_owned()),
+            ]
+        );
+
+        for outcome in [Ok(OpOutcome::Cancelled), Err(ShellError::Unsupported)] {
+            let (renamed, failures) = batch_part_result(&items, &outcome);
+            assert!(renamed.is_empty());
+            assert!(failures.is_empty());
+        }
     }
 }

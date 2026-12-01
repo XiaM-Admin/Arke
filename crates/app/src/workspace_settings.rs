@@ -203,6 +203,7 @@ impl Browse {
             filter_name: filter_name.into_owned(),
             patterns: patterns.to_owned(),
             folder,
+            target: crate::shell::PickTarget::SingleFile,
         }
     }
 }
@@ -565,8 +566,11 @@ impl Workspace {
             let _ = tx.send(shell.pick_file(&request, owner));
         });
         cx.spawn(async move |this, cx| match rx.recv_async().await {
-            Ok(Ok(Some(path))) => {
-                let _ = this.update(cx, |_, cx| Self::picked(what, path, cx));
+            Ok(Ok(paths)) => {
+                // Browse buttons pick one file; the extra ones of a multi-select are dropped.
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = this.update(cx, |_, cx| Self::picked(what, path, cx));
+                }
             }
             Ok(Err(err)) => log::warn!("file dialog failed: {err}"),
             _ => {}

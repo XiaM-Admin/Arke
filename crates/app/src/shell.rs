@@ -1353,14 +1353,15 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = owner;
         Ok(false)
     }
-    /// Windows "Open" dialog for one existing file, owned by `owner`; `None` on cancel. Shown in
-    /// a separate process so its shell extensions never load into Arke (`win_picker.rs`).
-    /// Blocks until the dialog closes; background thread.
+    /// Windows "Open" dialog for one or more existing files (or folders, by `request.target`),
+    /// owned by `owner`; an empty list on cancel. Shown in a separate process so its shell
+    /// extensions never load into Arke (`win_picker.rs`). Blocks until the dialog closes;
+    /// background thread.
     fn pick_file(
         &self,
         request: &PickRequest,
         owner: Option<isize>,
-    ) -> Result<Option<PathBuf>, ShellError> {
+    ) -> Result<Vec<PathBuf>, ShellError> {
         let _ = (request, owner);
         Err(ShellError::Unsupported)
     }
@@ -1445,7 +1446,8 @@ pub(crate) struct CloudScan {
     pub(crate) not_synced: Vec<Arc<str>>,
 }
 
-/// What a file dialog asks for (Settings' Browse buttons).
+/// What a file dialog asks for (Settings' Browse buttons, the batch rename dialog's
+/// add-file/add-folder buttons).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PickRequest {
     /// Dialog title.
@@ -1456,6 +1458,21 @@ pub(crate) struct PickRequest {
     pub(crate) patterns: String,
     /// Folder to open in (that of the current choice), or the dialog's own default.
     pub(crate) folder: Option<PathBuf>,
+    /// What may be picked, and whether more than one item may be.
+    #[serde(default)]
+    pub(crate) target: PickTarget,
+}
+
+/// What a picker dialog lets the user choose ([`PickRequest::target`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum PickTarget {
+    /// One existing file.
+    #[default]
+    SingleFile,
+    /// One or more existing files.
+    MultiFiles,
+    /// One or more existing folders.
+    Folders,
 }
 
 /// Shortcut file name such as `notes.txt - Shortcut.lnk` (localized; drive roots use the letter).

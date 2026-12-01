@@ -2012,6 +2012,14 @@ menupref.more_note:
   es: El menú original de Windows
   pt-BR: O menu original do Windows
   ja: 元の Windows メニュー
+menupref.multi:
+  en: When multiple items are selected
+  zh-TW: 選取多個項目時
+  zh-CN: 选中多个项目时
+  de: Wenn mehrere Elemente ausgewählt sind
+  es: Cuando hay varios elementos seleccionados
+  pt-BR: Quando vários itens estiverem selecionados
+  ja: 複数の項目を選択時
 report.title:
   en: Report a problem
   zh-TW: 回報問題
@@ -4530,6 +4538,14 @@ menu.move_to_new_folder:
   es: Mover a carpeta nueva
   pt-BR: Mover para nova pasta
   ja: 新しいフォルダーに移動
+menu.batch_rename:
+  en: Batch rename
+  zh-TW: 批次重新命名
+  zh-CN: 批量文件名更改
+  de: Stapelweise umbenennen
+  es: Renombrar por lotes
+  pt-BR: Renomear em lote
+  ja: 一括名前変更
 menu.copy_to_other_pane:
   en: Copy to other pane
   zh-TW: 複製到另一個窗格
@@ -10757,6 +10773,14 @@ access.move_new:
   es: "A"
   pt-BR: "N"
   ja: "F"
+access.batch_rename:
+  en: "B"
+  zh-TW: "B"
+  zh-CN: "B"
+  de: "U"
+  es: "R"
+  pt-BR: "R"
+  ja: "B"
 access.new_window:
   en: "E"
   zh-TW: "E"
@@ -11455,3 +11479,573 @@ tab_compare.filter_placeholder:
   es: Filtrar por nombre…
   pt-BR: Filtrar por nome…
   ja: ファイル名で絞り込み…
+
+# ─── Batch rename dialog
+batch_rename.title:
+  en: Batch rename
+  zh-TW: 批次重新命名
+  zh-CN: 批量重命名
+  de: Mehrfach umbenennen
+  es: Cambiar nombre en lote
+  pt-BR: Renomear em lote
+  ja: 一括名前変更
+batch_rename.close:
+  en: Close
+  zh-TW: 關閉
+  zh-CN: 关闭
+  de: Schließen
+  es: Cerrar
+  pt-BR: Fechar
+  ja: 閉じる
+batch_rename.tab.find_replace:
+  en: Find and replace
+  zh-TW: 尋找與取代
+  zh-CN: 查找和替换
+  de: Suchen und ersetzen
+  es: Buscar y reemplazar
+  pt-BR: Localizar e substituir
+  ja: 検索と置換
+batch_rename.tab.insert:
+  en: Insert
+  zh-TW: 插入內容
+  zh-CN: 插入内容
+  de: Einfügen
+  es: Insertar
+  pt-BR: Inserir
+  ja: 挿入
+batch_rename.tab.numbering:
+  en: Numbering
+  zh-TW: 自動編號
+  zh-CN: 自动编号
+  de: Nummerierung
+  es: Numeración
+  pt-BR: Numeração
+  ja: 連番
+batch_rename.tab.manual:
+  en: Manual
+  zh-TW: 手動編輯
+  zh-CN: 手动编辑
+  de: Manuell
+  es: Manual
+  pt-BR: Manual
+  ja: 手動入力
+batch_rename.opt.find:
+  en: Find
+  zh-TW: 尋找
+  zh-CN: 查找
+  de: Suchen
+  es: Buscar
+  pt-BR: Localizar
+  ja: 検索
+batch_rename.opt.replace:
+  en: Replace with
+  zh-TW: 取代為
+  zh-CN: 替换为
+  de: Ersetzen durch
+  es: Reemplazar con
+  pt-BR: Substituir por
+  ja: 置換後
+batch_rename.opt.case_sensitive:
+  en: Case
+  zh-TW: 大小寫
+  zh-CN: 大小写
+  de: Groß/Klein
+  es: Mayúsculas
+  pt-BR: Maiúsculas
+  ja: 大文字
+batch_rename.opt.use_regex:
+  en: Regex
+  zh-TW: 正規表達式
+  zh-CN: 正则表达式
+  de: Regex
+  es: Regex
+  pt-BR: Regex
+  ja: 正規表現
+batch_rename.opt.remove_rule:
+  en: Remove rule
+  zh-TW: 移除規則
+  zh-CN: 移除规则
+  de: Regel entfernen
+  es: Quitar regla
+  pt-BR: Remover regra
+  ja: ルールを削除
+batch_rename.opt.add_rule:
+  en: Add rule
+  zh-TW: 新增規則
+  zh-CN: 添加规则
+  de: Regel hinzufügen
+  es: Añadir regla
+  pt-BR: Adicionar regra
+  ja: ルールを追加
+batch_rename.opt.include_extension:
+  en: Include extension
+  zh-TW: 包含副檔名
+  zh-CN: 包含扩展名
+  de: Erweiterung einschließen
+  es: Incluir extensión
+  pt-BR: Incluir extensão
+  ja: 拡張子を含める
+batch_rename.opt.case_transform:
+  en: Letter case
+  zh-TW: 大小寫轉換
+  zh-CN: 大小写转换
+  de: Schreibweise
+  es: Mayúsculas
+  pt-BR: Caixa
+  ja: 大文字小文字
+batch_rename.opt.case_none:
+  en: Keep
+  zh-TW: 不變
+  zh-CN: 不变
+  de: Behalten
+  es: Mantener
+  pt-BR: Manter
+  ja: そのまま
+batch_rename.opt.case_lower:
+  en: lowercase
+  zh-TW: 全小寫
+  zh-CN: 全小写
+  de: klein
+  es: minúsculas
+  pt-BR: minúsculas
+  ja: 小文字
+batch_rename.opt.case_upper:
+  en: UPPERCASE
+  zh-TW: 全大寫
+  zh-CN: 全大写
+  de: GROSS
+  es: MAYÚSCULAS
+  pt-BR: MAIÚSCULAS
+  ja: 大文字
+batch_rename.opt.case_title:
+  en: Title Case
+  zh-TW: 首字大寫
+  zh-CN: 首字母大写
+  de: Wortanfänge groß
+  es: Tipo título
+  pt-BR: Tipo título
+  ja: 先頭を大文字
+batch_rename.opt.content:
+  en: Content
+  zh-TW: 內容
+  zh-CN: 内容
+  de: Inhalt
+  es: Contenido
+  pt-BR: Conteúdo
+  ja: 内容
+batch_rename.opt.content_text:
+  en: Text
+  zh-TW: 文字
+  zh-CN: 文本
+  de: Text
+  es: Texto
+  pt-BR: Texto
+  ja: テキスト
+batch_rename.opt.content_sequence:
+  en: Number
+  zh-TW: 序號
+  zh-CN: 序号
+  de: Nummer
+  es: Número
+  pt-BR: Número
+  ja: 連番
+batch_rename.opt.content_metadata:
+  en: File info
+  zh-TW: 檔案資訊
+  zh-CN: 文件信息
+  de: Dateiinfo
+  es: Info del archivo
+  pt-BR: Info do arquivo
+  ja: ファイル情報
+batch_rename.opt.position:
+  en: Position
+  zh-TW: 位置
+  zh-CN: 位置
+  de: Position
+  es: Posición
+  pt-BR: Posição
+  ja: 位置
+batch_rename.opt.position_start:
+  en: Start
+  zh-TW: 開頭
+  zh-CN: 开头
+  de: Anfang
+  es: Inicio
+  pt-BR: Início
+  ja: 先頭
+batch_rename.opt.position_at:
+  en: At
+  zh-TW: 指定位置
+  zh-CN: 指定位置
+  de: An Position
+  es: En posición
+  pt-BR: Na posição
+  ja: 指定位置
+batch_rename.opt.position_end:
+  en: End
+  zh-TW: 結尾
+  zh-CN: 结尾
+  de: Ende
+  es: Final
+  pt-BR: Fim
+  ja: 末尾
+batch_rename.opt.after:
+  en: After character
+  zh-TW: 第幾個字元後
+  zh-CN: 第几个字符后
+  de: Nach Zeichen
+  es: Tras el carácter
+  pt-BR: Após o caractere
+  ja: 何文字目の後
+batch_rename.opt.from_end:
+  en: From end
+  zh-TW: 從結尾算起
+  zh-CN: 从结尾算起
+  de: Von hinten
+  es: Desde el final
+  pt-BR: Do fim
+  ja: 末尾から
+batch_rename.opt.field:
+  en: Field
+  zh-TW: 欄位
+  zh-CN: 字段
+  de: Feld
+  es: Campo
+  pt-BR: Campo
+  ja: 項目
+batch_rename.opt.field_modified_date:
+  en: Modified date
+  zh-TW: 修改日期
+  zh-CN: 修改日期
+  de: Änderungsdatum
+  es: Fecha de modificación
+  pt-BR: Data de modificação
+  ja: 更新日
+batch_rename.opt.field_modified_datetime:
+  en: Modified date and time
+  zh-TW: 修改日期時間
+  zh-CN: 修改日期时间
+  de: Änderungsdatum und -zeit
+  es: Fecha y hora de modificación
+  pt-BR: Data e hora de modificação
+  ja: 更新日時
+batch_rename.opt.field_created_date:
+  en: Created date
+  zh-TW: 建立日期
+  zh-CN: 创建日期
+  de: Erstellungsdatum
+  es: Fecha de creación
+  pt-BR: Data de criação
+  ja: 作成日
+batch_rename.opt.field_parent_folder:
+  en: Folder name
+  zh-TW: 資料夾名稱
+  zh-CN: 文件夹名称
+  de: Ordnername
+  es: Nombre de carpeta
+  pt-BR: Nome da pasta
+  ja: フォルダー名
+batch_rename.opt.field_extension:
+  en: Extension
+  zh-TW: 副檔名
+  zh-CN: 扩展名
+  de: Erweiterung
+  es: Extensión
+  pt-BR: Extensão
+  ja: 拡張子
+batch_rename.opt.style:
+  en: Style
+  zh-TW: 樣式
+  zh-CN: 样式
+  de: Stil
+  es: Estilo
+  pt-BR: Estilo
+  ja: スタイル
+batch_rename.opt.style_arabic:
+  en: "1, 2, 3"
+  zh-TW: "1, 2, 3"
+  zh-CN: "1, 2, 3"
+  de: "1, 2, 3"
+  es: "1, 2, 3"
+  pt-BR: "1, 2, 3"
+  ja: "1, 2, 3"
+batch_rename.opt.style_lower:
+  en: "a, b, c"
+  zh-TW: "a, b, c"
+  zh-CN: "a, b, c"
+  de: "a, b, c"
+  es: "a, b, c"
+  pt-BR: "a, b, c"
+  ja: "a, b, c"
+batch_rename.opt.style_upper:
+  en: "A, B, C"
+  zh-TW: "A, B, C"
+  zh-CN: "A, B, C"
+  de: "A, B, C"
+  es: "A, B, C"
+  pt-BR: "A, B, C"
+  ja: "A, B, C"
+batch_rename.opt.style_chinese:
+  en: "一, 二, 三"
+  zh-TW: "一, 二, 三"
+  zh-CN: "一, 二, 三"
+  de: "一, 二, 三"
+  es: "一, 二, 三"
+  pt-BR: "一, 二, 三"
+  ja: "一, 二, 三"
+batch_rename.opt.start:
+  en: Start
+  zh-TW: 起始
+  zh-CN: 起始
+  de: Start
+  es: Inicio
+  pt-BR: Início
+  ja: 開始
+batch_rename.opt.step:
+  en: Step
+  zh-TW: 間隔
+  zh-CN: 间距
+  de: Schritt
+  es: Paso
+  pt-BR: Passo
+  ja: 増分
+batch_rename.opt.width:
+  en: Digits
+  zh-TW: 位數
+  zh-CN: 位数
+  de: Stellen
+  es: Dígitos
+  pt-BR: Dígitos
+  ja: 桁数
+batch_rename.opt.prefix:
+  en: Before number
+  zh-TW: 序號前面
+  zh-CN: 序号前面
+  de: Vor der Nummer
+  es: Antes del número
+  pt-BR: Antes do número
+  ja: 番号の前
+batch_rename.opt.suffix:
+  en: After number
+  zh-TW: 序號後面
+  zh-CN: 序号后面
+  de: Nach der Nummer
+  es: Después del número
+  pt-BR: Depois do número
+  ja: 番号の後
+batch_rename.manual_hint:
+  en: Type the whole new name in each row; pasting several lines fills the rows below.
+  zh-TW: 在每一行輸入完整的新名稱；貼上多行會往下填入。
+  zh-CN: 在每一行输入完整的新名称；粘贴多行会向下填入。
+  de: Geben Sie in jeder Zeile den vollständigen neuen Namen ein; mehrzeiliges Einfügen füllt die Zeilen darunter.
+  es: Escriba el nombre nuevo completo en cada fila; al pegar varias líneas se rellenan las filas siguientes.
+  pt-BR: Digite o nome novo completo em cada linha; colar várias linhas preenche as linhas abaixo.
+  ja: 各行に新しい名前全体を入力します。複数行を貼り付けると下の行へ入ります。
+batch_rename.manual_reset:
+  en: Reset from current names
+  zh-TW: 從目前名稱重設
+  zh-CN: 从当前名称重置
+  de: Auf aktuelle Namen zurücksetzen
+  es: Restablecer a los nombres actuales
+  pt-BR: Redefinir para os nomes atuais
+  ja: 現在の名前に戻す
+batch_rename.status.duplicate:
+  en: Another row takes this name
+  zh-TW: 另一列使用了這個名稱
+  zh-CN: 另一行使用了这个名称
+  de: Eine andere Zeile belegt diesen Namen
+  es: Otra fila usa este nombre
+  pt-BR: Outra linha usa este nome
+  ja: 別の行がこの名前を使います
+batch_rename.status.existing:
+  en: The name already exists
+  zh-TW: 名稱已存在
+  zh-CN: 名称已存在
+  de: Der Name existiert bereits
+  es: El nombre ya existe
+  pt-BR: O nome já existe
+  ja: 名前が既に存在します
+batch_rename.status.regex:
+  en: A pattern does not compile
+  zh-TW: 運算式無法編譯
+  zh-CN: 表达式无法编译
+  de: Ein Muster lässt sich nicht übersetzen
+  es: Un patrón no compila
+  pt-BR: Um padrão não compila
+  ja: 正規表現をコンパイルできません
+batch_rename.action.remove:
+  en: Remove from the batch
+  zh-TW: 從批次中移除
+  zh-CN: 从批次中移除
+  de: Aus dem Stapel entfernen
+  es: Quitar del lote
+  pt-BR: Remover do lote
+  ja: 一括処理から外す
+batch_rename.action.add_folders:
+  en: Add folders
+  zh-TW: 新增資料夾
+  zh-CN: 添加文件夹
+  de: Ordner hinzufügen
+  es: Añadir carpetas
+  pt-BR: Adicionar pastas
+  ja: フォルダーを追加
+batch_rename.action.add_files:
+  en: Add files
+  zh-TW: 新增檔案
+  zh-CN: 添加文件
+  de: Dateien hinzufügen
+  es: Añadir archivos
+  pt-BR: Adicionar arquivos
+  ja: ファイルを追加
+batch_rename.action.reset:
+  en: Reset rules
+  zh-TW: 重設規則
+  zh-CN: 重置规则
+  de: Regeln zurücksetzen
+  es: Restablecer reglas
+  pt-BR: Redefinir regras
+  ja: ルールをリセット
+batch_rename.action.apply:
+  en: Apply
+  zh-TW: 套用
+  zh-CN: 应用
+  de: Anwenden
+  es: Aplicar
+  pt-BR: Aplicar
+  ja: 適用
+batch_rename.action.execute:
+  en: Rename
+  zh-TW: 執行重新命名
+  zh-CN: 执行重命名
+  de: Umbenennen
+  es: Cambiar nombre
+  pt-BR: Renomear
+  ja: 名前を変更
+batch_rename.filter_all_files:
+  en: All files
+  zh-TW: 所有檔案
+  zh-CN: 所有文件
+  de: Alle Dateien
+  es: Todos los archivos
+  pt-BR: Todos os arquivos
+  ja: すべてのファイル
+batch_rename.notice.remote:
+  en: "Adding items is off: the batch has items on a server."
+  zh-TW: "無法新增項目：批次中含有伺服器上的項目。"
+  zh-CN: "无法添加项目：批次中包含服务器上的项目。"
+  de: "Hinzufügen ist aus: Der Stapel enthält Elemente auf einem Server."
+  es: "No se pueden añadir elementos: el lote incluye elementos de un servidor."
+  pt-BR: "Não é possível adicionar itens: o lote inclui itens em um servidor."
+  ja: "項目を追加できません。サーバー上の項目が含まれています。"
+batch_rename.notice.loading:
+  en: Reading the folder contents…
+  zh-TW: 正在讀取資料夾內容…
+  zh-CN: 正在读取文件夹内容…
+  de: Ordnerinhalt wird gelesen…
+  es: Leyendo el contenido de la carpeta…
+  pt-BR: Lendo o conteúdo da pasta…
+  ja: フォルダーの内容を読み込み中…
+batch_rename.notice.regex_error:
+  en: "Pattern error: %{message}"
+  zh-TW: "運算式錯誤：%{message}"
+  zh-CN: "表达式错误：%{message}"
+  de: "Musterfehler: %{message}"
+  es: "Error de patrón: %{message}"
+  pt-BR: "Erro de padrão: %{message}"
+  ja: "正規表現のエラー: %{message}"
+batch_rename.stats:
+  en: "%{selected} selected · %{changed} to rename · %{conflicts} problems"
+  zh-TW: "已選 %{selected} 項 · 變更 %{changed} 項 · 衝突 %{conflicts} 項"
+  zh-CN: "已选 %{selected} 项 · 变更 %{changed} 项 · 冲突 %{conflicts} 项"
+  de: "%{selected} ausgewählt · %{changed} umzubenennen · %{conflicts} Probleme"
+  es: "%{selected} seleccionados · %{changed} por cambiar · %{conflicts} problemas"
+  pt-BR: "%{selected} selecionados · %{changed} a renomear · %{conflicts} problemas"
+  ja: "%{selected} 件選択 · %{changed} 件変更 · 問題 %{conflicts} 件"
+batch_rename.empty:
+  en: No items in this batch
+  zh-TW: 此批次沒有項目
+  zh-CN: 此批次没有项目
+  de: Keine Elemente in diesem Stapel
+  es: No hay elementos en este lote
+  pt-BR: Nenhum item neste lote
+  ja: この一括処理に項目がありません
+batch_rename.col.old:
+  en: Name
+  zh-TW: 名稱
+  zh-CN: 名称
+  de: Name
+  es: Nombre
+  pt-BR: Nome
+  ja: 名前
+batch_rename.col.new:
+  en: New name
+  zh-TW: 新名稱
+  zh-CN: 新名称
+  de: Neuer Name
+  es: Nombre nuevo
+  pt-BR: Nome novo
+  ja: 新しい名前
+batch_rename.sort.label:
+  en: Order
+  zh-TW: 排序
+  zh-CN: 排序
+  de: Reihenfolge
+  es: Orden
+  pt-BR: Ordem
+  ja: 並び順
+batch_rename.sort.initial:
+  en: Initial
+  zh-TW: 原始
+  zh-CN: 原始
+  de: Ursprünglich
+  es: Original
+  pt-BR: Original
+  ja: もとの順
+batch_rename.sort.name_asc:
+  en: "Name ↑"
+  zh-TW: "名稱 ↑"
+  zh-CN: "名称 ↑"
+  de: "Name ↑"
+  es: "Nombre ↑"
+  pt-BR: "Nome ↑"
+  ja: "名前 ↑"
+batch_rename.sort.name_desc:
+  en: "Name ↓"
+  zh-TW: "名稱 ↓"
+  zh-CN: "名称 ↓"
+  de: "Name ↓"
+  es: "Nombre ↓"
+  pt-BR: "Nome ↓"
+  ja: "名前 ↓"
+batch_rename.sort.modified_asc:
+  en: "Date ↑"
+  zh-TW: "日期 ↑"
+  zh-CN: "日期 ↑"
+  de: "Datum ↑"
+  es: "Fecha ↑"
+  pt-BR: "Data ↑"
+  ja: "日付 ↑"
+batch_rename.sort.modified_desc:
+  en: "Date ↓"
+  zh-TW: "日期 ↓"
+  zh-CN: "日期 ↓"
+  de: "Datum ↓"
+  es: "Fecha ↓"
+  pt-BR: "Data ↓"
+  ja: "日付 ↓"
+batch_rename.sort.size_asc:
+  en: "Size ↑"
+  zh-TW: "大小 ↑"
+  zh-CN: "大小 ↑"
+  de: "Größe ↑"
+  es: "Tamaño ↑"
+  pt-BR: "Tamanho ↑"
+  ja: "サイズ ↑"
+batch_rename.sort.size_desc:
+  en: "Size ↓"
+  zh-TW: "大小 ↓"
+  zh-CN: "大小 ↓"
+  de: "Größe ↓"
+  es: "Tamaño ↓"
+  pt-BR: "Tamanho ↓"
+  ja: "サイズ ↓"

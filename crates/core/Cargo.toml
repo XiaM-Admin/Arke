@@ -32,6 +32,7 @@ ruzstd.workspace = true
 crc32fast.workspace = true
 aho-corasick.workspace = true
 memchr.workspace = true
+regex.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
