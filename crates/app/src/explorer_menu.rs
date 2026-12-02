@@ -1724,7 +1724,11 @@ impl Explorer {
                 if crate::global_search::is_network_path(path) {
                     Some(crate::global_search::is_searched(st, path))
                 } else {
-                    crate::global_search::local_search_state(st, path)
+                    // Either backend makes whole-PC search real on this PC (Everything, or the
+                    // built-in index when `global_search` is on).
+                    let pc_search = crate::global_search::GlobalSearch::global(cx)
+                        .is_some_and(|global| global.read(cx).enabled());
+                    crate::global_search::local_search_state(st, path, pc_search)
                 }
             }
             _ => None,

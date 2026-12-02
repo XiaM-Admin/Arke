@@ -20,6 +20,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use arke_core::Fs;
 use arke_core::index::IndexHit;
@@ -28,11 +29,64 @@ use arke_core::index_service::{IndexOptions, IndexService, IndexStatus};
 use arke_core::journal::Journal;
 use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
 
+use crate::everything::{self, EverythingVariant, LaunchTracker, LiveIpc, Probe, ServiceInfo};
+use crate::everything_query;
 use crate::settings::SettingsStore;
 use crate::shell::{PlaceKind, Shell};
 
 /// Visited items at most added to one query's results.
 const FRECENT_MAX: usize = 32;
+
+/// How often the database poller asks Everything whether its index is loaded yet.
+const DB_POLL_INTERVAL: Duration = Duration::from_millis(200);
+
+/// How long the database poller waits before it leaves the answer to the next query (which then
+/// reports the failure and falls back).
+const DB_POLL_MAX: Duration = Duration::from_secs(30);
+
+/// How often a started client is asked whether its IPC window is up yet.
+const LAUNCH_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long a started client gets to bring its IPC window up.
+const LAUNCH_WAIT: Duration = Duration::from_secs(5);
+
+/// What Everything on this PC is doing, as far as whole-PC search is concerned (design §4.1).
+///
+/// Everything indexes every volume itself, so while it answers Arke runs no index of its own.
+/// These states say whether it answers, is being started, or is out of the picture — and then
+/// Arke's own `global_search` index takes over, if it is enabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EverythingState {
+    /// No client answers and no Everything service is installed: Arke's own index only.
+    Unavailable,
+    /// A service is installed but no client runs: the next search starts it (`-startup`).
+    InstalledOffline,
+    /// A client is being started; its IPC window isn't up yet.
+    Starting,
+    /// A client answers and is still loading its database, so queries would come back empty.
+    LoadingDb,
+    /// A client answers and its database is loaded: whole-PC queries run against it.
+    Ready,
+    /// Starting or querying failed: Arke's own index answers until the cooldown passes.
+    FailedCooldown,
+}
+
+/// What the Everything threads report to [`GlobalSearch`]. Searches report through the same
+/// channel because [`GlobalSearch::search`] takes `&self` and can't change state itself.
+#[derive(Clone, Debug)]
+enum EverythingMsg {
+    /// A probe finished.
+    ProbeDone(Probe),
+    /// A client answers now (the probe of an initial check, of the database poller, or of a
+    /// start).
+    LiveFound(LiveIpc),
+    /// No client of that variant could be started.
+    LaunchFailed(EverythingVariant),
+    /// A search ran while no client was up and wants one started.
+    TryStart,
+    /// Everything stopped answering a query.
+    QueryFailed,
+}
 
 /// Ranking signals: the visit history plus the profile and system folders (from the environment,
 /// read once).
@@ -110,6 +164,11 @@ pub(crate) struct NetIndex {
     worker: Option<Task<()>>,
 }
 
+/// Who answers whole-PC search, and the indexes that are running.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about each backend, each read on its own"
+)]
 pub(crate) struct GlobalSearch {
     /// Network locations added by the user (same order as settings)
     pub(crate) net: Vec<NetIndex>,
@@ -122,9 +181,38 @@ pub(crate) struct GlobalSearch {
     shell: Arc<dyn Shell>,
     roots: Roots,
     cache: Option<PathBuf>,
+    /// `settings.global_search`: Arke's own `IndexService` (Everything may still answer instead).
     enabled: bool,
+    /// Arke's own index is running (or starting): on exactly while `global_search` is on and
+    /// Everything isn't the backend (R1: never index twice).
+    builtin_on: bool,
     service: Option<Arc<IndexService>>,
     pub(crate) status: IndexStatus,
+    /// `settings.search_use_everything`: ask Everything before building Arke's own index.
+    use_everything: bool,
+    /// What Everything is doing (see [`EverythingState`]).
+    everything: EverythingState,
+    /// Where a client that answers queries lives; set together with [`EverythingState::Ready`].
+    everything_live: Option<LiveIpc>,
+    /// The services the last probe found, in the order they are tried.
+    everything_services: Vec<ServiceInfo>,
+    /// Bumped on every state change: Explorer re-runs the pending query when it moves (the item
+    /// count never does while Everything answers).
+    everything_revision: u32,
+    /// Where the Everything threads report.
+    everything_tx: flume::Sender<EverythingMsg>,
+    /// The task handling what they report, kept for as long as the entity lives.
+    everything_worker: Option<Task<()>>,
+    /// The Everything client (Win32 in the app, a script in tests).
+    backend: Arc<dyn everything::Backend>,
+    /// Whether Everything may answer here: whole local drives, or a test's client.
+    everything_allowed: bool,
+    /// Start attempts per variant, so a burst of searches starts Everything once.
+    launch_tracker: LaunchTracker,
+    /// The database poller is running (one at a time).
+    db_polling: bool,
+    /// Everything was asked about this PC at least once since it was turned on.
+    probed: bool,
     /// Whether the background service is installed (`None`: not asked yet)
     pub(crate) service_installed: Option<bool>,
     /// The installed service's version when it isn't this Arke's (its program was copied at
@@ -141,7 +229,8 @@ struct GlobalSearchHandle(Entity<GlobalSearch>);
 impl Global for GlobalSearchHandle {}
 
 impl GlobalSearch {
-    /// Create (or reuse the existing one). On/off follows the `global_search` setting.
+    /// Create (or reuse the existing one). On/off follows the `global_search` setting, and
+    /// Everything answers instead when `search_use_everything` is on and it is available.
     pub(crate) fn init(
         fs: Arc<dyn Fs>,
         shell: Arc<dyn Shell>,
@@ -149,10 +238,48 @@ impl GlobalSearch {
         cache: Option<PathBuf>,
         cx: &mut App,
     ) -> Entity<Self> {
+        // Everything answers for whole drives, so only the real-drive setup uses it: the fake
+        // roots of tests keep Arke's own index unless they inject a client.
+        let allowed = matches!(roots, Roots::LocalDrives);
+        Self::create(
+            fs,
+            shell,
+            roots,
+            cache,
+            Arc::new(everything::WinEverything),
+            allowed,
+            cx,
+        )
+    }
+
+    /// [`Self::init`] with the given Everything client: tests script one, and it may answer
+    /// whatever the roots are.
+    #[cfg(test)]
+    pub(crate) fn init_with_backend(
+        fs: Arc<dyn Fs>,
+        shell: Arc<dyn Shell>,
+        roots: Roots,
+        cache: Option<PathBuf>,
+        backend: Arc<dyn everything::Backend>,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        Self::create(fs, shell, roots, cache, backend, true, cx)
+    }
+
+    fn create(
+        fs: Arc<dyn Fs>,
+        shell: Arc<dyn Shell>,
+        roots: Roots,
+        cache: Option<PathBuf>,
+        backend: Arc<dyn everything::Backend>,
+        everything_allowed: bool,
+        cx: &mut App,
+    ) -> Entity<Self> {
         if let Some(handle) = cx.try_global::<GlobalSearchHandle>() {
             return handle.0.clone();
         }
         let settings = SettingsStore::global(cx);
+        let (everything_tx, everything_rx) = flume::unbounded::<EverythingMsg>();
         let entity = cx.new(|cx| {
             let sub = cx.observe(&settings, |this: &mut Self, _, cx| this.sync(cx));
             let mut this = Self {
@@ -176,8 +303,24 @@ impl GlobalSearch {
                 roots,
                 cache,
                 enabled: false,
+                builtin_on: false,
                 service: None,
                 status: IndexStatus::default(),
+                use_everything: SettingsStore::global(cx)
+                    .read(cx)
+                    .settings
+                    .search_use_everything,
+                everything: EverythingState::Unavailable,
+                everything_live: None,
+                everything_services: Vec::new(),
+                everything_revision: 0,
+                everything_tx,
+                everything_worker: None,
+                backend,
+                everything_allowed,
+                launch_tracker: LaunchTracker::default(),
+                db_polling: false,
+                probed: false,
                 service_installed: None,
                 service_outdated: None,
                 service_busy: false,
@@ -185,6 +328,18 @@ impl GlobalSearch {
                 worker: None,
             };
             this.sync(cx);
+            // Spawned here so it lives as long as the entity: the threads that report need no
+            // handle on it.
+            this.everything_worker = Some(cx.spawn(async move |this, cx| {
+                while let Ok(msg) = everything_rx.recv_async().await {
+                    if this
+                        .update(cx, |this, cx| this.on_everything(msg, cx))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }));
             this
         });
         cx.set_global(GlobalSearchHandle(entity.clone()));
@@ -195,8 +350,34 @@ impl GlobalSearch {
         cx.try_global::<GlobalSearchHandle>().map(|h| h.0.clone())
     }
 
+    /// Whole-PC search is on: in settings, or because Everything answers instead of an index.
     pub(crate) const fn enabled(&self) -> bool {
-        self.enabled
+        self.enabled || self.using_everything()
+    }
+
+    /// Whether whole-PC queries go to Everything: turned on in settings, allowed here (whole
+    /// local drives), and in a state where it is the backend (installed, starting, loading or
+    /// answering).
+    pub(crate) const fn using_everything(&self) -> bool {
+        self.use_everything
+            && self.everything_allowed
+            && matches!(
+                self.everything,
+                EverythingState::InstalledOffline
+                    | EverythingState::Starting
+                    | EverythingState::LoadingDb
+                    | EverythingState::Ready
+            )
+    }
+
+    /// What Everything is doing (Explorer shows it and re-queries when it changes).
+    pub(crate) const fn everything_state(&self) -> EverythingState {
+        self.everything
+    }
+
+    /// Moves on every Everything state change (see [`Self::everything_state`]).
+    pub(crate) const fn everything_revision(&self) -> u32 {
+        self.everything_revision
     }
 
     /// Turn on global search (writes the setting; `sync` then starts it).
@@ -207,6 +388,7 @@ impl GlobalSearch {
     fn sync(&mut self, cx: &mut Context<Self>) {
         let settings = &SettingsStore::global(cx).read(cx).settings;
         let want = settings.global_search;
+        let use_everything = settings.search_use_everything;
         let skip = settings.search_skip_build_dirs;
         let scope = (
             settings.search_skipped_drives.clone(),
@@ -237,19 +419,39 @@ impl GlobalSearch {
             self.skip_build_dirs = skip;
             (self.skipped_drives, self.excluded) = scope;
             self.net.clear();
-            if self.enabled {
-                self.service = None;
-                self.worker = None;
-                self.status = IndexStatus::default();
-                self.start(cx);
-            }
+            // The built-in index (when it runs) has another scope now: dropping it stops the walk
+            // and the watcher, and `sync_service` starts it again.
+            self.builtin_on = false;
+            self.service = None;
+            self.worker = None;
+            self.status = IndexStatus::default();
         }
         self.sync_net(&want_net, cx);
-        if want == self.enabled {
+        let changed = want != self.enabled || use_everything != self.use_everything;
+        self.enabled = want;
+        self.use_everything = use_everything;
+        self.sync_everything(cx);
+        self.sync_service(cx);
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Whether Arke's own index is the backend: `global_search` on, and Everything not answering
+    /// instead.
+    const fn builtin_wanted(&self) -> bool {
+        self.enabled && !self.using_everything()
+    }
+
+    /// Runs Arke's own index exactly when `global_search` asks for it and Everything isn't the
+    /// backend (R1: Everything indexes already, Arke must not walk the drives again).
+    fn sync_service(&mut self, cx: &mut Context<Self>) {
+        let want = self.builtin_wanted();
+        if want == self.builtin_on {
             return;
         }
-        self.enabled = want;
-        // Off: dropping the service stops the walk and the watcher.
+        self.builtin_on = want;
+        // Dropping the service stops the walk and the watcher.
         self.service = None;
         self.worker = None;
         self.status = IndexStatus::default();
@@ -257,6 +459,192 @@ impl GlobalSearch {
             self.start(cx);
         }
         cx.notify();
+    }
+
+    /// Follows `search_use_everything`: asks this PC about Everything once when it comes on, and
+    /// forgets the answer when it goes off (Arke's own index takes over again).
+    fn sync_everything(&mut self, cx: &mut Context<Self>) {
+        if !self.use_everything || !self.everything_allowed {
+            if self.everything != EverythingState::Unavailable {
+                self.everything = EverythingState::Unavailable;
+                // Explorer drops what it showed from Everything.
+                self.everything_revision = self.everything_revision.wrapping_add(1);
+                cx.notify();
+            }
+            self.everything_live = None;
+            self.everything_services.clear();
+            self.db_polling = false;
+            self.probed = false;
+            return;
+        }
+        if !self.probed {
+            self.probed = true;
+            self.probe();
+        }
+    }
+
+    /// Asks a background thread what this PC has: a `FindWindowW` per variant and the services,
+    /// all quick, but not on the UI thread.
+    fn probe(&self) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.everything_tx.clone();
+        crate::explorer::spawn_thread("everything-probe", move || {
+            let _ = tx.send(EverythingMsg::ProbeDone(backend.probe()));
+        });
+    }
+
+    /// Handles one report from an Everything thread.
+    fn on_everything(&mut self, msg: EverythingMsg, cx: &mut Context<Self>) {
+        match msg {
+            EverythingMsg::ProbeDone(probe) => self.apply_probe(probe, cx),
+            EverythingMsg::LiveFound(live) => self.enter_live(live, cx),
+            EverythingMsg::LaunchFailed(variant) => self.launch_failed(variant, cx),
+            EverythingMsg::TryStart => self.start_everything(cx),
+            EverythingMsg::QueryFailed => self.query_failed(cx),
+        }
+    }
+
+    /// Starts from what a probe found.
+    fn apply_probe(&mut self, probe: Probe, cx: &mut Context<Self>) {
+        self.everything_services = probe.services;
+        match probe.live {
+            Some(live) => self.enter_live(live, cx),
+            // Installed but not running: the first search starts it, once.
+            None if !self.everything_services.is_empty() => {
+                self.set_everything(EverythingState::InstalledOffline, cx);
+            }
+            None => {
+                self.everything_live = None;
+                self.set_everything(EverythingState::Unavailable, cx);
+            }
+        }
+    }
+
+    /// A client answers: queries run now if its database is in memory, and once it is otherwise.
+    fn enter_live(&mut self, live: LiveIpc, cx: &mut Context<Self>) {
+        self.everything_live = Some(live);
+        if live.db_loaded {
+            self.set_everything(EverythingState::Ready, cx);
+        } else {
+            self.set_everything(EverythingState::LoadingDb, cx);
+            self.poll_database();
+        }
+    }
+
+    /// Waits for Everything's database in the background: its client answers before its index is
+    /// in memory, and a query then would come back empty.
+    fn poll_database(&mut self) {
+        if self.db_polling {
+            return;
+        }
+        self.db_polling = true;
+        let backend = Arc::clone(&self.backend);
+        let tx = self.everything_tx.clone();
+        crate::explorer::spawn_thread("everything-db", move || {
+            let deadline = Instant::now() + DB_POLL_MAX;
+            while Instant::now() < deadline {
+                std::thread::sleep(DB_POLL_INTERVAL);
+                let Some(live) = backend.probe().live else {
+                    // The client went away again: the next query reports it.
+                    return;
+                };
+                if live.db_loaded {
+                    let _ = tx.send(EverythingMsg::LiveFound(live));
+                    return;
+                }
+            }
+            log::info!("Everything's database is still loading after {DB_POLL_MAX:?}");
+        });
+    }
+
+    /// Starts an installed client in the background, silently (`-startup` into the tray). One
+    /// attempt per variant per cooldown window, so typing a query doesn't start it over and over.
+    fn start_everything(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let Some(variant) = self
+            .everything_services
+            .iter()
+            .map(|service| service.variant)
+            .find(|variant| self.launch_tracker.can_try(*variant, now))
+        else {
+            // Everything may not be tried again yet: a search falls back to Arke's own index.
+            return;
+        };
+        self.launch_tracker.record(variant, now);
+        self.set_everything(EverythingState::Starting, cx);
+        let backend = Arc::clone(&self.backend);
+        let tx = self.everything_tx.clone();
+        crate::explorer::spawn_thread("everything-start", move || {
+            // Its window may have appeared since the probe (Everything was already starting, or
+            // another program opened it).
+            if let Some(live) = backend.probe().live {
+                let _ = tx.send(EverythingMsg::LiveFound(live));
+                return;
+            }
+            if let Err(error) = backend.launch(variant) {
+                log::warn!("cannot start Everything ({variant:?}): {error}");
+                let _ = tx.send(EverythingMsg::LaunchFailed(variant));
+                return;
+            }
+            let deadline = Instant::now() + LAUNCH_WAIT;
+            while Instant::now() < deadline {
+                std::thread::sleep(LAUNCH_POLL_INTERVAL);
+                if let Some(live) = backend.probe().live {
+                    let _ = tx.send(EverythingMsg::LiveFound(live));
+                    return;
+                }
+            }
+            log::info!("Everything ({variant:?}) did not answer within {LAUNCH_WAIT:?}");
+            let _ = tx.send(EverythingMsg::LaunchFailed(variant));
+        });
+    }
+
+    /// The other installed variant gets its own attempt (1.4 before 1.5a); after that Arke's own
+    /// index answers until the cooldown passes.
+    fn launch_failed(&mut self, variant: EverythingVariant, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let next = self.everything_services.iter().any(|service| {
+            service.variant != variant && self.launch_tracker.can_try(service.variant, now)
+        });
+        if next {
+            self.start_everything(cx);
+        } else {
+            self.set_everything(EverythingState::FailedCooldown, cx);
+        }
+    }
+
+    /// Everything stopped answering a query (it may have been closed): the start attempts are
+    /// forgotten, so the next search may start it again, and Arke's own index answers meanwhile.
+    fn query_failed(&mut self, cx: &mut Context<Self>) {
+        log::info!("Everything cannot answer: Arke's own index answers instead");
+        self.everything_live = None;
+        self.launch_tracker.reset();
+        self.set_everything(EverythingState::FailedCooldown, cx);
+    }
+
+    /// Moves to `state`, telling whoever watches when the backend it sees changes.
+    fn set_everything(&mut self, state: EverythingState, cx: &mut Context<Self>) {
+        if self.everything == state {
+            return;
+        }
+        self.everything = state;
+        // Explorer re-runs the pending query when this moves (`total_count` doesn't).
+        self.everything_revision = self.everything_revision.wrapping_add(1);
+        if state != EverythingState::LoadingDb {
+            self.db_polling = false;
+        }
+        // Whether Arke's own index runs depends on it (`sync`'s service half; the settings this
+        // state machine reads can't have changed here).
+        self.sync_service(cx);
+        cx.notify();
+    }
+
+    /// Whether an installed Everything may be started now (its cooldown passed).
+    fn can_retry_launch(&self) -> bool {
+        let now = Instant::now();
+        self.everything_services
+            .iter()
+            .any(|service| self.launch_tracker.can_try(service.variant, now))
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -541,7 +929,43 @@ impl GlobalSearch {
     /// Query in the background; `None` when there's no index yet. Names that match as typed
     /// come first (#396); similar ones (fuzzy) are looked for when `similar` asks, or when nothing
     /// matches as typed, and only if the query can have any ([`iq::has_similar`]).
+    ///
+    /// Which backend answers: Everything when it is up (R1), Arke's own index otherwise. While
+    /// Everything is being started or loads its database nothing answers yet — Explorer re-runs
+    /// the query when [`Self::everything_revision`] moves.
     pub(crate) fn search(
+        &self,
+        query: String,
+        limit: usize,
+        similar: bool,
+        cx: &App,
+    ) -> Option<Task<Found>> {
+        if self.use_everything && self.everything_allowed {
+            match self.everything {
+                EverythingState::Ready => {
+                    return self.search_everything(query, limit, similar, cx);
+                }
+                // Installed but not running: the first search starts it (once, then the cooldown
+                // holds), and the query runs when it is up.
+                EverythingState::InstalledOffline => {
+                    let _ = self.everything_tx.send(EverythingMsg::TryStart);
+                    return None;
+                }
+                EverythingState::Starting | EverythingState::LoadingDb => return None,
+                // Another go is due once the cooldown passed; until then Arke's own index
+                // answers (AC4).
+                EverythingState::FailedCooldown if self.can_retry_launch() => {
+                    let _ = self.everything_tx.send(EverythingMsg::TryStart);
+                    return None;
+                }
+                EverythingState::FailedCooldown | EverythingState::Unavailable => {}
+            }
+        }
+        self.search_index(query, limit, similar, cx)
+    }
+
+    /// [`Self::search`] over Arke's own index (local drives and network locations).
+    fn search_index(
         &self,
         query: String,
         limit: usize,
@@ -606,6 +1030,97 @@ impl GlobalSearch {
         }))
     }
 
+    /// [`Self::search`] through Everything: one IPC query per pass on its own thread, and the
+    /// network locations' indexes merged in when `global_search` has some.
+    fn search_everything(
+        &self,
+        query: String,
+        limit: usize,
+        similar: bool,
+        cx: &App,
+    ) -> Option<Task<Found>> {
+        let live = self.everything_live?;
+        let backend = Arc::clone(&self.backend);
+        let fs = Arc::clone(&self.fs);
+        let net: Vec<Arc<IndexService>> =
+            self.net.iter().filter_map(|n| n.service.clone()).collect();
+        let rules = everything_query::Rules {
+            skipped_drives: self.skipped_drives.clone(),
+            excluded: self.excluded.clone(),
+            skip_build_dirs: self.skip_build_dirs,
+            // The index lists no hidden items in a whole-PC query either.
+            show_hidden: false,
+        };
+        let history = crate::search_history::SearchHistory::snapshot_for_search(cx);
+        let signals = rank_signals(history.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = flume::bounded(1);
+        let flag = Arc::clone(&cancel);
+        let everything_tx = self.everything_tx.clone();
+        crate::explorer::spawn_thread("everything-search", move || {
+            let cancel = flag.as_ref();
+            let clock = crate::win::clock();
+            let Some(mut found) = everything_query::search(
+                backend.as_ref(),
+                live,
+                &query,
+                limit,
+                similar,
+                &rules,
+                history.as_deref(),
+                &signals,
+                fs.as_ref(),
+                clock,
+                cancel,
+            ) else {
+                // A replaced query sends nothing; otherwise Everything stopped answering, and
+                // the worker falls back to Arke's own index.
+                if !cancel.load(Ordering::Relaxed) {
+                    let _ = everything_tx.send(EverythingMsg::QueryFailed);
+                    let _ = tx.send(Found::default());
+                }
+                return;
+            };
+            if !net.is_empty() && !cancel.load(Ordering::Relaxed) {
+                // Network shares keep their own index (`global_search`): their hits join
+                // Everything's, ranked together as with the built-in index.
+                let merge = |hits: Vec<IndexHit>, names: NameMatch| -> Option<Vec<IndexHit>> {
+                    let mut net_hits: Vec<IndexHit> = Vec::new();
+                    for service in &net {
+                        net_hits.extend(
+                            service.search_until(&query, clock, names, limit, false, cancel)?,
+                        );
+                    }
+                    let matching = iq::Query {
+                        names,
+                        ..iq::Query::parse(&iq::without_content(&query), clock)
+                    };
+                    Some(arke_core::rank::merge(
+                        hits, net_hits, &matching, &signals, limit,
+                    ))
+                };
+                let Some(exact) = merge(std::mem::take(&mut found.exact), NameMatch::Exact) else {
+                    return;
+                };
+                found.exact = exact;
+                if let Some(similar) = found.similar.take() {
+                    let Some(similar) = merge(similar, NameMatch::Similar) else {
+                        return;
+                    };
+                    found.similar = Some(similar);
+                }
+            }
+            let _ = tx.send(Found {
+                exact: found.exact,
+                similar: found.similar,
+            });
+        });
+        Some(cx.background_executor().spawn(async move {
+            let _cancel_on_drop = CancelOnDrop(cancel);
+            rx.recv_async().await.unwrap_or_default()
+        }))
+    }
+
     /// Install or remove the background service (UAC prompt). Restarts indexing afterwards to use
     /// (or stop using) the journal.
     pub(crate) fn set_service(&mut self, install: bool, cx: &mut Context<Self>) {
@@ -653,7 +1168,7 @@ impl GlobalSearch {
             let ok = rx.recv_async().await.unwrap_or(false);
             let _ = this.update(cx, |this, cx| {
                 this.service_busy = false;
-                if ok && this.enabled {
+                if ok && this.builtin_on {
                     // Restart: query the service and choose journal or watcher.
                     this.service = None;
                     this.worker = None;
@@ -855,14 +1370,17 @@ pub(crate) fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
     key(a) == key(b)
 }
 
-/// Whether a local folder is in global search scope: `Some(true)` searched, `Some(false)` excluded
-/// itself. `None` when not applicable (network, global search off, or a parent or whole drive
-/// excluded; change it there or in settings). Reads settings only.
+/// Whether a local folder is in whole-PC search scope: `Some(true)` searched, `Some(false)`
+/// excluded itself. `None` when not applicable (not a whole-PC search at all: network, or no
+/// backend answers; or a parent or whole drive excluded; change it there or in settings). Reads
+/// settings only; `pc_search` is [`GlobalSearch::enabled`], so the caller decides which backend
+/// makes whole-PC search real on this PC.
 pub(crate) fn local_search_state(
     st: &crate::settings::Settings,
     path: &std::path::Path,
+    pc_search: bool,
 ) -> Option<bool> {
-    if !st.global_search || is_network_path(path) {
+    if !pc_search || is_network_path(path) {
         return None;
     }
     let within = |root: &std::path::Path| {
@@ -1153,17 +1671,36 @@ mod tests {
             search_skipped_drives: vec![p(r"D:\")],
             ..crate::settings::Settings::default()
         };
-        assert_eq!(local_search_state(&st, Path::new(r"C:\Work")), Some(true));
-        assert_eq!(local_search_state(&st, Path::new(r"c:\games")), Some(false));
-        // Parent excluded or whole drive not indexed: can't change it here.
-        assert_eq!(local_search_state(&st, Path::new(r"C:\Games\Steam")), None);
-        assert_eq!(local_search_state(&st, Path::new(r"D:\Media")), None);
+        let on = true;
         assert_eq!(
-            local_search_state(&st, Path::new(r"C:\GamesBackup")),
+            local_search_state(&st, Path::new(r"C:\Work"), on),
             Some(true)
         );
+        assert_eq!(
+            local_search_state(&st, Path::new(r"c:\games"), on),
+            Some(false)
+        );
+        // Parent excluded or whole drive not indexed: can't change it here.
+        assert_eq!(
+            local_search_state(&st, Path::new(r"C:\Games\Steam"), on),
+            None
+        );
+        assert_eq!(local_search_state(&st, Path::new(r"D:\Media"), on), None);
+        assert_eq!(
+            local_search_state(&st, Path::new(r"C:\GamesBackup"), on),
+            Some(true)
+        );
+        // Whole-PC search off: the menu item isn't offered at all, whatever settings say.
+        assert_eq!(local_search_state(&st, Path::new(r"C:\Work"), false), None);
+        assert_eq!(local_search_state(&st, Path::new(r"C:\Games"), false), None);
+        // The flag is the backend state, not the built-in setting: Everything answers even with
+        // `global_search` off.
         st.global_search = false;
-        assert_eq!(local_search_state(&st, Path::new(r"C:\Work")), None);
+        assert_eq!(
+            local_search_state(&st, Path::new(r"C:\Work"), on),
+            Some(true)
+        );
+        assert_eq!(local_search_state(&st, Path::new(r"C:\Work"), false), None);
         assert!(same_path(Path::new(r"C:\Games\"), Path::new(r"c:\GAMES")));
     }
 
@@ -1211,6 +1748,340 @@ mod tests {
         assert!(
             matches!(DriveTarget::parse(&device), DriveTarget::Volume(v) if v.starts_with(r"\device\")),
             "{device}"
+        );
+    }
+
+    // ───────────── Everything as the whole-PC backend ─────────────
+
+    // A scripted client (`everything::fake`) stands in for the PC's Everything, so these run where
+    // none is installed.
+
+    use arke_core::fake::FakeFs;
+    use arke_core::{Entry, EntryKind};
+    use gpui::TestAppContext;
+
+    use crate::everything::EverythingVariant::{V14, V15a};
+    use crate::everything::LaunchError;
+    use crate::everything::fake::FakeEverything;
+
+    /// A `GlobalSearch` whose Everything is `fake`: no probe, start or query reaches the PC.
+    /// `C:\` holds one file, for the built-in index.
+    fn everything_search(
+        cx: &TestAppContext,
+        fake: FakeEverything,
+    ) -> (Entity<GlobalSearch>, Arc<FakeEverything>) {
+        // The Everything threads report through flume, which wakes tasks from those threads: the
+        // test scheduler has to allow that.
+        cx.executor().allow_parking();
+        let fake = Arc::new(fake);
+        let fs = FakeFs::new();
+        fs.insert_dir(
+            r"C:\",
+            vec![Entry::new("a.txt", EntryKind::File, 1, None, 0)],
+        );
+        let global = cx.update(|cx| {
+            GlobalSearch::init_with_backend(
+                fs,
+                Arc::new(crate::win::WinShell),
+                Roots::Fixed(vec![PathBuf::from(r"C:\")]),
+                None,
+                Arc::clone(&fake) as Arc<dyn everything::Backend>,
+                cx,
+            )
+        });
+        (global, fake)
+    }
+
+    /// Reads the state machine's own fields.
+    fn read<T>(
+        cx: &TestAppContext,
+        global: &Entity<GlobalSearch>,
+        f: impl FnOnce(&GlobalSearch) -> T,
+    ) -> T {
+        cx.read_entity(global, |g, _| f(g))
+    }
+
+    /// What Everything is doing.
+    fn state(cx: &TestAppContext, global: &Entity<GlobalSearch>) -> EverythingState {
+        read(cx, global, GlobalSearch::everything_state)
+    }
+
+    /// Waits (ten seconds at most) for `done`, handling what the Everything threads report on the
+    /// way: they are real threads, so this has to let them run.
+    fn wait_for(cx: &mut TestAppContext, what: &str, done: impl Fn(&TestAppContext) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Handles the messages already sent that the UI thread has not picked up yet.
+    fn settle(cx: &mut TestAppContext) {
+        for _ in 0..20 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Runs a whole-PC query, keeping its task alive while it runs (dropping it cancels the
+    /// query); `false` when nothing answers the query.
+    fn whole_pc_search(cx: &TestAppContext, global: &Entity<GlobalSearch>, query: &str) -> bool {
+        let task = cx.update(|cx| global.read(cx).search(query.to_owned(), 10, false, cx));
+        task.map(Task::detach).is_some()
+    }
+
+    /// No service and no client: this PC is asked once, and Arke's own index answers when
+    /// whole-PC search is on (AC4).
+    #[gpui::test]
+    fn without_everything_the_built_in_index_answers(cx: &mut TestAppContext) {
+        let (global, fake) = everything_search(cx, FakeEverything::new(&[]));
+        wait_for(cx, "the probe", |_| fake.probes() >= 1);
+        settle(cx);
+        assert_eq!(state(cx, &global), EverythingState::Unavailable);
+        assert!(read(cx, &global, |g| g.everything_services.is_empty()));
+        assert!(!read(cx, &global, GlobalSearch::using_everything));
+        // Nothing answers yet: no Everything, and no index before it is asked for.
+        assert!(!whole_pc_search(cx, &global, "a"));
+        cx.update(GlobalSearch::enable);
+        wait_for(cx, "the built-in index", |cx| {
+            read(cx, &global, |g| g.total_count().is_some())
+        });
+        assert!(whole_pc_search(cx, &global, "a"));
+        assert!(fake.launched().is_empty());
+        assert!(fake.queries().is_empty());
+        assert_eq!(fake.probes(), 1, "asked once, not on every search");
+    }
+    /// Everything installed but not running: the first search starts it once, and the query after
+    /// that is asked of it.
+    #[gpui::test]
+    fn a_search_starts_everything_once_and_then_asks_it(cx: &mut TestAppContext) {
+        let (global, fake) = everything_search(cx, FakeEverything::new(&[V14]));
+        wait_for(cx, "installed but not running", |cx| {
+            state(cx, &global) == EverythingState::InstalledOffline
+        });
+        assert!(
+            read(cx, &global, |g| g.using_everything() && g.enabled()),
+            "it answers whole-PC search even with `global_search` off"
+        );
+        // The first search starts a client, and gets no results yet.
+        assert!(!whole_pc_search(cx, &global, "report"));
+        wait_for(cx, "Everything started", |cx| {
+            state(cx, &global) == EverythingState::Ready
+        });
+        assert_eq!(fake.launched(), [V14]);
+        assert!(fake.queries().is_empty(), "the first query waits for it");
+        // The next one is asked of Everything, which isn't started again.
+        assert!(whole_pc_search(cx, &global, "report"));
+        wait_for(cx, "the query", |_| !fake.queries().is_empty());
+        let queries = fake.queries();
+        // As typed, and similar ones too (its reply matched nothing as typed).
+        assert!(queries[0].query.contains("report"), "{}", queries[0].query);
+        assert!(queries.iter().all(|query| query.live
+            == LiveIpc {
+                variant: V14,
+                db_loaded: true
+            }));
+        assert_eq!(fake.launched(), [V14], "not started again");
+    }
+
+    /// A client that is still reading its volumes answers no query yet: the poller waits for its
+    /// database, and the state moves on when it is loaded.
+    #[gpui::test]
+    fn everything_answers_once_its_database_loads(cx: &mut TestAppContext) {
+        let (global, fake) = everything_search(
+            cx,
+            FakeEverything::new(&[V14])
+                // Still loading when the first probe looks, loaded at the poller's.
+                .next_probe(V14, false)
+                .next_probe(V14, true),
+        );
+        wait_for(cx, "the database loading", |cx| {
+            state(cx, &global) == EverythingState::LoadingDb
+        });
+        assert!(!whole_pc_search(cx, &global, "report"));
+        assert!(fake.queries().is_empty(), "nothing is asked while it loads");
+        assert!(
+            fake.launched().is_empty(),
+            "a client answers: none to start"
+        );
+        let revision = read(cx, &global, GlobalSearch::everything_revision);
+        wait_for(cx, "the database loaded", |cx| {
+            state(cx, &global) == EverythingState::Ready
+        });
+        assert_eq!(
+            read(cx, &global, |g| g.everything_live),
+            Some(LiveIpc {
+                variant: V14,
+                db_loaded: true
+            })
+        );
+        assert!(read(cx, &global, GlobalSearch::everything_revision) > revision);
+        assert!(fake.probes() >= 2, "the poller looked again");
+        // Queries run now.
+        assert!(whole_pc_search(cx, &global, "report"));
+        wait_for(cx, "the query", |_| !fake.queries().is_empty());
+    }
+
+    /// A start that fails tries the other installed version once, then Arke's own index answers
+    /// until the cooldown passes.
+    #[gpui::test]
+    fn a_failed_start_tries_the_other_version_then_waits(cx: &mut TestAppContext) {
+        let (global, fake) = everything_search(
+            cx,
+            FakeEverything::new(&[V14, V15a]).launch_fails(LaunchError::Spawn(2)),
+        );
+        wait_for(cx, "installed", |cx| {
+            state(cx, &global) == EverythingState::InstalledOffline
+        });
+        assert_eq!(
+            read(cx, &global, |g| g.everything_services.len()),
+            2,
+            "both versions are offered"
+        );
+        assert!(!whole_pc_search(cx, &global, "report"));
+        wait_for(cx, "the cooldown", |cx| {
+            state(cx, &global) == EverythingState::FailedCooldown
+        });
+        assert_eq!(fake.launched(), [V14, V15a], "each version once");
+        assert!(!read(cx, &global, GlobalSearch::using_everything));
+        // Inside the cooldown nothing is started, and Arke's own index answers.
+        assert!(!whole_pc_search(cx, &global, "report"));
+        settle(cx);
+        assert_eq!(fake.launched(), [V14, V15a], "no third start inside it");
+    }
+
+    /// Everything stops answering a query: the state falls back, and the start attempts it
+    /// forgot let the next search start it again.
+    #[gpui::test]
+    fn a_failed_query_forgets_the_start_attempts(cx: &mut TestAppContext) {
+        let (global, fake) = everything_search(cx, FakeEverything::new(&[V14]).query_fails());
+        wait_for(cx, "installed", |cx| {
+            state(cx, &global) == EverythingState::InstalledOffline
+        });
+        assert!(!whole_pc_search(cx, &global, "report"));
+        wait_for(cx, "Everything started", |cx| {
+            state(cx, &global) == EverythingState::Ready
+        });
+        assert_eq!(fake.launched(), [V14]);
+        assert!(whole_pc_search(cx, &global, "report"));
+        wait_for(cx, "the failure", |cx| {
+            state(cx, &global) == EverythingState::FailedCooldown
+        });
+        assert_eq!(read(cx, &global, |g| g.everything_live), None);
+        assert!(!read(cx, &global, GlobalSearch::using_everything));
+        // The cooldown forgot the start attempts: the next search starts it again.
+        assert!(!whole_pc_search(cx, &global, "again"));
+        wait_for(cx, "a second start", |_| fake.launched().len() == 2);
+        assert_eq!(fake.launched(), [V14, V14]);
+    }
+
+    /// While Everything answers, Arke runs no index of its own (R1); taking the choice away from
+    /// Everything starts it.
+    #[gpui::test]
+    fn everything_answers_before_any_index_of_arkes_own(cx: &mut TestAppContext) {
+        let (global, fake) = everything_search(cx, FakeEverything::new(&[V14]).live(V14, true));
+        wait_for(cx, "Everything ready", |cx| {
+            state(cx, &global) == EverythingState::Ready
+        });
+        cx.update(GlobalSearch::enable);
+        settle(cx);
+        assert!(read(cx, &global, |g| g.enabled() && g.using_everything()));
+        assert_eq!(
+            read(cx, &global, GlobalSearch::total_count),
+            None,
+            "no index of Arke's own while Everything answers"
+        );
+        assert!(whole_pc_search(cx, &global, "report"));
+        wait_for(cx, "the query", |_| !fake.queries().is_empty());
+        // Turning Everything off in settings puts Arke's own index back in charge.
+        cx.update(|cx| {
+            SettingsStore::global(cx).update(cx, |s, cx| {
+                s.update(|st| st.search_use_everything = false, cx);
+            });
+        });
+        wait_for(cx, "the built-in index", |cx| {
+            read(cx, &global, |g| g.total_count().is_some())
+        });
+        assert_eq!(state(cx, &global), EverythingState::Unavailable);
+        assert!(!read(cx, &global, GlobalSearch::using_everything));
+        assert!(
+            read(cx, &global, GlobalSearch::enabled),
+            "the setting is still on"
+        );
+    }
+
+    /// What answers whole-PC search follows the setting, scope and client state: Everything when
+    /// it is usable there, Arke's own index when it isn't.
+    #[gpui::test]
+    fn everything_decides_what_answers_whole_pc_search(cx: &mut TestAppContext) {
+        // Off in settings before it is created: this PC is never asked.
+        cx.update(|cx| {
+            SettingsStore::global(cx).update(cx, |s, cx| {
+                s.update(|st| st.search_use_everything = false, cx);
+            });
+        });
+        let (global, fake) = everything_search(cx, FakeEverything::new(&[V14]).live(V14, true));
+        assert_eq!(fake.probes(), 0, "off in settings: never asked");
+        // (state, use_everything in settings, allowed here, global_search) -> (enabled, uses it)
+        let answers = |cx: &TestAppContext,
+                       state: EverythingState,
+                       use_everything: bool,
+                       allowed: bool,
+                       global_search: bool| {
+            cx.update(|cx| {
+                global.update(cx, |g, _| {
+                    g.everything = state;
+                    g.use_everything = use_everything;
+                    g.everything_allowed = allowed;
+                    g.enabled = global_search;
+                });
+            });
+            read(cx, &global, |g| (g.enabled(), g.using_everything()))
+        };
+        // Everything answering is whole-PC search, whatever the setting says.
+        assert_eq!(
+            answers(cx, EverythingState::Ready, true, true, false),
+            (true, true)
+        );
+        assert_eq!(
+            answers(cx, EverythingState::InstalledOffline, true, true, false),
+            (true, true)
+        );
+        // Being started or loading is also the moment to answer from it, not from an index.
+        assert_eq!(
+            answers(cx, EverythingState::Starting, true, true, false),
+            (true, true)
+        );
+        assert_eq!(
+            answers(cx, EverythingState::LoadingDb, true, true, false),
+            (true, true)
+        );
+        // Out of the running: only the setting decides.
+        assert_eq!(
+            answers(cx, EverythingState::FailedCooldown, true, true, false),
+            (false, false)
+        );
+        assert_eq!(
+            answers(cx, EverythingState::Unavailable, true, true, false),
+            (false, false)
+        );
+        assert_eq!(
+            answers(cx, EverythingState::Unavailable, true, true, true),
+            (true, false)
+        );
+        // Off in settings, or a scope that isn't a whole PC (a test's fixed roots).
+        assert_eq!(
+            answers(cx, EverythingState::Ready, false, true, true),
+            (true, false)
+        );
+        assert_eq!(
+            answers(cx, EverythingState::Ready, true, false, false),
+            (false, false)
         );
     }
 }

@@ -3156,6 +3156,22 @@ settings.global_search_desc:
   es: Indexa los nombres de archivo de las unidades locales
   pt-BR: Indexa nomes de arquivos em unidades locais
   ja: ローカル ドライブのファイル名をインデックス化します
+settings.search_use_everything:
+  en: "Prefer Everything for this PC search"
+  zh-TW: 優先使用 Everything 搜尋整台電腦
+  zh-CN: 优先使用 Everything 搜索整台电脑
+  de: Everything für die PC-Suche bevorzugen
+  es: Preferir Everything para la búsqueda del equipo
+  pt-BR: Preferir o Everything na busca do computador
+  ja: PC 全体の検索に Everything を優先
+settings.search_use_everything_desc:
+  en: "Search this PC with Everything's index when it is installed, instead of building Arke's own. Arke's index answers when Everything is missing."
+  zh-TW: "已安裝 Everything 時用它的索引搜尋整台電腦，不再建立 Arke 索引；未安裝時自動改用 Arke 索引"
+  zh-CN: "已安装 Everything 时用它的索引搜索整台电脑，不再建立 Arke 索引；未安装时自动改用 Arke 索引"
+  de: "Mit installiertem Everything dessen Index für die PC-Suche nutzen, statt Arkes eigenen zu erstellen. Fehlt Everything, antwortet Arkes Index."
+  es: "Con Everything instalado, buscar en el equipo con su índice en lugar de crear el de Arke. Sin Everything responde el índice de Arke."
+  pt-BR: "Com o Everything instalado, buscar no computador com o índice dele em vez de criar o do Arke. Sem o Everything, o índice do Arke responde."
+  ja: "Everything がインストールされている場合はそのインデックスで PC 全体を検索し、Arke 独自のインデックスは作成しません。未インストール時は Arke のインデックスが応答します。"
 settings.files:
   en: "Files and folders"
   zh-TW: "檔案與資料夾"
@@ -7665,6 +7681,38 @@ search.index_live:
   es: "Este equipo: %{count} elementos · en vivo"
   pt-BR: "Este Computador: %{count} itens · em tempo real"
   ja: "PC: %{count} 個の項目 · ライブ"
+search.everything_ready:
+  en: "Powered by Everything"
+  zh-TW: 由 Everything 提供結果
+  zh-CN: 由 Everything 提供结果
+  de: Bereitgestellt von Everything
+  es: Con la tecnología de Everything
+  pt-BR: Fornecido pelo Everything
+  ja: Everything による検索
+search.everything_starting:
+  en: "Starting Everything…"
+  zh-TW: 正在啟動 Everything…
+  zh-CN: 正在启动 Everything…
+  de: Everything wird gestartet…
+  es: Iniciando Everything…
+  pt-BR: Iniciando o Everything…
+  ja: Everything を起動中…
+search.everything_loading:
+  en: "Loading the Everything index…"
+  zh-TW: 正在載入 Everything 索引…
+  zh-CN: 正在加载 Everything 索引…
+  de: Everything-Index wird geladen…
+  es: Cargando el índice de Everything…
+  pt-BR: Carregando o índice do Everything…
+  ja: Everything のインデックスを読み込み中…
+search.everything_standby:
+  en: Everything starts with the first search
+  zh-TW: 首次搜尋時啟動 Everything
+  zh-CN: 首次搜索时启动 Everything
+  de: Everything startet mit der ersten Suche
+  es: Everything se inicia con la primera búsqueda
+  pt-BR: O Everything inicia na primeira pesquisa
+  ja: 最初の検索で Everything を起動します
 search.service_install:
   en: "Live updates: install a background service so changes made while Arke is closed are picked up too (needs administrator approval)"
   zh-TW: "即時更新：安裝背景服務，Arke 關閉期間的變更也能補上（需要系統管理員同意）"

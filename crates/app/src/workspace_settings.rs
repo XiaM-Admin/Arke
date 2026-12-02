@@ -4421,37 +4421,62 @@ fn service_desc(cx: &App) -> Cow<'static, str> {
 /// Above this many indexed items, suggest adding only frequently used subfolders.
 const LARGE_NETWORK_INDEX: usize = 1_000_000;
 
-/// Settings › Search. The whole-PC switch comes first; everything else only matters while it is
-/// on, so it is dimmed and can't be clicked otherwise.
+/// Settings › Search. The whole-PC switches come first; the rest only matters while a whole-PC
+/// search answers (Arke's own index, or Everything instead), so it is dimmed and can't be clicked
+/// otherwise.
 fn search_page(s: &Settings, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
     let on = s.global_search;
+    // Everything answers this PC even with Arke's own index off, and the settings below apply to
+    // its results too.
+    let using_everything = crate::global_search::GlobalSearch::global(cx)
+        .is_some_and(|g| g.read(cx).using_everything());
+    let active = on || using_everything;
     let main = group(
         None,
-        vec![card(
-            Icon::Search,
-            t!("settings.global_search"),
-            Some(t!("settings.global_search_desc")),
-            switch("global-search", on, |st| {
-                st.global_search = !st.global_search;
-            }),
-        )],
+        vec![
+            card(
+                Icon::Search,
+                t!("settings.global_search"),
+                Some(t!("settings.global_search_desc")),
+                switch("global-search", on, |st| {
+                    st.global_search = !st.global_search;
+                }),
+            ),
+            card(
+                Icon::Drive,
+                t!("settings.search_use_everything"),
+                Some(t!("settings.search_use_everything_desc")),
+                switch("search-use-everything", s.search_use_everything, |st| {
+                    st.search_use_everything = !st.search_use_everything;
+                }),
+            ),
+        ],
     );
     let index = group(
         Some(t!("settings.search_index")),
         vec![
-            card(
-                Icon::Subfolders,
-                t!("settings.skip_build_dirs"),
-                Some(t!("settings.skip_build_dirs_desc")),
-                switch("search-skip-build", s.search_skip_build_dirs, |st| {
-                    st.search_skip_build_dirs = !st.search_skip_build_dirs;
-                }),
+            // Everything's results go through the same build-folder skip, so this stays usable
+            // while Everything answers.
+            needs(
+                active,
+                card(
+                    Icon::Subfolders,
+                    t!("settings.skip_build_dirs"),
+                    Some(t!("settings.skip_build_dirs_desc")),
+                    switch("search-skip-build", s.search_skip_build_dirs, |st| {
+                        st.search_skip_build_dirs = !st.search_skip_build_dirs;
+                    }),
+                ),
             ),
-            card(
-                Icon::Bolt,
-                t!("settings.service"),
-                Some(service_desc(cx)),
-                service_control(cx),
+            // `arke-indexd` only serves Arke's own index.
+            needs(
+                on && !using_everything,
+                card(
+                    Icon::Bolt,
+                    t!("settings.service"),
+                    Some(service_desc(cx)),
+                    service_control(cx),
+                ),
             ),
         ],
     );
@@ -4469,12 +4494,14 @@ fn search_page(s: &Settings, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
         Some(t!("settings.search_network_desc")),
         network_search_rows(s, cx),
     );
-    let mut out = vec![main];
+    let mut out = vec![main, index];
     out.extend(
-        [index, ranking, scope, network]
+        [ranking, scope]
             .into_iter()
-            .map(|section| needs(on, section)),
+            .map(|section| needs(active, section)),
     );
+    // Network locations belong to Arke's own index.
+    out.push(needs(on, network));
     out
 }
 

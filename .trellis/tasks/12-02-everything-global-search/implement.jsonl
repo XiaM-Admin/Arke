@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "Package conventions and quality checks for arke-app"}
+{"file": ".trellis/spec/arke-app/backend/settings-json.md", "reason": "Settings serialization, #[serde(default)], and parse_settings/parse_export test requirements"}
+{"file": ".trellis/spec/arke-core/backend/index.md", "reason": "Package conventions for arke-core shared helpers"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Avoid duplicating TypeFilter extension tables and path matching helpers"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Cross-layer contract between IPC decoding, query translation, GlobalSearch, and Explorer UI"}
+{"file": ".trellis/tasks/12-02-everything-global-search/research/everything-integration.md", "reason": "Research notes on Arke global search and voidtools Everything IPC/SCM"}

@@ -3611,6 +3611,78 @@ mod tests {
         assert_eq!(run("report.t", NameMatch::Similar), ["r_e_p_o_r_t.txt"]);
     }
 
+    /// The name matcher other searchers apply to their hits (Everything's `PathMatcher`) keeps and
+    /// highlights exactly what this index keeps, for as-typed and similar searches.
+    #[test]
+    fn name_matcher_agrees_with_the_index() {
+        use crate::index::PathMatcher;
+        let fs = FakeFs::new();
+        let file = |name: &str| Entry::new(name, EntryKind::File, 1, None, 0);
+        let dir = |name: &str| Entry::new(name, EntryKind::Dir, 0, None, 0);
+        fs.insert_dir(r"C:\", vec![dir("a"), dir("repo")]);
+        fs.insert_dir(
+            r"C:\a",
+            vec![
+                file("report.txt"),
+                file("r_e_p_o_r_t.txt"),
+                file("other.txt"),
+                dir("repo"),
+            ],
+        );
+        fs.insert_dir(r"C:\a\repo", vec![file("report.docx"), file("notes.md")]);
+        fs.insert_dir(r"C:\repo", vec![file("report.txt")]);
+        let svc = IndexService::start(Arc::clone(&fs) as Arc<dyn Fs>, opts(None), || {});
+        wait("built", || ready(&svc));
+        // Every item the fixture holds, matching or not.
+        let candidates = [
+            r"C:\a\report.txt",
+            r"C:\a\r_e_p_o_r_t.txt",
+            r"C:\a\other.txt",
+            r"C:\a\repo",
+            r"C:\a\repo\report.docx",
+            r"C:\a\repo\notes.md",
+            r"C:\repo",
+            r"C:\repo\report.txt",
+        ];
+        let mut kept = 0;
+        let mut dropped = 0;
+        for input in ["report", "repo", r"repo\report"] {
+            for names in [NameMatch::Exact, NameMatch::Similar] {
+                let cancel = AtomicBool::new(false);
+                let hits = svc
+                    .search_until(input, Clock::default(), names, 100, false, &cancel)
+                    .unwrap();
+                let indexed: HashMap<PathBuf, Vec<std::ops::Range<usize>>> = hits
+                    .iter()
+                    .map(|h| (h.path.clone(), h.highlights.clone()))
+                    .collect();
+                let query = Query {
+                    names,
+                    ..Query::parse(input, Clock::default())
+                };
+                let mut matcher = PathMatcher::new(&query).unwrap();
+                for candidate in candidates {
+                    let path = Path::new(candidate);
+                    if let Some((_, highlights)) = matcher.matches(path) {
+                        kept += 1;
+                        assert_eq!(
+                            indexed.get(path),
+                            Some(&highlights),
+                            "{input}, {names:?}: {candidate} is kept"
+                        );
+                    } else {
+                        dropped += 1;
+                        assert!(
+                            !indexed.contains_key(path),
+                            "{input}, {names:?}: {candidate} is dropped"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(kept > 0 && dropped > 0, "the fixture checked both ways");
+    }
+
     /// Every rebuild carries its reason (it goes into the log line): first build, too many
     /// changes at once, asked for, settings changed. Too many changes since the build no longer
     /// rebuild: they are folded into the index without walking.

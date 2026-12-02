@@ -594,6 +594,10 @@ pub(crate) struct Settings {
     pub(crate) external_preview: String,
     /// Ctrl+T searches the whole PC. Needs an index, off by default.
     pub(crate) global_search: bool,
+    /// "This PC" search asks voidtools Everything for its results when it is installed and
+    /// running, instead of building Arke's own index (`global_search` comes back into play when
+    /// Everything is off or missing). On by default.
+    pub(crate) search_use_everything: bool,
     /// Global search skips build and package cache folders (`node_modules`, Rust `target`, ...).
     pub(crate) search_skip_build_dirs: bool,
     /// Remember opened files and visited folders to rank "This PC" results
@@ -855,6 +859,7 @@ impl Default for Settings {
             preview_pane: false,
             external_preview: String::new(),
             global_search: false,
+            search_use_everything: true,
             search_network: Vec::new(),
             search_network_auto: true,
             search_network_excluded: Vec::new(),
@@ -2360,6 +2365,49 @@ mod tests {
             read(&bytes).sidebar_follow,
             "written, so stored from then on"
         );
+    }
+
+    /// Everything answers "This PC" searches unless the user turns it off, and a file written
+    /// before the switch existed (settings.json or an imported backup) gets it on.
+    #[test]
+    fn everything_is_preferred_unless_turned_off() {
+        assert!(Settings::default().search_use_everything);
+        let read = |json: &[u8]| parse_settings(json, Path::new("settings.json")).unwrap();
+        assert!(read(b"{}").search_use_everything, "no value stored");
+        assert!(read(br#"{"global_search": false}"#).search_use_everything);
+        assert!(!read(br#"{"search_use_everything": false}"#).search_use_everything);
+        assert!(read(br#"{"search_use_everything": true}"#).search_use_everything);
+        assert!(
+            parse_export(br#"{"tab_layout": "vertical", "density": "standard"}"#)
+                .unwrap()
+                .search_use_everything,
+            "an older backup has no key either"
+        );
+        assert!(
+            !parse_export(
+                br#"{"tab_layout": "vertical", "density": "standard", "search_use_everything": false}"#
+            )
+            .unwrap()
+            .search_use_everything,
+            "an imported backup keeps what it says"
+        );
+        // Written, so stored from then on; both values round-trip.
+        for wanted in [true, false] {
+            let settings = Settings {
+                search_use_everything: wanted,
+                ..Settings::default()
+            };
+            assert_eq!(
+                serde_json::to_value(&settings).unwrap()["search_use_everything"],
+                wanted,
+                "saved"
+            );
+            assert_eq!(
+                read(&serde_json::to_vec(&settings).unwrap()).search_use_everything,
+                wanted,
+                "read back"
+            );
+        }
     }
 
     #[test]

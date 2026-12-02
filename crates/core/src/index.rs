@@ -381,8 +381,10 @@ impl IndexHit {
         self.score
     }
 
-    /// A hit for an item found outside the index (see [`crate::rank::frecent_hits`]).
-    pub(crate) const fn new(
+    /// A hit for an item found outside the index: one Everything returned, or one seen before
+    /// (see [`crate::rank::frecent_hits`]). `score` and `highlights` are what [`PathMatcher`]
+    /// gave for its name.
+    pub const fn new(
         path: PathBuf,
         is_dir: bool,
         size: u64,
@@ -403,7 +405,10 @@ impl IndexHit {
 
 /// Matches paths against the name part (and folder part, `docs\report`) of a query the way the
 /// index does. Built once per query and reused: a matcher is too costly to create per path.
-pub(crate) struct PathMatcher {
+///
+/// The same matching decides what an index search keeps, so a path this rejects is one the index
+/// would not have listed either (global search applies it to hits from elsewhere, Everything).
+pub struct PathMatcher {
     name: Pattern,
     dir: Option<Pattern>,
     /// Left out ([`NameMatch::Similar`]).
@@ -414,8 +419,9 @@ pub(crate) struct PathMatcher {
 }
 
 impl PathMatcher {
-    /// `None` when the query has no name part.
-    pub(crate) fn new(query: &Query) -> Option<Self> {
+    /// `None` when the query has no name part. How the name matches (`'` as typed, fuzzy, ...) is
+    /// the query's [`Query::names`]; build one matcher per pass.
+    pub fn new(query: &Query) -> Option<Self> {
         let (dir_part, name_part) = split_query(query.text.trim());
         if name_part.is_empty() {
             return None;
@@ -431,7 +437,7 @@ impl PathMatcher {
     }
 
     /// The score and the highlighted byte ranges in the name; `None` when it doesn't match.
-    pub(crate) fn matches(&mut self, path: &Path) -> Option<(u32, Vec<std::ops::Range<usize>>)> {
+    pub fn matches(&mut self, path: &Path) -> Option<(u32, Vec<std::ops::Range<usize>>)> {
         let name = path.file_name()?.to_string_lossy();
         self.indices.clear();
         let score = self.name.indices(

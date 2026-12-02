@@ -44,6 +44,63 @@ pub enum FileKind {
     Other,
 }
 
+/// The extension table, in one place: expanding it gives [`kind_for_extension`] its `match` (the
+/// lookup file listings do) and [`FileKind::extensions`] its list, so the two can never disagree
+/// (global search's `type:` filters and the Everything query translation read those lists).
+macro_rules! extension_table {
+    ($( $kind:ident => [ $($ext:literal),* $(,)? ] ),* $(,)?) => {
+        /// Category for a lowercase extension without the dot.
+        pub fn kind_for_extension(ext: &str) -> FileKind {
+            match ext {
+                $( $($ext)|* => FileKind::$kind, )*
+                _ => FileKind::Other,
+            }
+        }
+
+        impl FileKind {
+            /// Every extension of this kind, lowercase without the dot, in table order; empty for
+            /// [`FileKind::Folder`] (folders have no extension) and [`FileKind::Other`].
+            pub const fn extensions(self) -> &'static [&'static str] {
+                match self {
+                    $( FileKind::$kind => &[$($ext),*], )*
+                    _ => &[],
+                }
+            }
+        }
+    };
+}
+
+extension_table! {
+    Image => [
+        "png", "jpg", "jpeg", "jfif", "gif", "bmp", "webp", "tif", "tiff", "ico", "svg", "heic",
+        "heif", "avif", "raw", "cr2", "nef", "arw", "dng", "psd",
+    ],
+    Video => [
+        "mp4", "mkv", "mov", "avi", "wmv", "webm", "flv", "m4v", "mpg", "mpeg",
+    ],
+    Audio => [
+        "mp3", "wav", "flac", "aac", "ogg", "m4a", "wma", "opus", "aiff",
+    ],
+    Archive => ["zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "cab"],
+    Code => [
+        "rs", "c", "h", "cpp", "hpp", "cc", "cs", "java", "kt", "go", "py", "rb", "js", "mjs",
+        "cjs", "ts", "tsx", "jsx", "vue", "svelte", "html", "htm", "css", "scss", "less", "json",
+        "jsonc", "toml", "yaml", "yml", "xml", "sql", "sh", "bash", "ps1", "psm1", "bat", "cmd",
+        "lua", "php", "swift", "dart", "zig", "proto", "graphql", "ini", "cfg", "conf", "lock",
+    ],
+    Text => [
+        "txt", "log", "md", "markdown", "rst", "csv", "tsv", "rtf", "nfo",
+    ],
+    Pdf => ["pdf"],
+    Document => ["doc", "docx", "odt", "pages"],
+    Spreadsheet => ["xls", "xlsx", "xlsm", "ods", "numbers"],
+    Presentation => ["ppt", "pptx", "odp", "key"],
+    Executable => ["exe", "msi", "dll", "sys", "com", "appx", "msix"],
+    Shortcut => ["lnk", "url"],
+    Font => ["ttf", "otf", "woff", "woff2", "ttc"],
+    DiskImage => ["iso", "img", "vhd", "vhdx", "dmg"],
+}
+
 /// Category of an entry: [`FileKind::Folder`] for folder-like entries, else by extension.
 pub fn file_kind(entry: &Entry) -> FileKind {
     if matches!(
@@ -53,38 +110,6 @@ pub fn file_kind(entry: &Entry) -> FileKind {
         return FileKind::Folder;
     }
     kind_for_extension(entry.extension())
-}
-
-/// Category for a lowercase extension without the dot.
-pub fn kind_for_extension(ext: &str) -> FileKind {
-    match ext {
-        "png" | "jpg" | "jpeg" | "jfif" | "gif" | "bmp" | "webp" | "tif" | "tiff" | "ico"
-        | "svg" | "heic" | "heif" | "avif" | "raw" | "cr2" | "nef" | "arw" | "dng" | "psd" => {
-            FileKind::Image
-        }
-        "mp4" | "mkv" | "mov" | "avi" | "wmv" | "webm" | "flv" | "m4v" | "mpg" | "mpeg" => {
-            FileKind::Video
-        }
-        "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "wma" | "opus" | "aiff" => FileKind::Audio,
-        "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "cab" => {
-            FileKind::Archive
-        }
-        "rs" | "c" | "h" | "cpp" | "hpp" | "cc" | "cs" | "java" | "kt" | "go" | "py" | "rb"
-        | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "vue" | "svelte" | "html" | "htm"
-        | "css" | "scss" | "less" | "json" | "jsonc" | "toml" | "yaml" | "yml" | "xml" | "sql"
-        | "sh" | "bash" | "ps1" | "psm1" | "bat" | "cmd" | "lua" | "php" | "swift" | "dart"
-        | "zig" | "proto" | "graphql" | "ini" | "cfg" | "conf" | "lock" => FileKind::Code,
-        "txt" | "log" | "md" | "markdown" | "rst" | "csv" | "tsv" | "rtf" | "nfo" => FileKind::Text,
-        "pdf" => FileKind::Pdf,
-        "doc" | "docx" | "odt" | "pages" => FileKind::Document,
-        "xls" | "xlsx" | "xlsm" | "ods" | "numbers" => FileKind::Spreadsheet,
-        "ppt" | "pptx" | "odp" | "key" => FileKind::Presentation,
-        "exe" | "msi" | "dll" | "sys" | "com" | "appx" | "msix" => FileKind::Executable,
-        "lnk" | "url" => FileKind::Shortcut,
-        "ttf" | "otf" | "woff" | "woff2" | "ttc" => FileKind::Font,
-        "iso" | "img" | "vhd" | "vhdx" | "dmg" => FileKind::DiskImage,
-        _ => FileKind::Other,
-    }
 }
 
 /// Only these ask the system for an icon (for apps, shortcuts and icon files the icon is the
@@ -218,6 +243,42 @@ mod tests {
         assert!(!can_pdf_thumbnail(&online_only));
         let dir = Entry::new("reports.pdf", EntryKind::Dir, 0, None, 0);
         assert!(!can_pdf_thumbnail(&dir));
+    }
+
+    /// The table is one source of truth: every extension a kind lists maps back to that kind (a
+    /// duplicate would land in the first group's `match` arm), and only files have extensions.
+    #[test]
+    fn every_extension_maps_back_to_its_kind() {
+        use std::collections::HashMap;
+        let mut seen = HashMap::new();
+        for kind in [
+            FileKind::Image,
+            FileKind::Video,
+            FileKind::Audio,
+            FileKind::Archive,
+            FileKind::Code,
+            FileKind::Text,
+            FileKind::Pdf,
+            FileKind::Document,
+            FileKind::Spreadsheet,
+            FileKind::Presentation,
+            FileKind::Executable,
+            FileKind::Shortcut,
+            FileKind::Font,
+            FileKind::DiskImage,
+        ] {
+            assert!(!kind.extensions().is_empty(), "{kind:?} lists extensions");
+            for ext in kind.extensions() {
+                assert_eq!(ext.to_ascii_lowercase(), *ext, "lowercase, no dot");
+                assert_eq!(kind_for_extension(ext), kind, "{ext} maps back");
+                assert_eq!(seen.insert(*ext, kind), None, "{ext} is listed once");
+            }
+        }
+        assert!(
+            FileKind::Folder.extensions().is_empty(),
+            "folders have none"
+        );
+        assert!(FileKind::Other.extensions().is_empty(), "unknown has none");
     }
 
     #[test]

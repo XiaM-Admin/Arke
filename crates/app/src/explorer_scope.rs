@@ -12,7 +12,9 @@
 //! are a radio group: Left and Right select. Typing goes on into the box.
 //!
 //! "This PC" reuses the subfolder search result list with an empty root and the full path in `rel`,
-//! so open, open location, context menu and preview need no separate code.
+//! so open, open location, context menu and preview need no separate code. When Everything is
+//! available it answers instead of Arke's own index (`global_search`), and the panel and the
+//! context bar say what it is doing instead of counting index items.
 
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -32,7 +34,7 @@ use rust_i18n::t;
 use super::{Explorer, ExplorerEvent};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::global_search::{Found, GlobalSearch};
+use crate::global_search::{EverythingState, Found, GlobalSearch};
 use crate::theme::{self, UiFont as _};
 use crate::workspace::TooltipBelowExt as _;
 
@@ -179,6 +181,20 @@ impl Scope {
             Self::Computer => Icon::Drive,
         }
     }
+}
+
+/// What "this PC" shows in place of the list when there's nothing to list yet
+/// ([`Explorer::computer_placeholder`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ComputerNotice {
+    /// Whole-PC search is off ([`Explorer::computer_enabled`]).
+    Off,
+    /// The text has a `content:` term, which this PC can't search.
+    Contents,
+    /// Nothing typed yet.
+    Prompt,
+    /// The answer is still coming (`scope.building_hint` under the status text).
+    Building,
 }
 
 /// Convert index hits to search results: empty root, full path in `rel` (`root.join(rel)` is the
@@ -570,6 +586,9 @@ impl Explorer {
         let search = GlobalSearch::global(cx).and_then(|g| {
             let g = g.read(cx);
             self.global_count = g.total_count();
+            // Everything answers with no index of Arke's own: its state is what the observer
+            // watches instead (see `watch_global`).
+            self.global_everything_revision = g.everything_revision();
             if query.is_empty() || !g.enabled() {
                 None
             } else {
@@ -599,8 +618,12 @@ impl Explorer {
         }));
     }
 
-    /// Subscribe to index status on first use of "this PC": requery when built or refreshed, redraw
-    /// on other changes (build progress).
+    /// Subscribe to index status on first use of "this PC": requery when built or refreshed,
+    /// redraw on other changes (build progress).
+    ///
+    /// Everything is watched by its state instead of the item count: it has no index of Arke's
+    /// own, so nothing is being built and finished — but `Starting` -> `LoadingDb` -> `Ready`
+    /// each bring the answer the pending query waits for, and re-running the query then lists it.
     fn watch_global(&mut self, cx: &mut Context<Self>) {
         if self.global_watch.is_some() {
             return;
@@ -612,8 +635,11 @@ impl Explorer {
             if this.scope() != Scope::Computer {
                 return;
             }
-            let count = global.read(cx).total_count();
-            if count != this.global_count {
+            let (count, revision) = {
+                let g = global.read(cx);
+                (g.total_count(), g.everything_revision())
+            };
+            if count != this.global_count || revision != this.global_everything_revision {
                 this.run_global(cx);
             }
             cx.notify();
@@ -653,9 +679,9 @@ impl Explorer {
         parts
     }
 
-    /// Whether "this PC" shows the "still indexing" state instead of results: the index is
-    /// incomplete ([`index_incomplete`]) and nothing has been found yet (a search that finished
-    /// empty would otherwise read as "no matches").
+    /// Whether "this PC" shows the "still indexing" state instead of results: the answer is
+    /// incomplete ([`index_incomplete`]: an index being built, or Everything starting) and nothing
+    /// has been found yet (a search that finished empty would otherwise read as "no matches").
     pub(crate) fn shows_building_state(&self, cx: &App) -> bool {
         index_incomplete(cx)
             && self
@@ -667,18 +693,14 @@ impl Explorer {
     /// Placeholder for "this PC" when there's nothing to list yet (off, no text, still indexing);
     /// `None` once there are results.
     pub(super) fn computer_placeholder(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !Self::computer_enabled(cx) {
-            return Some(Self::computer_off_state(cx));
-        }
-        if iq::has_content_term(&self.query) {
-            return Some(self.no_match_state(
+        match self.computer_notice(cx)? {
+            ComputerNotice::Off => Some(Self::computer_off_state(cx)),
+            ComputerNotice::Contents => Some(self.no_match_state(
                 t!("scope.contents_unavailable").into_owned(),
                 Some(t!("scope.contents_unavailable_hint").into_owned()),
                 cx,
-            ));
-        }
-        if self.query.trim().is_empty() {
-            return Some(Self::empty_state(
+            )),
+            ComputerNotice::Prompt => Some(Self::empty_state(
                 svg()
                     .path(Icon::Drive.path())
                     .size(theme::s_32())
@@ -686,10 +708,10 @@ impl Explorer {
                     .into_any_element(),
                 t!("scope.computer_prompt").into_owned(),
                 Some(t!("search.syntax").into_owned()),
-            ));
-        }
-        if self.shows_building_state(cx) {
-            return Some(Self::empty_state(
+            )),
+            // Everything says what it is doing ("starting", "loading its index") in the status
+            // text, the same place the built-in index's build progress shows.
+            ComputerNotice::Building => Some(Self::empty_state(
                 svg()
                     .path(Icon::Drive.path())
                     .size(theme::s_32())
@@ -697,9 +719,24 @@ impl Explorer {
                     .into_any_element(),
                 index_status_text(cx).unwrap_or_default(),
                 Some(t!("scope.building_hint").into_owned()),
-            ));
+            )),
         }
-        None
+    }
+
+    /// Which placeholder "this PC" shows with nothing to list yet: off, `content:` (not searched
+    /// here), no text typed, or the answer still coming.
+    fn computer_notice(&self, cx: &App) -> Option<ComputerNotice> {
+        if !Self::computer_enabled(cx) {
+            return Some(ComputerNotice::Off);
+        }
+        if iq::has_content_term(&self.query) {
+            return Some(ComputerNotice::Contents);
+        }
+        if self.query.trim().is_empty() {
+            return Some(ComputerNotice::Prompt);
+        }
+        self.shows_building_state(cx)
+            .then_some(ComputerNotice::Building)
     }
 
     fn computer_off_state(cx: &mut Context<Self>) -> AnyElement {
@@ -1162,14 +1199,38 @@ impl Explorer {
     pub(crate) const fn panel_dismissed_for_test(&self) -> bool {
         self.panel_dismissed
     }
+
+    /// Which placeholder "this PC" shows instead of the list (`None` when it lists results).
+    pub(crate) fn computer_notice_for_test(&self, cx: &App) -> Option<ComputerNotice> {
+        self.computer_notice(cx)
+    }
+
+    /// How many controls "this PC" offers in the panel (background service, rebuild). Everything
+    /// answering leaves none.
+    pub(crate) fn index_controls_for_test(cx: &mut Context<Self>) -> usize {
+        index_controls(None, cx).len()
+    }
 }
 
 /// The whole-PC index is being built with no finished one to answer from (first run, or after
 /// an update changed its format): searches only see what the walk has found so far.
+///
+/// Everything has no index of Arke's own: its item count stays unknown forever, and a query waits
+/// only while it starts or loads its database. Once it is `Ready` an empty result really is "no
+/// matches", and the context bar must not claim otherwise (AC5).
 fn index_incomplete(cx: &App) -> bool {
     GlobalSearch::global(cx).is_some_and(|g| {
         let g = g.read(cx);
-        g.enabled() && g.status.count.is_none()
+        if !g.enabled() {
+            return false;
+        }
+        if g.using_everything() {
+            return matches!(
+                g.everything_state(),
+                EverythingState::Starting | EverythingState::LoadingDb
+            );
+        }
+        g.status.count.is_none()
     })
 }
 
@@ -1181,19 +1242,32 @@ fn index_status_text(cx: &App) -> Option<String> {
         return None;
     }
     let status = global.status;
-    let text = match (status.count, status.scanning) {
-        (None, scanned) => t!(
-            "search.index_building",
-            count = format_count(scanned.unwrap_or(0))
-        ),
-        (Some(n), Some(_)) => t!("search.index_updating", count = format_count(n)),
-        (Some(n), None) if status.live => t!("search.index_live", count = format_count(n)),
-        (Some(n), None) => t!("search.index_ready", count = format_count(n)),
+    let mut text = if global.using_everything() {
+        // Everything indexes the drives itself: say what it is doing instead of an item count.
+        match global.everything_state() {
+            EverythingState::InstalledOffline => t!("search.everything_standby"),
+            EverythingState::Starting => t!("search.everything_starting"),
+            EverythingState::LoadingDb => t!("search.everything_loading"),
+            // Ready: the other states never use Everything.
+            _ => t!("search.everything_ready"),
+        }
+        .into_owned()
+    } else {
+        let text = match (status.count, status.scanning) {
+            (None, scanned) => t!(
+                "search.index_building",
+                count = format_count(scanned.unwrap_or(0))
+            ),
+            (Some(n), Some(_)) => t!("search.index_updating", count = format_count(n)),
+            (Some(n), None) if status.live => t!("search.index_live", count = format_count(n)),
+            (Some(n), None) => t!("search.index_ready", count = format_count(n)),
+        };
+        let mut text = text.into_owned();
+        if status.waiting {
+            text.push_str(&t!("search.index_waiting"));
+        }
+        text
     };
-    let mut text = text.into_owned();
-    if status.waiting {
-        text.push_str(&t!("search.index_waiting"));
-    }
     // Network locations: total count; unreachable ones are named (results are from last time).
     let count: usize = global.net.iter().filter_map(|n| n.status.count).sum();
     // No network results yet (none added or never opened): don't write "0 network items".
@@ -1210,12 +1284,15 @@ fn index_status_text(cx: &App) -> Option<String> {
 
 /// "This PC" index controls: the background service (`Some((installed, busy))` once known) and
 /// whether a rebuild can be started (only once built: changes made while off need it).
+///
+/// Everything answers from its own index, so Arke has no service to connect and nothing to
+/// rebuild there (R4: no `arke-indexd` bolt, no rebuild button).
 fn index_control_state(cx: &App) -> (Option<(bool, bool)>, bool) {
     let Some(global) = GlobalSearch::global(cx) else {
         return (None, false);
     };
     let g = global.read(cx);
-    if !g.enabled() {
+    if !g.enabled() || g.using_everything() {
         return (None, false);
     }
     let status = g.status;

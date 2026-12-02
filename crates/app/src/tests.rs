@@ -44,6 +44,8 @@ mod compress;
 mod dividers;
 #[path = "tests_drag_threshold.rs"]
 mod drag_threshold;
+#[path = "tests_everything.rs"]
+mod everything;
 #[path = "tests_external.rs"]
 mod external_programs;
 #[path = "tests_extract_queue.rs"]

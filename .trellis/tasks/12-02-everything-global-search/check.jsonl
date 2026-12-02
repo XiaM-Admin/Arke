@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "Verify arke-app quality, lint, and unsafe documentation compliance"}
+{"file": ".trellis/spec/arke-app/backend/settings-json.md", "reason": "Verify settings round-trip and backward-compatibility tests"}
+{"file": ".trellis/spec/guides/index.md", "reason": "Cross-layer and code-reuse verification"}
+{"file": ".trellis/tasks/12-02-everything-global-search/research/everything-integration.md", "reason": "Verify the IPC2 decoder, query translation and fallback against the recorded Everything protocol facts"}

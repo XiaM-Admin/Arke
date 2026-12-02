@@ -967,11 +967,12 @@ pub(crate) struct Explorer {
     similar_focus: bool,
     /// Search scope is the whole PC (`search_mode` is also true; results come from the index).
     search_global: bool,
-    /// Whole-PC query: serial (stale results are dropped), background task, and index size at the
-    /// last query.
+    /// Whole-PC query: serial (stale results are dropped), background task, index size at the
+    /// last query, and what Everything was doing then (it has no item count to watch).
     global_serial: u64,
     global_task: Option<Task<()>>,
     global_count: Option<usize>,
+    global_everything_revision: u32,
     global_watch: Option<Subscription>,
     /// The scope strip collapses once typing starts so it doesn't cover the list. Tab or the scope
     /// chip reopens it.
@@ -1376,6 +1377,7 @@ impl Explorer {
             global_serial: 0,
             global_task: None,
             global_count: None,
+            global_everything_revision: 0,
             global_watch: None,
             scope_strip_open: false,
             search_scroll: UniformListScrollHandle::new(),

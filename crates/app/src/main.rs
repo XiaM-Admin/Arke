@@ -60,6 +60,8 @@ mod cloud_places;
 mod commands;
 mod crashlog;
 mod elevation;
+mod everything;
+mod everything_query;
 mod explorer;
 mod external;
 mod external_pipe;

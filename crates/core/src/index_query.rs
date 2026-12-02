@@ -90,6 +90,36 @@ impl TypeFilter {
         }
     }
 
+    /// The [`FileKind`]s this group takes (in the order their extensions are listed); empty for
+    /// [`Self::Folder`], which is matched by kind alone.
+    pub const fn kinds(self) -> &'static [FileKind] {
+        match self {
+            Self::Folder => &[],
+            Self::Document => &[
+                FileKind::Pdf,
+                FileKind::Document,
+                FileKind::Spreadsheet,
+                FileKind::Presentation,
+                FileKind::Text,
+            ],
+            Self::Image => &[FileKind::Image],
+            Self::Audio => &[FileKind::Audio],
+            Self::Video => &[FileKind::Video],
+            Self::Archive => &[FileKind::Archive, FileKind::DiskImage],
+            Self::Code => &[FileKind::Code],
+            Self::Executable => &[FileKind::Executable],
+        }
+    }
+
+    /// Every extension this group takes, lowercase without the dot: `ext:` terms that mean the
+    /// same as `type:` for another searcher (Everything) come from here, so what a type takes and
+    /// what its extensions are can't drift apart. Empty for [`Self::Folder`].
+    pub fn extensions(self) -> impl Iterator<Item = &'static str> + 'static {
+        self.kinds()
+            .iter()
+            .flat_map(|kind| kind.extensions().iter().copied())
+    }
+
     fn parse(word: &str) -> Option<Self> {
         Some(match word {
             "folder" | "folders" | "dir" => Self::Folder,
@@ -105,23 +135,8 @@ impl TypeFilter {
     }
 
     /// Whether a file of this category belongs to the group (folders are checked separately).
-    const fn has(self, kind: FileKind) -> bool {
-        matches!(
-            (self, kind),
-            (
-                Self::Document,
-                FileKind::Pdf
-                    | FileKind::Document
-                    | FileKind::Spreadsheet
-                    | FileKind::Presentation
-                    | FileKind::Text
-            ) | (Self::Image, FileKind::Image)
-                | (Self::Audio, FileKind::Audio)
-                | (Self::Video, FileKind::Video)
-                | (Self::Archive, FileKind::Archive | FileKind::DiskImage)
-                | (Self::Code, FileKind::Code)
-                | (Self::Executable, FileKind::Executable)
-        )
+    fn has(self, kind: FileKind) -> bool {
+        self.kinds().contains(&kind)
     }
 
     fn accepts(self, name: &str, is_dir: bool) -> bool {
@@ -897,6 +912,60 @@ mod tests {
         let folders = Query::parse("folder:", tw());
         assert!(folders.accepts("src", true, 0, 0));
         assert!(!folders.accepts("a.rs", false, 1, 0));
+    }
+
+    /// `type:` groups and the extension table can't disagree: every extension a group lists (the
+    /// `ext:` terms another searcher gets for `type:`) is accepted by that same group, and no
+    /// other one; folders are matched by kind, having no extension.
+    #[test]
+    fn type_groups_list_only_their_own_extensions() {
+        for filter in TypeFilter::ALL {
+            let exts: Vec<&str> = filter.extensions().collect();
+            if filter == TypeFilter::Folder {
+                assert!(exts.is_empty(), "folders have no extension");
+                continue;
+            }
+            assert!(
+                !exts.is_empty(),
+                "type:{} lists extensions",
+                filter.keyword()
+            );
+            for ext in &exts {
+                let kind = kind_for_extension(ext);
+                assert!(
+                    filter.kinds().contains(&kind),
+                    "type:{} lists .{ext}, which is a {kind:?}",
+                    filter.keyword()
+                );
+                let group = Query {
+                    types: vec![filter],
+                    ..Query::default()
+                };
+                let name = format!("file.{ext}");
+                assert!(
+                    group.accepts(&name, false, 0, 0),
+                    "type:{} takes {name}",
+                    filter.keyword()
+                );
+                assert!(!group.accepts(&name, true, 0, 0), "a folder is no {name}");
+            }
+            // Another group's extension stays out, except two groups sharing a file kind.
+            for other in TypeFilter::ALL {
+                if other == filter || other.kinds().iter().any(|k| filter.kinds().contains(k)) {
+                    continue;
+                }
+                let theirs = Query {
+                    types: vec![other],
+                    ..Query::default()
+                };
+                let name = format!("file.{}", exts[0]);
+                assert!(
+                    !theirs.accepts(&name, false, 0, 0),
+                    "type:{} must not take {name}",
+                    other.keyword()
+                );
+            }
+        }
     }
 
     #[test]
