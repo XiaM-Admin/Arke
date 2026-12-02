@@ -3683,3 +3683,288 @@ fn session_restore_brings_back_several_home_tabs(cx: &mut TestAppContext) {
         assert_eq!(saved, [true, true, false]);
     });
 }
+
+fn add_file_bytes(fs: &FakeFs, dir: &str, name: &str, bytes: &[u8]) {
+    let dir_path = p(dir);
+    fs.add_file(&dir_path, name, bytes.len() as u64);
+    fs.set_content(dir_path.join(name), bytes.to_vec());
+}
+
+fn wait_for<T: 'static>(
+    cx: &mut VisualTestContext,
+    entity: &Entity<T>,
+    what: &str,
+    pred: impl Fn(&T) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        cx.run_until_parked();
+        if entity.update(cx, |v, _| pred(v)) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[gpui::test]
+fn tab_menu_compare_tab_files_availability_and_position(cx: &mut TestAppContext) {
+    let fs = folders(&[r"C:\a", r"C:\b"]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "load a", loaded(r"C:\a"));
+
+    let compare_label = t!("sidebar.compare_tab_files").into_owned();
+    let dup_label = t!("sidebar.duplicate_tab").into_owned();
+
+    // Only one tab open: entry is hidden.
+    ws.update(cx, |ws, cx| {
+        let labels = ws.tab_menu_labels_for_test(0, cx);
+        assert!(!labels.contains(&compare_label), "{labels:?}");
+    });
+
+    // Opening a Home tab alone doesn't add a comparable folder tab.
+    ws.update_in(cx, |ws, window, cx| ws.open_home_for_test(true, window, cx));
+    cx.run_until_parked();
+    ws.update(cx, |ws, cx| {
+        assert!(!ws.tab_menu_labels_for_test(0, cx).contains(&compare_label));
+        assert!(!ws.tab_menu_labels_for_test(1, cx).contains(&compare_label));
+    });
+
+    // Opening a second folder tab enables it right after Duplicate tab.
+    open_tabs(&ws, cx, &[r"C:\b"]);
+    ws.update(cx, |ws, cx| {
+        let labels = ws.tab_menu_labels_for_test(0, cx);
+        let dup_pos = labels.iter().position(|l| l == &dup_label).unwrap();
+        let cmp_pos = labels.iter().position(|l| l == &compare_label).unwrap();
+        assert_eq!(cmp_pos, dup_pos + 1, "{labels:?}");
+    });
+}
+
+#[gpui::test]
+fn tab_compare_picker_disables_same_folder_and_survives_all_disabled_keys(cx: &mut TestAppContext) {
+    let fs = folders(&[r"C:\same"]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\same");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "load same", loaded(r"C:\same"));
+
+    // Duplicate the tab so both tabs point to C:\same.
+    let dup_label = t!("sidebar.duplicate_tab").into_owned();
+    ws.update_in(cx, |ws, window, cx| {
+        ws.run_tab_menu_for_test(0, &dup_label, window, cx);
+    });
+    cx.run_until_parked();
+
+    let compare_label = t!("sidebar.compare_tab_files").into_owned();
+    ws.update_in(cx, |ws, window, cx| {
+        ws.run_tab_menu_for_test(0, &compare_label, window, cx);
+    });
+    cx.run_until_parked();
+
+    let picker = ws
+        .update(cx, |ws, _| ws.tab_compare_picker_for_test())
+        .expect("picker should be open");
+    picker.update(cx, |p, _| {
+        assert_eq!(
+            p.candidate_states_for_test(),
+            vec![("same".to_owned(), true)]
+        );
+        assert_eq!(p.highlighted_for_test(), None);
+    });
+
+    // Up/Down/Enter must be safe no-ops when all candidates are disabled.
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("up");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(ws.update(cx, |ws, _| ws.tab_compare_picker_for_test().is_some()));
+    assert!(ws.update(cx, |ws, _| ws.tab_compare_result_for_test().is_none()));
+
+    // Escape closes the picker.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(ws.update(cx, |ws, _| ws.tab_compare_picker_for_test().is_none()));
+}
+
+#[gpui::test]
+fn tab_compare_compares_hashes_supports_on_demand_filters_and_recompare(cx: &mut TestAppContext) {
+    use crate::workspace::tabcompare::{CompareStage, ResultFilter, TabCompareResultDialog};
+    use arke_core::tab_compare::{CompareProgress, DiffReason, TabFileStatus};
+
+    // Guard against 0 / 0 NaN in progress calculation when nothing requires hashing.
+    let zero_ratio = TabCompareResultDialog::progress_ratio_for_test(&CompareProgress::default());
+    assert!(!zero_ratio.is_nan());
+    assert!((zero_ratio - 1.0).abs() < f32::EPSILON);
+
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\v1", vec![dir("sub")]);
+    fs.insert_dir(r"C:\v2", Vec::new());
+    add_file_bytes(&fs, r"C:\v1", "same.txt", b"hello");
+    add_file_bytes(&fs, r"C:\v2", "same.txt", b"hello");
+    add_file_bytes(&fs, r"C:\v1", "diff_hash.txt", b"aaaa");
+    add_file_bytes(&fs, r"C:\v2", "diff_hash.txt", b"aaab");
+    add_file_bytes(&fs, r"C:\v1", "diff_size.bin", b"12345");
+    add_file_bytes(&fs, r"C:\v2", "diff_size.bin", b"12");
+    add_file_bytes(&fs, r"C:\v1", "left_only.txt", b"L");
+    add_file_bytes(&fs, r"C:\v2", "right_only.txt", b"R");
+
+    let (ws, cx) = setup_workspace(cx, Arc::clone(&fs), r"C:\v1");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "load v1", loaded(r"C:\v1"));
+    open_tabs(&ws, cx, &[r"C:\v2"]);
+
+    let compare_label = t!("sidebar.compare_tab_files").into_owned();
+    ws.update_in(cx, |ws, window, cx| {
+        ws.run_tab_menu_for_test(0, &compare_label, window, cx);
+    });
+    cx.run_until_parked();
+
+    let picker = ws
+        .update(cx, |ws, _| ws.tab_compare_picker_for_test())
+        .expect("picker open");
+    picker.update(cx, |p, cx| {
+        assert_eq!(
+            p.candidate_states_for_test(),
+            vec![("v2".to_owned(), false)]
+        );
+        p.choose_for_test(0, cx);
+    });
+    cx.run_until_parked();
+
+    let dialog = ws
+        .update(cx, |ws, _| ws.tab_compare_result_for_test())
+        .expect("result dialog open");
+    wait_for(cx, &dialog, "compare complete", |d| {
+        matches!(d.stage_for_test(), CompareStage::Complete(_))
+    });
+
+    let (diff_size_ix, left_only_ix) = dialog.update(cx, |d, _| {
+        let CompareStage::Complete(outcome) = d.stage_for_test() else {
+            panic!("expected complete");
+        };
+        assert_eq!(outcome.summary.total, 5);
+        assert_eq!(outcome.summary.same, 1);
+        assert_eq!(outcome.summary.differs, 2);
+        assert_eq!(outcome.summary.only_left, 1);
+        assert_eq!(outcome.summary.only_right, 1);
+
+        let diff_hash = outcome
+            .files
+            .iter()
+            .find(|f| &*f.name == "diff_hash.txt")
+            .unwrap();
+        assert_eq!(
+            diff_hash.status,
+            TabFileStatus::Differs(DiffReason::HashMismatch)
+        );
+        assert_ne!(diff_hash.left_hashes, diff_hash.right_hashes);
+
+        let ds_ix = outcome
+            .files
+            .iter()
+            .position(|f| &*f.name == "diff_size.bin")
+            .unwrap();
+        assert_eq!(
+            outcome.files[ds_ix].status,
+            TabFileStatus::Differs(DiffReason::SizeMismatch)
+        );
+        assert!(outcome.files[ds_ix].left_hashes.is_none());
+
+        let lo_ix = outcome
+            .files
+            .iter()
+            .position(|f| &*f.name == "left_only.txt")
+            .unwrap();
+        (ds_ix, lo_ix)
+    });
+
+    // On-demand hash computation populates hashes for SizeMismatch row.
+    dialog.update(cx, |d, cx| d.compute_hashes_for_test(diff_size_ix, cx));
+    wait_for(cx, &dialog, "on-demand hashes", |d| {
+        let CompareStage::Complete(outcome) = d.stage_for_test() else {
+            return false;
+        };
+        outcome.files[diff_size_ix].left_hashes.is_some()
+            && outcome.files[diff_size_ix].right_hashes.is_some()
+    });
+
+    // Master-detail selection stays anchored to canonical outcome.files index across filter switches.
+    dialog.update(cx, |d, cx| {
+        d.select_for_test(diff_size_ix, cx);
+        d.set_filter_for_test(ResultFilter::OnlyLeft, cx);
+        assert_eq!(d.selected_for_test(), Some(left_only_ix));
+        d.set_filter_for_test(ResultFilter::All, cx);
+        assert_eq!(d.selected_for_test(), Some(left_only_ix));
+    });
+
+    // Re-compare performs a fresh fs.read_dir scan and enters Failed state if a directory vanished.
+    let prev_run = dialog.update(cx, |d, _| d.run_id_for_test());
+    fs.remove_dir(&p(r"C:\v2"));
+    dialog.update(cx, TabCompareResultDialog::recompare_for_test);
+    wait_for(cx, &dialog, "recompare failed", |d| {
+        d.run_id_for_test() > prev_run && matches!(d.stage_for_test(), CompareStage::Failed(_))
+    });
+
+    let cancel_flag = dialog.update(cx, |d, _| d.cancel_flag_for_test());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(ws.update(cx, |ws, _| ws.tab_compare_result_for_test().is_none()));
+    assert!(cancel_flag.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+#[gpui::test]
+fn tab_compare_filters_by_name_and_swaps_sides(cx: &mut TestAppContext) {
+    use crate::workspace::tabcompare::{CompareStage, ResultFilter};
+
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\v1", Vec::new());
+    fs.insert_dir(r"C:\v2", Vec::new());
+    add_file_bytes(&fs, r"C:\v1", "diff_a.txt", b"1");
+    add_file_bytes(&fs, r"C:\v2", "diff_a.txt", b"2");
+    add_file_bytes(&fs, r"C:\v1", "left_only.txt", b"L");
+
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\v1");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "load v1", loaded(r"C:\v1"));
+    open_tabs(&ws, cx, &[r"C:\v2"]);
+
+    let compare_label = t!("sidebar.compare_tab_files").into_owned();
+    ws.update_in(cx, |ws, window, cx| {
+        ws.run_tab_menu_for_test(0, &compare_label, window, cx);
+    });
+    cx.run_until_parked();
+    let picker = ws
+        .update(cx, |ws, _| ws.tab_compare_picker_for_test())
+        .expect("picker open");
+    picker.update(cx, |p, cx| p.choose_for_test(0, cx));
+    cx.run_until_parked();
+
+    let dialog = ws
+        .update(cx, |ws, _| ws.tab_compare_result_for_test())
+        .expect("result dialog open");
+    wait_for(cx, &dialog, "compare complete", |d| {
+        matches!(d.stage_for_test(), CompareStage::Complete(_))
+    });
+
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let table_bounds = cx.debug_bounds("tab-compare-table").expect("table bounds");
+    let row_bounds = cx.debug_bounds("tab-compare-row-0").expect("row 0 bounds");
+    assert!(
+        (f32::from(table_bounds.size.width) - f32::from(row_bounds.size.width)).abs() < 4.0,
+        "dual row must span full table width: table={table_bounds:?}, row={row_bounds:?}"
+    );
+
+    dialog.update(cx, |d, cx| {
+        d.set_name_query_for_test("diff_", cx);
+        assert_eq!(d.visible_count_for_test(), 1);
+        d.set_name_query_for_test("", cx);
+        assert_eq!(d.visible_count_for_test(), 2);
+
+        assert_eq!(d.side_titles_for_test(), ("v1".to_owned(), "v2".to_owned()));
+        d.swap_sides_for_test(cx);
+        assert_eq!(d.side_titles_for_test(), ("v2".to_owned(), "v1".to_owned()));
+        d.set_filter_for_test(ResultFilter::OnlyRight, cx);
+        assert_eq!(d.visible_count_for_test(), 1);
+    });
+}

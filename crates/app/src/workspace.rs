@@ -65,6 +65,8 @@ mod shortcuts;
 mod sidebar;
 #[path = "workspace_sidebar_keys.rs"]
 pub(crate) mod sidebar_keys;
+#[path = "workspace_tabcompare.rs"]
+pub(crate) mod tabcompare;
 #[path = "workspace_tabdrag.rs"]
 mod tabdrag;
 #[path = "workspace_tabghost.rs"]
@@ -147,6 +149,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     welcome::bind_keys(cx);
     crate::net_dialog::bind_keys(cx);
     crate::archive_password::bind_keys(cx);
+    tabcompare::bind_keys(cx);
     crate::recycle_bin::bind_keys(cx);
     crate::home::bind_keys(cx);
     let ctx = Some("Workspace");
@@ -463,6 +466,10 @@ pub(crate) struct Workspace {
     archive_password_waiting: Vec<(Entity<Explorer>, crate::archive_password::PasswordAsk)>,
     /// Saved workspaces panel.
     workspaces: Option<(Entity<saved::WorkspacesPanel>, Subscription)>,
+    /// Tab file comparison: target tab picker modal.
+    tab_compare_picker: Option<(Entity<tabcompare::TabComparePicker>, Subscription)>,
+    /// Tab file comparison: progress & result modal.
+    tab_compare_result: Option<(Entity<tabcompare::TabCompareResultDialog>, Subscription)>,
     /// The batch rename dialog: the rules and the preview over the panes.
     batch_rename: Option<BatchRenameSlot>,
     /// The saved workspace this window was opened from or saved as last (#269).
@@ -948,6 +955,8 @@ impl Workspace {
             archive_password: None,
             archive_password_waiting: Vec::new(),
             workspaces: None,
+            tab_compare_picker: None,
+            tab_compare_result: None,
             batch_rename: None,
             saved_shown: None,
             _saved_workspaces: saved_workspaces,
@@ -3561,6 +3570,16 @@ impl Render for Workspace {
                     .map(|slot| slot.dialog.clone()),
             )
             .children(self.workspaces.as_ref().map(|(panel, _)| panel.clone()))
+            .children(
+                self.tab_compare_picker
+                    .as_ref()
+                    .map(|(picker, _)| picker.clone()),
+            )
+            .children(
+                self.tab_compare_result
+                    .as_ref()
+                    .map(|(result, _)| result.clone()),
+            )
             .children(
                 self.batch_rename.as_ref().map(|slot| slot.dialog.clone()),
             )

@@ -91,6 +91,7 @@ pub(super) enum SidebarAction {
     },
     CloseTab(usize),
     DuplicateTab(usize),
+    CompareTabFiles(usize),
     CloseOtherTabs(usize),
     CloseAllTabs,
     TogglePinTab(usize),
@@ -209,6 +210,7 @@ const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
         | A::CloseTab(_)
         | A::CloseSide(_) => Icon::Close,
         A::DuplicateTab(_) => Icon::TabNew,
+        A::CompareTabFiles(_) => Icon::Compare,
         A::ReopenClosedTab => Icon::Restore,
         A::Unsplit(_) => Icon::Split,
         A::ShelfToHere { is_move: false } => Icon::Copy,
@@ -293,7 +295,7 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         | A::RequireSecure(_)
         | A::MapDrive => 2,
         A::OpenTerminal(_) | A::OpenInExplorer(_) | A::CopyPath(_) | A::Properties(..) => 3,
-        A::TogglePinTab(_) | A::DuplicateTab(_) => 4,
+        A::TogglePinTab(_) | A::DuplicateTab(_) | A::CompareTabFiles(_) => 4,
         A::CloseTab(_) | A::CloseOtherTabs(_) | A::CloseAllTabs | A::ReopenClosedTab => 5,
         A::Unsplit(_) | A::CloseSide(_) => 6,
         A::WindowMinimize | A::WindowMaximize | A::WindowRestore | A::WindowClose => 7,
@@ -4000,6 +4002,7 @@ impl Workspace {
             }
             SidebarAction::CloseTab(ix) => self.close_tab(ix, window, cx),
             SidebarAction::DuplicateTab(ix) => self.duplicate_tab(ix, window, cx),
+            SidebarAction::CompareTabFiles(ix) => self.open_tab_compare_picker(ix, window, cx),
             SidebarAction::CloseOtherTabs(ix) => self.close_other_tabs(ix, window, cx),
             SidebarAction::CloseAllTabs => self.close_all_tabs(window, cx),
             SidebarAction::TogglePinTab(ix) => self.toggle_pin(ix, cx),
@@ -4482,6 +4485,12 @@ impl Workspace {
                 SidebarAction::DuplicateTab(ix),
             ),
         ];
+        if self.can_compare_tab(ix, cx) {
+            items.push((
+                t!("sidebar.compare_tab_files").to_string().into(),
+                SidebarAction::CompareTabFiles(ix),
+            ));
+        }
         items.extend(folder);
         // Its key (Ctrl+W) is on the right of the row (`menu_shortcut`).
         items.push(row(t!("sidebar.close_tab"), SidebarAction::CloseTab(ix)));

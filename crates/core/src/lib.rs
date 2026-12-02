@@ -130,6 +130,7 @@ pub mod search;
 pub mod selection;
 pub mod service;
 pub mod sort;
+pub mod tab_compare;
 pub mod takeover;
 pub mod text;
 pub mod text_lines;
