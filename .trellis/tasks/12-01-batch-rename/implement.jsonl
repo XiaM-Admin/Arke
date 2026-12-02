@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/guides/index.md", "reason": "Cross-package thinking and code reuse guides"}
+{"file": ".trellis/spec/arke-core/backend/index.md", "reason": "Core engine conventions (new batch_rename module lives here)"}
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "App layer conventions and specs"}
+{"file": ".trellis/spec/arke-remote/backend/index.md", "reason": "Remote rename path and RoutingFs sibling-loading channel"}
+{"file": ".trellis/tasks/12-01-batch-rename/research/utools-and-codebase.md", "reason": "uTools reference & codebase anchors"}

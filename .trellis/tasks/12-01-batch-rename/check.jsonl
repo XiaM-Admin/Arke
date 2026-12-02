@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/guides/index.md", "reason": "Verify cross-layer and reuse compliance"}
+{"file": ".trellis/spec/arke-core/backend/index.md", "reason": "Verify core engine conventions"}
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "Verify app layer conventions"}
+{"file": ".trellis/spec/arke-remote/backend/index.md", "reason": "Verify remote execution stays undo-free and phase-ordered"}
+{"file": ".trellis/tasks/12-01-batch-rename/research/utools-and-codebase.md", "reason": "uTools interaction reference for UX acceptance"}

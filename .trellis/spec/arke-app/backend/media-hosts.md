@@ -1,0 +1,149 @@
+# Out-of-Process Media Hosts & Player Contracts
+
+> Executable contracts for features that play or decode media in a separate process
+> (`thumb_host.rs`, `video_host.rs` + `win_video.rs`) and hand results to the UI through the
+> `Shell` trait. Learned from the Quick Look video preview task
+> (`.trellis/tasks/11-30-quick-look-video-preview/`).
+
+## Scenario: Quick Look video preview / media host integration
+
+### 1. Scope / Trigger
+
+- Trigger: new cross-layer contract (UI ↔ Shell trait ↔ child process ↔ Media Foundation) plus
+  new public trait methods. Any change to `Shell::open_video_player`, `video_host.rs` protocol,
+  or the frame ring needs this spec kept in sync.
+- Applies to `crates/app`: `shell.rs`, `win.rs`, `video_host.rs`, `win_video.rs`,
+  `explorer_preview.rs`, `explorer.rs`, `prefs.rs`, `slider.rs`, `tests.rs`.
+
+### 2. Signatures
+
+```rust
+// crates/app/src/shell.rs
+pub(crate) trait VideoPlayerHandle: Send + 'static {
+    fn control(&self, command: VideoCommand);
+    fn close(&mut self); // idempotent
+}
+
+fn open_video_player(
+    &self,
+    path: &Path,
+    options: VideoOpenOptions,
+) -> Result<(Box<dyn VideoPlayerHandle>, flume::Receiver<VideoEvent>), ShellError>;
+// Default impl: Err(ShellError::Unsupported)
+
+pub(crate) enum VideoEvent {
+    Ready(VideoMeta),
+    State { playing: bool, ended: bool, position_ms: u64 },
+    Frame { image: Arc<gpui::RenderImage>, position_ms: u64 },
+    Error(String),
+}
+
+// crates/app/src/slider.rs
+pub(crate) type OnRelease = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) fn slider(fraction, dragging, on_slide) -> impl IntoElement + Styled; // release = no-op
+pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> ...;
+```
+
+### 3. Contracts
+
+- **Thread rule**: `Shell::open_video_player` is called on a spawned background thread, never the
+  UI thread (same as `video_thumbnail`). Fakes in `tests.rs` must `assert!(!arke_core::fs::is_ui_thread())`.
+- **Host process**: `arke.exe --video-host` (`video_host::run`). Parent↔child speak JSON lines on
+  stdin/stdout (`Command`/`Event`, serde default field names, snake_case fields). First command is
+  `Open` carrying the shared-memory section name; a second `Open` is ignored.
+- **Shared frames**: `MappedFrames` = header (`write_seq: AtomicU64`, `active_slot: AtomicU32`,
+  width/height/stride/pts) + 2 slots. Writer: write slot, then `active_slot.store(Release)`,
+  then `write_seq.fetch_add(1, Release)`. Reader: read seq (Acquire) → slot → copy → re-read seq;
+  retry once, then skip the frame. `read_frame` returns `None` until the first publish.
+- **Timeouts**: local 5 s / UNC 8 s (`OPEN_TIMEOUT`, `OPEN_TIMEOUT_NETWORK`); both 1500 ms under
+  `cfg(test)`. Watchdog posts `VideoEvent::Error` if no `Ready` before the deadline. Child EOF
+  (crash or exit) posts `Error("the video host stopped")`.
+- **Process lifetime**: reuse `thumb_host::end_with_arke(&child, "video")` (Job Object
+  `KILL_ON_JOB_CLOSE`). `close()` = drop stdin, kill + wait; `Drop` delegates to `close()`.
+- **UI lifecycle**: the single start/stop entry is `Explorer::sync_video_session`; call it from
+  `toggle_quick_look`, `handle_preview`, and `set_preview`. A stop clears an in-flight seek drag
+  and closes the handle; every `RenderImage` replaced or discarded goes through
+  `crate::media::drop_image_later` on the UI thread.
+- **Generation guard**: `AppEvent::VideoStarted { generation, path, player }`; a stale generation
+  or path closes the new player immediately and drops frames with `drop_image_later`.
+- **Prefs**: `crate::prefs::video_volume` (`AtomicU32` f32 bits, default 1.0) and `video_muted`
+  (`AtomicBool`, default false) are session-scoped (no settings.json persistence); they are read
+  at open time and applied live via `VideoCommand::{SetVolume,SetMuted}`.
+- **Deferred seek**: the seek slider scrubs UI state while dragging; the seek command is sent
+  only from `slider_with_release`'s release callback (`flush_video_seek`). Keep `slider()` for
+  sliders that act on every tick.
+
+### 4. Validation & Error Matrix
+
+| Condition                                   | Result                                                        |
+| ------------------------------------------- | ------------------------------------------------------------- |
+| `open_video_player` on UI thread            | test fake panics; production must never do it                  |
+| host exe fails to spawn / no pipes          | `Err(ShellError::Host(..))` → `VideoUiState::Unsupported` pill |
+| file cannot be decoded (MF error)           | `Event::Error` → notice over poster, session stopped, no retry |
+| host never sends `Ready` before timeout     | watchdog `Error` after 5 s (8 s UNC), no retry                 |
+| host crashes / pipe closes                  | reader EOF → `Error("the video host stopped")`                 |
+| second `Open` while playing                 | ignored (host keeps the current file)                          |
+| video fell back to icon (`PreviewBody::Nothing`) and QL reopened | no player started (`video_target` requires Loading/Video) |
+| audio-only stream                           | plays; `Ready` reported; no `0 × 0` dimensions row             |
+
+### 5. Good/Base/Bad Cases
+
+- Good: Space on `clip.mp4` → one host spawn on a background thread → `Ready` + ≤30 fps frames →
+  Esc kills the host synchronously; seek drag sends exactly one `Seek` on release.
+- Base: QL opens on a video whose poster is still loading; the player's first event converts the
+  `Loading` body to `Video` without losing the poster.
+- Bad: constructing `win_video::Player` with the COM guard as the first field (shutdown before the
+  engine releases), or calling `open_video_player` from `cx.spawn` on the foreground executor.
+
+### 6. Tests Required
+
+| Test | Assertion point |
+| ---- | --------------- |
+| `tests_preview_video::quick_look_starts_a_player_for_the_video` | one open recorded, `autoplay`, prefs carried, FakeShell on background thread |
+| `p_and_k_play_and_pause_the_video` / `m_toggles_the_mute...` | `VideoCommand::Play/Pause/SetMuted` order; case-insensitive keys |
+| `arrow_keys_seek_within_the_video` | `Seek` clamped to `[0, duration]`; cursor unchanged |
+| `closing_quick_look_stops_the_player_at_once` / `switching_items_stops_the_played_video` | `close` observed once; stale frames dropped later |
+| `a_damaged_video_falls_back_to_its_icon` / `a_player_that_cannot_start_is_not_retried` | `Unsupported`/icon fallback; no second open |
+| `video_host::tests::a_host_plays_a_file` / `a_crashing_host_is_reported` / `a_host_that_never_opens_is_given_up_on` | end-to-end protocol, EOF classification, watchdog timing (player handle kept alive!) |
+| `video_host::tests::a_frame_read_while_it_is_replaced_is_never_half_written` | ring seq guard: never a torn frame |
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```rust
+// 1. COM guard first: MFShutdown runs before the engine/textures are released.
+pub(crate) struct Player { _com: Com, engine: IMFMediaEngine, /* ... */ }
+
+// 2. Seeking on every slider tick floods the host and stutters the picture.
+slider(pos, drag, Rc::new(move |f, _, cx| seek(cx, f)));
+
+// 3. Dropping the handle right after open() kills the host (Drop = close).
+let (_, events) = open(&path, &options)?;
+```
+
+#### Correct
+
+```rust
+// 1. RAII guard is the LAST field: fields drop in declaration order, so the engine and
+//    textures are released before MFShutdown/CoUninitialize.
+pub(crate) struct Player { engine: IMFMediaEngine, /* ... */, _com: Com }
+
+// 2. Scrub while dragging; send Seek once on release.
+slider_with_release(pos, drag, on_scrub, on_release_flush);
+
+// 3. Keep the player alive as long as events are of interest.
+let (_player, events) = open(&path, &options)?;
+```
+
+## Conventions from this feature
+
+- **Host-side test double**: `#[cfg(test)] use fake::Player;` in `video_host.rs` keeps the same
+  `open/command/pump/idle` surface as `win_video::Player`; the out-of-process path is exercised by
+  spawning the test binary itself (`video_host::tests::host_child`, `#[ignore]`d, selected with
+  `--exact --ignored` and `ARKE_VIDEO_HOST_CHILD=1`).
+- **FakeShell fixtures by file name**: `unavailable*` → `Err(ShellError::Host(..))`, `broken*` →
+  degraded result, anything else plays; mirror this for any new media fake.
+- **Windows interop lints**: workspace lints deny `undocumented_unsafe_blocks`; use `&raw mut` /
+  `&raw const` for out-pointers, `.cast_signed()` for `u32 → i32` FFI casts, and keep
+  `#[allow(.., reason = "..")]` attributes justified.

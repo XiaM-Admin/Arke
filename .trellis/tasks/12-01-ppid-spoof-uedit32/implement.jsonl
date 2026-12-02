@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "Package conventions for arke-app"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Reuse existing process, registry, and command-line helpers in arke-app"}
