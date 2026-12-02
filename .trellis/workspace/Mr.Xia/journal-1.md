@@ -51,3 +51,27 @@ Replaced the double_click_up boolean with an EmptyDoubleClickAction enum (8 acti
 ### Status
 
 [OK] **Completed**
+
+
+## Session 3: Prefer Everything for PC-wide search (0.16.0)
+<!-- trellis-session: v=2 fp=d83f190212752faa -->
+
+**Date**: 2026-12-02
+**Task**: Prefer Everything for PC-wide search (0.16.0)
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+Everything (voidtools) as the whole-PC search backend for Scope::Computer: native WM_COPYDATA IPC2 client (1.4 + 1.5a window/service detection, message-pump reply wait, silent -startup launch without UAC, 60s launch cooldown, UIPI treated as IPC failure); EverythingState machine in GlobalSearch with revision-driven Explorer re-query and seamless builtin fallback; Arke query translation + authoritative Rust post-filter (exclusions, skipped drives, skip-build dirs, hidden) + rank::merge/frecent reranking + network merge; search_use_everything setting (default on) bypassing the global_search gate with Settings > Search toggle and Everything-aware gating of index controls and settings cards; 4 status keys x7 locales; FakeEverything test backend plus global_search and Explorer-level GPUI tests; live check showed Everything 1.4 rejects FILETIME-number dm: bounds, so dates translate to local ISO8601; spec arke-app/backend/everything-search.md added; released 0.16.0 (changeset, changelogs x3, Cargo.lock) and built dist/arke-0.16.0-setup.exe. Validation: app suite 1732 passed / 12 known env-order failures (pass individually), core 552 / 3 known env failures, clippy only pre-existing tests_tabs too_many_lines, fmt clean.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `fba6895` | feat: search this PC with Everything's index when it is installed |
+| `c8df998` | chore(release): 0.16.0 |
+
+### Status
+
+[OK] **Completed**
