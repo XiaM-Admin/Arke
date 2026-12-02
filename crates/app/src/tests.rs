@@ -40,6 +40,8 @@ mod click_parity;
 mod column_view;
 #[path = "tests_compress.rs"]
 mod compress;
+#[path = "tests_computer_search_tab.rs"]
+mod computer_search;
 #[path = "tests_dividers.rs"]
 mod dividers;
 #[path = "tests_drag_threshold.rs"]
@@ -7196,8 +7198,8 @@ fn column_view_moves_with_arrows_and_lists_the_parent(cx: &mut TestAppContext) {
     });
 }
 
-/// Ctrl+K goes straight to whole-computer search from anywhere, the cursor in the search box and
-/// the typed text kept (#44); Ctrl+Shift+F goes back to subfolders.
+/// Ctrl+K hands the typed text to the window's computer search tab, the cursor in its box (#44);
+/// the search page keeps the whole-PC scope whatever the folder keys say.
 #[gpui::test]
 fn ctrl_k_searches_the_whole_computer(cx: &mut TestAppContext) {
     use crate::explorer::scope::Scope;
@@ -7206,33 +7208,47 @@ fn ctrl_k_searches_the_whole_computer(cx: &mut TestAppContext) {
     let (ws, cx) = setup_workspace(cx, fs, r"C:	");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(r"C:	"));
-    let in_box = |cx: &mut VisualTestContext| {
+    let in_box = |view: &Entity<Explorer>, cx: &mut VisualTestContext| {
         cx.update(|window, cx| view.read(cx).filter_focused_for_test(window, cx))
     };
-    assert!(!in_box(cx));
-    cx.simulate_keystrokes("ctrl-k");
-    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Computer));
-    assert!(in_box(cx), "the cursor is in the search box");
+    assert!(!in_box(&view, cx));
+    cx.dispatch_action(FocusFilter);
     cx.simulate_input("report");
     view.update(cx, |v, _| assert_eq!(v.query, "report"));
-    cx.simulate_keystrokes("ctrl-shift-f");
-    view.update(cx, |v, _| {
-        assert_eq!(v.scope(), Scope::Subfolders);
-        assert_eq!(v.query, "report", "the text stays");
-    });
     cx.simulate_keystrokes("ctrl-k");
-    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Computer));
-    // Ctrl+F with the cursor already in the box goes back to this folder (#388).
-    cx.simulate_keystrokes("ctrl-f");
-    view.update(cx, |v, _| {
-        assert_eq!(v.scope(), Scope::Here);
+    cx.run_until_parked();
+    let search = ws.update(cx, |ws, _| ws.active_view().clone());
+    assert!(search.update(cx, |v, _| v.is_computer_page()));
+    assert_eq!(
+        search.update(cx, |v, _| v.query.clone()),
+        "report",
+        "the typed text went to the search tab"
+    );
+    assert!(in_box(&search, cx), "the cursor is in the search box");
+    // The scope stays the whole PC (#388): Ctrl+Shift+F and Ctrl+F only keep the box focused.
+    cx.simulate_keystrokes("ctrl-shift-f");
+    search.update(cx, |v, _| {
+        assert_eq!(v.scope(), Scope::Computer);
         assert_eq!(v.query, "report", "the text stays");
     });
-    assert!(in_box(cx));
+    cx.simulate_keystrokes("ctrl-f");
+    search.update(cx, |v, _| assert_eq!(v.scope(), Scope::Computer));
+    assert!(in_box(&search, cx));
+    // From the list too: the box takes the cursor back.
+    cx.simulate_keystrokes("down");
+    assert!(!in_box(&search, cx));
+    cx.simulate_keystrokes("ctrl-k");
+    search.update(cx, |v, _| assert_eq!(v.scope(), Scope::Computer));
+    assert!(in_box(&search, cx));
+    assert_eq!(
+        ws.update(cx, |ws, _| ws.tab_views().count()),
+        2,
+        "one search tab, opened once"
+    );
 }
 
-/// #388: Ctrl+F from this PC or subfolders with the cursor in the box (and the scope strip open)
-/// returns to this folder; from the list it only focuses the box and the scope stays.
+/// #388: Ctrl+F from subfolders with the cursor in the box returns to this folder; from the list
+/// it only focuses the box and the scope stays.
 #[gpui::test]
 fn ctrl_f_in_the_box_returns_to_this_folder(cx: &mut TestAppContext) {
     use crate::explorer::scope::Scope;
@@ -7246,29 +7262,23 @@ fn ctrl_f_in_the_box_returns_to_this_folder(cx: &mut TestAppContext) {
     };
     cx.simulate_keystrokes("ctrl-f");
     view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Here));
-    cx.simulate_keystrokes("ctrl-k");
+    cx.simulate_keystrokes("ctrl-shift-f");
     cx.run_until_parked();
-    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Computer));
-    assert!(in_box(cx));
+    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Subfolders));
     cx.simulate_keystrokes("ctrl-f");
-    cx.run_until_parked();
     view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Here));
     assert!(in_box(cx));
     // Pressed again in this folder: only selects the box's text, the scope stays.
     cx.simulate_keystrokes("ctrl-f");
     view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Here));
-    // Subfolders too.
-    cx.simulate_keystrokes("ctrl-shift-f");
-    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Subfolders));
-    cx.simulate_keystrokes("ctrl-f");
-    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Here));
     // From the list: focus the box, scope unchanged.
-    cx.simulate_keystrokes("ctrl-k down");
+    cx.simulate_keystrokes("ctrl-shift-f");
     cx.run_until_parked();
+    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Subfolders));
+    cx.simulate_keystrokes("down");
     assert!(!in_box(cx), "Down moved the cursor to the list");
-    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Computer));
     cx.simulate_keystrokes("ctrl-f");
-    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Computer));
+    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Subfolders));
     assert!(in_box(cx));
 }
 
@@ -7373,10 +7383,16 @@ fn whole_computer_search_includes_chosen_network_locations(cx: &mut TestAppConte
     });
     cx.dispatch_action(FocusFilter);
     cx.simulate_input("report");
-    // Into the search panel, End: the last scope (this PC).
+    // Into the search panel, End: the last scope (this PC) opens the computer search tab.
     cx.simulate_keystrokes("tab");
     cx.simulate_keystrokes("end");
-    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Computer));
+    cx.run_until_parked();
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    view.update(cx, |v, _| {
+        assert!(v.is_computer_page());
+        assert_eq!(v.scope(), Scope::Computer);
+        assert_eq!(v.query, "report", "the text came along");
+    });
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         cx.run_until_parked();
@@ -7460,24 +7476,28 @@ fn search_box_scopes_reach_the_whole_computer(cx: &mut TestAppContext) {
         v.scope() == Scope::Subfolders && v.search_results.as_ref().is_some_and(|r| !r.searching)
     });
     view.update(cx, |v, _| assert!(final_hits(v).is_empty()));
+    // Right again: whole PC. That search lives in its own tab, which opens with the text.
     cx.simulate_keystrokes("right");
-    view.update(cx, |v, _| {
+    cx.run_until_parked();
+    let search = ws.update(cx, |ws, _| ws.active_view().clone());
+    search.update(cx, |v, _| {
+        assert!(v.is_computer_page());
         assert_eq!(v.scope(), Scope::Computer);
         assert_eq!(v.query, "quarterly");
-        assert!(v.search_results.is_none(), "index not enabled yet");
     });
-    // Left goes back, Right forward again; typing goes on into the box, Esc closes the panel.
-    cx.simulate_keystrokes("left");
-    view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Subfolders));
-    cx.simulate_keystrokes("right");
-    cx.simulate_keystrokes("escape");
+    // The folder pane it came from is back on its folder with an empty box.
+    view.update(cx, |v, _| {
+        assert_eq!(v.scope(), Scope::Here);
+        assert!(v.query.is_empty());
+    });
+    assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), 2);
 
     // Enabled: results appear on their own once the index is built (full paths).
     cx.update(|_, cx| GlobalSearch::enable(cx));
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         cx.run_until_parked();
-        let hits = view.update(cx, |v, _| final_hits(v));
+        let hits = search.update(cx, |v, _| final_hits(v));
         if hits == [r"C:\deep\reports\quarterly-report-2026.pdf"] {
             break;
         }
@@ -7493,16 +7513,17 @@ fn search_box_scopes_reach_the_whole_computer(cx: &mut TestAppContext) {
 
     // Down into the list, Shift+Enter: open the containing folder and select the item.
     cx.simulate_keystrokes("down shift-enter");
-    wait_until(cx, &view, "file selected", |v| {
+    wait_until(cx, &search, "file selected", |v| {
         loaded(r"C:\deep\reports")(v) && selected_names(v) == ["quarterly-report-2026.pdf"]
     });
-    view.update(cx, |v, _| {
+    search.update(cx, |v, _| {
         assert_eq!(
             v.scope(),
             Scope::Here,
             "scope should reset to this folder after changing folders"
         );
         assert!(v.query.is_empty());
+        assert!(!v.is_computer_page(), "the search tab became a folder tab");
     });
 
     // Ctrl+T doesn't list files.

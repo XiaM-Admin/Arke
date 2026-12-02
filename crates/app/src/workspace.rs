@@ -1658,6 +1658,11 @@ impl Workspace {
             ExplorerEvent::Arrived { dir, names } => {
                 self.select_arrived_beside(tab_ix, pane_ix, dir, names, cx);
             }
+            // The whole PC was chosen in a folder pane: the search goes to the window's search
+            // tab, the pane it came from keeps its folder (and loses the text it handed over).
+            ExplorerEvent::ComputerSearch { text } => {
+                self.show_computer_search(tab_ix, source, text.clone(), true, window, cx);
+            }
             ExplorerEvent::BatchRename { items } => {
                 self.open_batch_rename(source, items.clone(), window, cx);
             }
@@ -1665,16 +1670,25 @@ impl Workspace {
                 close_on_done,
                 renamed,
                 failures,
-            } => {
-                // The dialog keeps or closes itself (`close_on_done`); the slot clears on `Closed`.
-                if let Some(slot) = self.batch_rename.as_ref() {
-                    let (dialog, close_on_done) = (slot.dialog.clone(), *close_on_done);
-                    let (renamed, failures) = (renamed.clone(), failures.clone());
-                    dialog.update(cx, |dialog, cx| {
-                        dialog.finished(renamed, failures, close_on_done, cx);
-                    });
-                }
-            }
+            } => self.batch_rename_finished(close_on_done, renamed, failures, cx),
+        }
+    }
+
+    /// The batch rename dialog's report. The dialog keeps or closes itself (`close_on_done`); the
+    /// slot clears on `Closed`.
+    fn batch_rename_finished(
+        &mut self,
+        close_on_done: &bool,
+        renamed: &[(PathBuf, String)],
+        failures: &[(PathBuf, String)],
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(slot) = self.batch_rename.as_ref() {
+            let (dialog, close_on_done) = (slot.dialog.clone(), *close_on_done);
+            let (renamed, failures) = (renamed.to_vec(), failures.to_vec());
+            dialog.update(cx, |dialog, cx| {
+                dialog.finished(renamed, failures, close_on_done, cx);
+            });
         }
     }
 
@@ -1828,16 +1842,18 @@ impl Workspace {
             .is_some_and(|g| g.0.read(cx).settings.one_tab_per_folder)
     }
 
-    /// The tab (and side of it) showing `path`, with no page over it.
+    /// The tab (and side of it) showing `path`, with no page over it. The computer search page
+    /// keeps its folder underneath without being the tab of it: opening that folder still gets an
+    /// ordinary folder tab.
     pub(crate) fn tab_showing(&self, path: &Path, cx: &App) -> Option<(usize, usize)> {
         self.tabs.iter().enumerate().find_map(|(t, tab)| {
             tab.panes
                 .iter()
                 .position(|pane| {
+                    let view = pane.view.read(cx);
                     self.page_title(pane.view.entity_id()).is_none()
-                        && pane
-                            .view
-                            .read(cx)
+                        && !view.is_computer_page()
+                        && view
                             .display_path()
                             .is_some_and(|p| crate::explorer::same_folder(p, path))
                 })
@@ -2498,7 +2514,9 @@ impl Workspace {
         window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
     }
 
-    /// `arke.exe --search <text>`: the active pane searches the whole computer for `text`.
+    /// `arke.exe --search <text>`: the window's computer search tab opens (or comes forward) with
+    /// `text`, after a page over the folder it was asked from steps aside. That folder pane keeps
+    /// its own query and scope: the text was not typed there.
     pub(crate) fn search_computer(
         &mut self,
         text: String,
@@ -2506,8 +2524,56 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.drop_shown_page();
+        let tab_ix = self.active;
         let view = self.active_view().clone();
-        view.update(cx, |e, cx| e.search_computer(text, window, cx));
+        self.show_computer_search(tab_ix, &view, text, false, window, cx);
+    }
+
+    /// The tab and side showing this window's computer search page ("整機搜尋"), if it has one.
+    pub(crate) fn computer_search_pane(&self, cx: &App) -> Option<(usize, usize)> {
+        self.tabs.iter().enumerate().find_map(|(t, tab)| {
+            tab.panes
+                .iter()
+                .position(|pane| pane.view.read(cx).is_computer_page())
+                .map(|pane| (t, pane))
+        })
+    }
+
+    /// Opens the window's computer search page right after tab `tab_ix`, on the folder `source`
+    /// shows (`text` searching it), or brings the one it already has forward. A page over that tab
+    /// steps aside and the search box takes the cursor; `text` replaces the query when it isn't
+    /// empty. `reset_source` leaves the folder pane that asked on its folder listing: the text went
+    /// to the search page.
+    fn show_computer_search(
+        &mut self,
+        tab_ix: usize,
+        source: &Entity<Explorer>,
+        text: String,
+        reset_source: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((tab, pane)) = self.computer_search_pane(cx) {
+            self.activate_pane(tab, pane, window, cx);
+            // A page over the tab steps aside; the tab and what it was searching stay.
+            self.drop_shown_page();
+            let view = self.tabs[tab].panes[pane].view.clone();
+            view.update(cx, |e, cx| e.reuse_computer_search(text, window, cx));
+        } else {
+            let path = source
+                .read(cx)
+                .display_path()
+                .map_or_else(home, Path::to_path_buf);
+            // One tab only: it opens even on a folder another tab shows. `insert_tab` places it
+            // after the pinned tabs when `tab_ix + 1` would split them.
+            let at = self.insert_tab(path, tab_ix + 1, true, window, cx);
+            let view = self.tabs[at].view().clone();
+            view.update(cx, |e, cx| e.init_computer_page(text, cx));
+            view.update(cx, |e, cx| e.focus_search_box(window, cx));
+        }
+        if reset_source {
+            source.update(cx, Explorer::reset_filter);
+        }
         cx.notify();
     }
 

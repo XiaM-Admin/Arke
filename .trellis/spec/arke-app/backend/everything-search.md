@@ -188,3 +188,170 @@ let queued = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_boo
 if queued { unsafe { DispatchMessageW(&message) }; }
 if !queued { unsafe { MsgWaitForMultipleObjects(None, false, millis, QS_ALLINPUT) }; }
 ```
+
+---
+
+## Scenario: The computer search tab ("整机搜索")
+
+### 1. Scope / Trigger
+
+- Trigger: any change to the whole-PC scope entry points, the search tab's creation/reuse,
+  the Explorer↔Workspace event, the search panel layout on the search page, or moving such a
+  tab between windows.
+- The search tab is an ordinary folder-backed tab whose Explorer carries a session-only
+  `computer_page` flag. It reuses the whole search pane; do not build a second search UI.
+
+### 2. Signatures
+
+```rust
+// explorer.rs
+pub(crate) enum ExplorerEvent { /* … */ ComputerSearch { text: String } }
+impl Explorer {
+    pub(crate) const fn is_computer_page(&self) -> bool;
+    pub(crate) fn tab_title(&self) -> SharedString; // t!("tab.computer_search") when flagged
+    pub(crate) fn reset_filter(&mut self, cx);      // computer page: clears text+query, keeps scope
+}
+
+// explorer_scope.rs — user request vs local execution
+pub(crate) fn request_scope(&mut self, scope: Scope, cx) -> bool; // true = handed to Workspace
+pub(crate) fn set_scope(&mut self, scope: Scope, cx);             // Computer-only on a page
+
+// explorer_filters.rs
+pub(crate) fn init_computer_page(&mut self, text: String, cx);            // seed, then enter Computer
+pub(crate) fn reuse_computer_search(&mut self, text: String, window, cx); // empty text: focus only
+pub(crate) fn focus_search_box(&mut self, window, cx);
+
+// workspace.rs
+pub(crate) fn computer_search_pane(&self, cx: &App) -> Option<(usize, usize)>;
+fn show_computer_search(tab_ix: usize, source: &Entity<Explorer>, text: String,
+                        reset_source: bool, window, cx); // singleton open/reuse/CLI
+
+// workspace_tabmove.rs
+pub(crate) struct MovedTab { /* panes: Vec<MovedPane> … */ }
+struct MovedPane { path: PathBuf, history: History, search: Option<String> } // Some("") = empty page
+pub(super) fn adopt_tab(/* … */) -> bool; // false = rejected, nothing mutated
+```
+
+### 3. Contracts
+
+- **One search page per window.** `show_computer_search` finds it via
+  `computer_search_pane`; reuse activates its tab+side, `drop_shown_page()` dismisses a
+  covering page, non-empty text replaces the query, and the box always takes the cursor.
+  Creation uses `insert_tab` at source+1 on the source's folder (`home()` fallback);
+  `insert_tab` clamps the position after the pinned group.
+- **UI request moves the text; CLI does not.** `request_scope(Computer)` from a normal pane
+  emits `ComputerSearch { text: self.query.clone() }` and returns **without** switching scope
+  or starting a query there; the workspace handler then resets the source pane
+  (`reset_filter`). `Workspace::search_computer` (CLI `--search`) dismisses the source's
+  covering page but keeps its query and scope (`reset_source = false`).
+- **gpui delivery.** The vendored GPUI queues `Effect::Emit` and delivers it after the emitting
+  update, so `on_explorer_event` handles `ComputerSearch` directly (no extra defer); the
+  handler may update the source entity safely.
+- **Fixed scope.** On a computer page `set_scope` refuses non-Computer scopes (Ctrl+F,
+  Ctrl+Shift+F, toggle-search-mode just focus the box). `request_scope` on a page falls
+  through to `set_scope` (no event). `panel_rows` and `render_scope_strip` omit the scope row;
+  keyboard entry/cursor recovery land on the first visible control; widen buttons and the
+  folder-result "Search in this folder" action are hidden and `search_in_folder` guards
+  against it.
+- **Tab icon and path bar.** The tab strips draw `Icon::Search` instead of a folder for a
+  computer page (split halves per pane). The path bar follows the highlighted result
+  (`selected_result_dir`: a file's folder, a folder's own path) and shows it as one
+  full-path piece (`display_crumbs`); `path_bar_dir` drives the lead/tail chevrons and the
+  path edit seed. With nothing highlighted it falls back to the backing folder.
+- **Esc / navigation.** Both Esc paths call `reset_filter`: on a page it clears the input and
+  internal query and calls `on_query_changed` explicitly (`TextInput::set_text` only
+  notifies), so the empty-query `run_global` bumps `global_serial` and a pending answer is
+  dropped — the prompt (or a backend status card) shows in place. Non-Refresh `go_to` clears
+  `computer_page` before the reset (the tab becomes an ordinary folder tab, title follows the
+  folder); Refresh keeps the page and reruns.
+- **Folder identity.** `tab_showing` skips computer pages, so one-tab-per-folder and "show in
+  folder" still resolve to ordinary folder tabs; the page keeps its folder underneath without
+  being that folder's tab.
+- **Cross-window moves.** `moved_tab` snapshots `is_computer_page().then(|| query.clone())`;
+  `apply_moved` restores each pane via `init_computer_page` after histories/split (focus left
+  to the existing active-side handling). `adopt_tab` returns `false` before touching either
+  window when the tab carries a search page and the destination already has one; `detach_tab`
+  and `activate_window` run only when `landed`. Tear-off (`adopt_first`) always applies.
+- **Session.** Tabs persist as their backing folder; the search page and query are not
+  restored (duplicate tab likewise opens the folder).
+
+### 4. Validation & Error Matrix
+
+| Condition | Result |
+|---|---|
+| Scope set to Computer from a folder pane (chip, row keys, widen, Ctrl+K) | `ComputerSearch` emitted; the pane keeps its folder and gets its filter reset |
+| Same in a pane that is already the computer page | No event; scope stays Computer, box focused |
+| Reuse asked with empty text (e.g. Ctrl+K with nothing typed) | Cursor into the box; existing query and results stay |
+| Reuse destination covered by Home/Settings/etc. | Page dismissed (`drop_shown_page`), tab and query stay |
+| Esc on the computer page with a query in flight | Text+query cleared, serial bumped, late answer dropped, prompt/status card in place |
+| Folder result opened (unpinned) | Same tab navigates; flag cleared before the filter reset; title becomes the folder |
+| Refresh (F5) on the computer page | Page kept; query rerun |
+| `arke.exe --search` while a page covers the source | Page steps aside; source query/scope preserved; search tab opened/reused |
+| Two windows both having a search page; one is dragged over the other | Move rejected: both windows and queries untouched, source keeps the tab |
+| Search tab moved to a window without one (drop or tear-off) | Restored as that window's search page; query reruns there |
+| Insertion point inside the pinned group | Clamped after the pinned tabs |
+
+### 5. Good/Base/Bad Cases
+
+- Good: Ctrl+K in a folder tab opens/reuses the one 整机搜索 tab beside it with the typed
+  text; the folder tab shows its listing again with an empty box; Esc on the page restores the
+  prompt in place; dragging the page to another window carries its query.
+- Base: a window never opening whole-PC search never shows the tab; direct Explorer-level
+  `set_scope(Computer)` still executes inline (that is the executor used by unit tests).
+- Bad: rendering whole-PC results inline from a UI entry (the old behavior), duplicating the
+  search UI in a workspace page entity, clearing the box without `on_query_changed` (stale
+  results can return), detaching the source on a rejected cross-window move.
+
+### 6. Tests Required
+
+- `tests_computer_search_tab.rs` (module `tests::computer_search`):
+  `choosing_this_pc_opens_the_search_tab_beside_the_folder` (placement, title, focus, text
+  moved, source reset, single query, window title), `the_search_tab_opens_after_the_pinned_tabs`,
+  `the_search_tab_is_reused_and_keeps_its_query`, `the_scope_row_is_not_in_the_search_panel`
+  (rows + keyboard entry), `escape_clears_the_search_page_and_a_pending_answer_cannot_bring_it_back`,
+  `opening_a_folder_result_leaves_the_search_page`, `search_computer_opens_or_reuses_the_search_tab`
+  (CLI source preserved), `one_tab_per_folder_skips_the_search_tab`,
+  `the_path_bar_follows_the_selected_result` (crumb pieces per highlighted hit).
+- `tests_tab_drag.rs`: `a_search_tab_dropped_in_another_window_becomes_its_search_page`,
+  `a_search_tab_dropped_on_a_window_that_has_one_stays_where_it_is`,
+  `tearing_a_search_tab_off_keeps_its_query`, `a_split_search_tab_moves_with_both_sides`.
+- Updated expectations: `ctrl_k_searches_the_whole_computer`,
+  `ctrl_f_in_the_box_returns_to_this_folder`, `search_box_scopes_reach_the_whole_computer`,
+  `whole_computer_search_includes_chosen_network_locations`, `folder_keys_work_on_home`.
+- Assertion points: tab titles/order (`tab_titles_for_test`), active pane, box focus, query
+  text, `is_computer_page()`, `global_serial_for_test` movement, `fake.queries()` counts,
+  window title `<tab.computer_search> - Arke`.
+
+### 7. Wrong vs Correct
+
+#### Wrong — UI scope entry switches the folder pane inline
+
+```rust
+// The results replace the folder tab's listing and the tab keeps the folder's title.
+fn focus_computer_search(&mut self, _: &FocusComputerSearch, window, cx) {
+    self.set_scope(Scope::Computer, cx);
+    self.focus_filter_input(window, cx);
+}
+```
+
+#### Correct — the user's request goes through the workspace's search tab
+
+```rust
+if self.request_scope(scope::Scope::Computer, cx) { return; } // emitted ComputerSearch
+self.focus_filter_input(window, cx);                          // only on a computer page
+```
+
+#### Wrong — clearing the search page by rewriting the box only
+
+```rust
+self.query.clear();
+self.filter_input.update(cx, |i, cx| i.set_text("", cx)); // notifies the view; the pending query survives
+```
+
+#### Correct — run the cleared query through the pipeline so the serial moves
+
+```rust
+self.query.clear();
+self.filter_input.update(cx, |i, cx| i.set_text("", cx));
+self.on_query_changed(cx); // empty query path bumps global_serial and drops the pending task
+```

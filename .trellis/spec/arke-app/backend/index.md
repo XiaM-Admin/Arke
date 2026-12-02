@@ -17,7 +17,7 @@ This directory contains guidelines for backend development. Fill in each file wi
 | [Startup & Relaunch Ordering](./startup-relaunch.md) | Relaunch ordering in `app_main`, internal flag placement/detection, warm-launch and listener rules, PPID reparent gate | Filled |
 | [Media Hosts & Player Contracts](./media-hosts.md) | Out-of-process media hosts (thumb/video), Shell traits, frame ring, timeouts | Filled |
 | [Settings JSON & Migrations](./settings-json.md) | Evolving settings.json: serde(other) enums, legacy-key migrations in both parse paths | Filled |
-| [Everything as the Whole-PC Search Backend](./everything-search.md) | Everything IPC2 client (WM_COPYDATA wire, message pump, UIPI), GlobalSearch state machine/fallback, dm: local-ISO caveat, FakeEverything test pattern | Filled |
+| [Everything as the Whole-PC Search Backend](./everything-search.md) | Everything IPC2 client (WM_COPYDATA wire, message pump, UIPI), GlobalSearch state machine/fallback, dm: local-ISO caveat, FakeEverything test pattern; computer search tab contract (computer_page flag, ExplorerEvent::ComputerSearch, request_scope vs set_scope, singleton tab reuse, cross-window move rules) | Filled |
 | [Workspace Modals Tied to a Tab](./modal-dialogs.md) | Tab-scoped dialog lifetime (source release observer), submitting close gate, paste hook | Filled |
 | [File-Op Results & Batch Undo](./file-ops-results.md) | RenameMany phases, failure surfacing, row accounting, split order, undo and search refresh | Filled |
 | [Directory Structure](./directory-structure.md) | Module organization and file layout | To fill |

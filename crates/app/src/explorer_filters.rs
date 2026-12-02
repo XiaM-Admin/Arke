@@ -236,16 +236,37 @@ fn choices<T: Copy + PartialEq>(
 }
 
 impl Explorer {
-    /// Replaces the box text the way a filter does and reruns the search, keeping the panel open.
-    /// `arke.exe --search <text>`: a whole computer search for `text`, the box filled in and focused.
-    pub(crate) fn search_computer(
+    /// Makes this pane the window's computer search tab ("整機搜尋"): the flag, the text seeded,
+    /// then the whole-PC scope entered, so the first query runs once with that text. Focus is left
+    /// to the caller ([`Self::focus_search_box`]), which lets a moved split tab restore its side.
+    pub(crate) fn init_computer_page(&mut self, text: String, cx: &mut Context<Self>) {
+        self.computer_page = true;
+        if !text.is_empty() {
+            self.filter_input
+                .update(cx, |input, cx| input.set_text(text.clone(), cx));
+            self.query = text;
+        }
+        self.set_scope(crate::explorer::scope::Scope::Computer, cx);
+    }
+
+    /// A whole-PC search asked for again with the tab already open: a non-empty `text` replaces
+    /// the query and searches it, an empty one only takes the cursor into the box.
+    pub(crate) fn reuse_computer_search(
         &mut self,
         text: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_scope(crate::explorer::scope::Scope::Computer, cx);
+        if text.is_empty() {
+            self.focus_search_box(window, cx);
+            return;
+        }
         self.write_query(text, None, true, window, cx);
+    }
+
+    /// Puts the cursor in the search box with its text selected, ready to type over.
+    pub(crate) fn focus_search_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_filter_input(window, cx);
     }
 
     /// Focus stays in the panel when it has it (keyboard use); `focus_box` moves it to the box

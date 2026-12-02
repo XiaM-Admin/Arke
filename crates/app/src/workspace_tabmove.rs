@@ -6,7 +6,8 @@
 //! - GPUI windows don't share a drag. The window the drag started in keeps the mouse captured while
 //!   the button is down, so the release arrives there, at a position outside it.
 //! - A pane lives in entities tied to its window, so the tab is rebuilt in the other window from
-//!   its folders and back/forward history; the old one closes without going to "Reopen closed tab".
+//!   its folders and back/forward history, and a computer search page's query; the old one closes
+//!   without going to "Reopen closed tab".
 //! - Each window keeps where its tabs were drawn ([`TabLayoutCache`]), so a tab dropped on it from
 //!   another window can go between the tabs under the cursor.
 
@@ -18,16 +19,24 @@ use std::sync::Arc;
 
 use arke_core::History;
 use gpui::{
-    AnyElement, App, Bounds, Context, DispatchPhase, IntoElement, MouseButton, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Styled, Window, WindowHandle, canvas, point, px,
+    AnyElement, App, Bounds, Context, DispatchPhase, Entity, IntoElement, MouseButton,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled, Window, WindowHandle, canvas, point, px,
 };
 
 use super::Workspace;
 use crate::explorer::Explorer;
 
+/// A pane on its way to another window: its folder and back/forward history, and the query of a
+/// computer search page ("整機搜尋", `Some`), empty boxes included.
+struct MovedPane {
+    path: PathBuf,
+    history: History,
+    search: Option<String>,
+}
+
 /// A tab on its way to another window: each pane's folder and history, and how the tab was set up.
 pub(crate) struct MovedTab {
-    panes: Vec<(PathBuf, History)>,
+    panes: Vec<MovedPane>,
     active_pane: usize,
     ratio: f32,
     pinned: bool,
@@ -38,7 +47,12 @@ pub(crate) struct MovedTab {
 impl MovedTab {
     /// The folder of the first pane, which a new window opens on.
     pub(crate) fn first_folder(&self) -> Option<&Path> {
-        self.panes.first().map(|(path, _)| path.as_path())
+        self.panes.first().map(|pane| pane.path.as_path())
+    }
+
+    /// Whether one of its panes is a computer search page. A window has one, so it takes no other.
+    fn carries_search(&self) -> bool {
+        self.panes.iter().any(|pane| pane.search.is_some())
     }
 }
 
@@ -233,10 +247,13 @@ impl Workspace {
                 (Some((handle, local)), _) => handle
                     .update(cx, |ws, window, cx| {
                         let at = ws.drop_index(local, cx);
-                        ws.adopt_tab(moved, at, window, cx);
-                        window.activate_window();
+                        let landed = ws.adopt_tab(moved, at, window, cx);
+                        if landed {
+                            window.activate_window();
+                        }
+                        landed
                     })
-                    .is_ok(),
+                    .unwrap_or(false),
                 (None, Some(bounds)) => {
                     crate::open_moved_tab_window(cx, &services, moved, bounds).is_some()
                 }
@@ -336,12 +353,17 @@ impl Workspace {
     /// Tab `ix` as it would move to another window. `None` when no pane shows a folder.
     fn moved_tab(&self, ix: usize, cx: &App) -> Option<MovedTab> {
         let tab = self.tabs.get(ix)?;
-        let panes: Vec<(PathBuf, History)> = tab
+        let panes: Vec<MovedPane> = tab
             .panes
             .iter()
             .filter_map(|p| {
                 let e = p.view.read(cx);
-                Some((e.display_path()?.to_path_buf(), e.history.clone()))
+                Some(MovedPane {
+                    path: e.display_path()?.to_path_buf(),
+                    history: e.history.clone(),
+                    // The page and its query travel; an empty box is a page too.
+                    search: e.is_computer_page().then(|| e.query.clone()),
+                })
             })
             .collect();
         (!panes.is_empty()).then(|| MovedTab {
@@ -355,16 +377,20 @@ impl Workspace {
     }
 
     /// A tab from another window arrives at `at` (pinned ones at the end of the pinned group) and
-    /// becomes the active one.
+    /// becomes the active one. `false` when it isn't taken: a window keeps one computer search
+    /// page, and this one already has one, so both windows stay as they were.
     pub(super) fn adopt_tab(
         &mut self,
         moved: MovedTab,
         at: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        if moved.carries_search() && self.computer_search_pane(cx).is_some() {
+            return false;
+        }
         let Some(first) = moved.first_folder().map(Path::to_path_buf) else {
-            return;
+            return false;
         };
         let at = if moved.pinned {
             at.min(self.pinned_count())
@@ -380,6 +406,7 @@ impl Workspace {
         if let Some(ix) = self.tabs.iter().position(|t| t.id == id) {
             self.apply_moved(ix, moved, window, cx);
         }
+        true
     }
 
     /// A new window opened for a torn-off tab takes it as its first tab (already on its folder).
@@ -396,7 +423,8 @@ impl Workspace {
     }
 
     /// Gives tab `ix` (open on the moved tab's first folder) the rest of the moved tab: the other
-    /// side of a split, each side's history, and Home on top if it was there.
+    /// side of a split, each side's history, a search page's query, and Home on top if it was
+    /// there.
     fn apply_moved(
         &mut self,
         ix: usize,
@@ -405,26 +433,33 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let mut panes = moved.panes.into_iter();
-        let Some((_, first)) = panes.next() else {
+        let Some(first) = panes.next() else {
             return;
         };
         let second = panes.next();
-        if let Some((path, _)) = &second {
-            self.split(ix, path.clone(), window, cx);
+        if let Some(second) = &second {
+            self.split(ix, second.path.clone(), window, cx);
         }
-        let histories = std::iter::once(first).chain(second.map(|(_, h)| h));
-        let Some(tab) = self.tabs.get_mut(ix) else {
-            return;
+        let views: Vec<Entity<Explorer>> = {
+            let Some(tab) = self.tabs.get_mut(ix) else {
+                return;
+            };
+            tab.active_pane = moved.active_pane.min(tab.panes.len() - 1);
+            tab.ratio = moved.ratio.clamp(0.2, 0.8);
+            tab.synced = moved.synced && tab.is_split();
+            tab.panes.iter().map(|pane| pane.view.clone()).collect()
         };
-        for (pane, history) in tab.panes.iter().zip(histories) {
-            pane.view.update(cx, |e, cx| {
-                e.history = history;
+        for (view, pane) in views.iter().zip(std::iter::once(first).chain(second)) {
+            view.update(cx, |e, cx| {
+                e.history = pane.history;
+                if let Some(query) = pane.search {
+                    // The search page again, on this window: its scope and query run here. The
+                    // cursor stays with the side the tab shows (`focus_active` below).
+                    e.init_computer_page(query, cx);
+                }
                 cx.notify();
             });
         }
-        tab.active_pane = moved.active_pane.min(tab.panes.len() - 1);
-        tab.ratio = moved.ratio.clamp(0.2, 0.8);
-        tab.synced = moved.synced && tab.is_split();
         self.active = ix;
         if moved.home {
             // Its history already holds the page as the place it was left from.

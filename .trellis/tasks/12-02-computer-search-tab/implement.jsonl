@@ -1,0 +1,3 @@
+{"file": ".trellis/tasks/12-02-computer-search-tab/research/current-flow.md", "reason": "Code evidence with file:line anchors for the scope switch, search mode lifecycle, events, tabs/pages and tests that must change; the implementer should read this before editing."}
+{"file": ".trellis/spec/arke-app/backend/everything-search.md", "reason": "Whole-PC backend contracts and UI states (EverythingState, revision re-query, status texts, FakeEverything) that the search tab must preserve unchanged."}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Adding a new ExplorerEvent consumed by Workspace touches the Explorer->Workspace event layer; follow the cross-layer checklist for the new event contract."}

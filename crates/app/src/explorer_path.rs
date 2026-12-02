@@ -645,6 +645,11 @@ impl Explorer {
 
     /// The folder's breadcrumbs, a renamed drive or network place under its name.
     fn display_crumbs(&self) -> Vec<(String, PathBuf)> {
+        // The computer search page follows the selection: the bar names where the highlighted
+        // result is, as one piece so even a narrow bar reads the whole path.
+        if let Some(dir) = self.selected_result_dir() {
+            return vec![(dir.display().to_string(), dir)];
+        }
         let mut crumbs = self
             .display_path()
             .map_or_default(arke_core::path::breadcrumbs);
@@ -913,7 +918,7 @@ impl Explorer {
                 .into_any_element();
         }
         let crumbs = self.crumb_elements(compact, window, cx);
-        let current_dir = self.display_path().map(Path::to_path_buf);
+        let current_dir = self.path_bar_dir();
         let open_menu = self.path_popup.as_ref().map(|p| p.menu);
         // Leading ›: Home, Documents, the drives and network shares (left out while the bar is
         // shrunk).

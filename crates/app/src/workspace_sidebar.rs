@@ -4533,6 +4533,7 @@ impl Workspace {
 
     /// Dual-pane tab: one row split in half, the active half tinted; clicking a half focuses that pane.
     fn tab_halves(
+        &self,
         ix: usize,
         active_pane: Option<usize>,
         titles: Vec<SharedString>,
@@ -4542,6 +4543,10 @@ impl Workspace {
             .into_iter()
             .enumerate()
             .map(|(pane, title)| {
+                let search = self.tabs[ix]
+                    .panes
+                    .get(pane)
+                    .is_some_and(|p| p.view.read(cx).is_computer_page());
                 div()
                     .id(("tab-half", ix * 2 + pane))
                     .flex_1()
@@ -4553,7 +4558,16 @@ impl Workspace {
                     .gap(theme::s_6())
                     .rounded(theme::r_4())
                     .when(active_pane == Some(pane), |d| d.bg(theme::signal_wash()))
-                    .child(kind_icon(FileKind::Folder, theme::icon()))
+                    .child(if search {
+                        svg()
+                            .path(Icon::Search.path())
+                            .size(theme::icon())
+                            .flex_none()
+                            .text_color(theme::text_muted())
+                            .into_any_element()
+                    } else {
+                        kind_icon(FileKind::Folder, theme::icon())
+                    })
                     .child(div().min_w_0().truncate().child(title))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
@@ -4788,18 +4802,20 @@ impl Workspace {
             },
         );
         let row = if split {
-            row.children(Self::tab_halves(
-                ix,
-                active.then_some(tab.active_pane),
-                titles,
-                cx,
-            ))
+            row.children(self.tab_halves(ix, active.then_some(tab.active_pane), titles, cx))
         } else {
             let title = titles.into_iter().next().unwrap_or_default();
-            // Home, Settings and Recycle Bin use their own page icon.
+            // Home, Settings and Recycle Bin use their own page icon; the computer search
+            // tab uses the search icon instead of a folder.
             let icon = match self.page_title(tab.view().entity_id()) {
                 Some((_, icon)) => svg()
                     .path(icon.path())
+                    .size(theme::icon())
+                    .flex_none()
+                    .text_color(theme::text_muted())
+                    .into_any_element(),
+                None if tab.view().read(cx).is_computer_page() => svg()
+                    .path(Icon::Search.path())
                     .size(theme::icon())
                     .flex_none()
                     .text_color(theme::text_muted())

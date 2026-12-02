@@ -247,7 +247,14 @@ impl Explorer {
     }
 
     /// Change scope: keep the typed text and rerun for the new scope.
+    ///
+    /// This is the local executor: the user's choice goes through [`Self::request_scope`], which
+    /// hands the whole PC to the workspace's search tab. A computer search page only accepts
+    /// "this PC".
     pub(crate) fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        if self.computer_page && scope != Scope::Computer {
+            return;
+        }
         if scope == self.scope() {
             // "Subfolders" again while searching one folder ("Search in this folder"): back to
             // the whole folder shown.
@@ -285,6 +292,21 @@ impl Explorer {
         cx.notify();
     }
 
+    /// A scope the user picked (the scope row and its keys, the widen buttons, Ctrl+K). "This PC"
+    /// in a folder pane asks the workspace to open or reuse the computer search tab, carrying the
+    /// typed text over: the search doesn't happen in this pane, which keeps its folder. Returns
+    /// whether the request was handed over.
+    pub(crate) fn request_scope(&mut self, scope: Scope, cx: &mut Context<Self>) -> bool {
+        if scope == Scope::Computer && !self.computer_page {
+            cx.emit(ExplorerEvent::ComputerSearch {
+                text: self.query.clone(),
+            });
+            return true;
+        }
+        self.set_scope(scope, cx);
+        false
+    }
+
     /// "Search in this folder" on a folder item: a subfolder search rooted at `dir`, with the
     /// cursor in the search box, like VS Code's "Find in Folder". The folder shown stays.
     pub(crate) fn search_in_folder(
@@ -293,6 +315,10 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The computer search page searches every drive: there is no folder to search in.
+        if self.computer_page {
+            return;
+        }
         let dir = arke_core::remote::canonical(dir);
         let here = self.current_path() == Some(dir.as_path());
         self.search_in = (!here).then_some(dir);
@@ -348,14 +374,19 @@ impl Explorer {
 
     pub(super) fn bind_scope_actions<E: InteractiveElement>(el: E, cx: &mut Context<Self>) -> E {
         el.on_action(cx.listener(|this, _: &PanelEnter, window, cx| {
-            let at = PanelItem::Scope(this.scope());
+            let rows = this.panel_rows(cx);
+            let at = this.panel_first(&rows);
             this.focus_panel(at, window, cx);
         }))
     }
 
-    /// Keyboard stops of the panel, row by row, as drawn.
+    /// Keyboard stops of the panel, row by row, as drawn. The computer search page has no scope
+    /// row: it is fixed to the whole PC.
     pub(crate) fn panel_rows(&self, cx: &App) -> Vec<Vec<PanelItem>> {
-        let mut rows = vec![Scope::ALL.map(PanelItem::Scope).to_vec()];
+        let mut rows = Vec::new();
+        if !self.computer_page {
+            rows.push(Scope::ALL.map(PanelItem::Scope).to_vec());
+        }
         if self.scope() == Scope::Computer {
             let (service, rebuild) = index_control_state(cx);
             let controls: Vec<PanelItem> = [
@@ -378,6 +409,15 @@ impl Explorer {
         rows
     }
 
+    /// Where Tab from the box lands: the selected scope, or, on the computer search page (no scope
+    /// row), the first control shown.
+    fn panel_first(&self, rows: &[Vec<PanelItem>]) -> PanelItem {
+        match rows.first().and_then(|row| row.first()) {
+            Some(&PanelItem::Scope(_)) | None => PanelItem::Scope(self.scope()),
+            Some(&first) => first,
+        }
+    }
+
     /// The keyboard position, moved to a neighbour when its item went away (Clear filters after
     /// clearing, index controls after leaving "this PC").
     pub(crate) fn panel_at(&self, rows: &[Vec<PanelItem>]) -> PanelItem {
@@ -387,7 +427,15 @@ impl Explorer {
         }
         match at {
             PanelItem::ClearFilters => PanelItem::Filter(Facet::Date),
-            _ => PanelItem::Scope(self.scope()),
+            // A scope row is drawn: come back in on the selected scope.
+            _ if rows
+                .first()
+                .is_some_and(|row| row.iter().any(|i| matches!(i, PanelItem::Scope(_)))) =>
+            {
+                PanelItem::Scope(self.scope())
+            }
+            // No scope row (the computer search page): the first control shown.
+            _ => self.panel_first(rows),
         }
     }
 
@@ -450,7 +498,9 @@ impl Explorer {
             // Scopes are radio buttons: Left, Right, Home and End select.
             (PanelItem::Scope(scope), Move::Left | Move::Right | Move::Home | Move::End) => {
                 self.panel_cursor = next;
-                self.set_scope(scope, cx);
+                if self.request_scope(scope, cx) {
+                    return;
+                }
             }
             // Coming into the scope row from another row: the selected one.
             (PanelItem::Scope(_), _) => self.panel_cursor = PanelItem::Scope(self.scope()),
@@ -467,7 +517,11 @@ impl Explorer {
         }
         let rows = self.panel_rows(cx);
         match self.panel_at(&rows) {
-            PanelItem::Scope(scope) => self.set_scope(scope, cx),
+            PanelItem::Scope(scope) => {
+                if self.request_scope(scope, cx) {
+                    return;
+                }
+            }
             PanelItem::Filter(facet) => self.toggle_filter_menu(facet, true, window, cx),
             PanelItem::ClearFilters => {
                 self.clear_filters(window, cx);
@@ -793,6 +847,10 @@ impl Explorer {
 
     /// No match in this folder: offer buttons to widen the scope directly.
     pub(crate) fn widen_buttons(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // The computer search page already searches every drive: nothing to widen to.
+        if self.computer_page {
+            return None;
+        }
         let targets: &[(Scope, &'static str, Cow<'static, str>)] = match self.scope() {
             Scope::Here => &[
                 (
@@ -849,7 +907,9 @@ impl Explorer {
                     )
                     .child(label.to_string())
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.set_scope(target, cx);
+                        if this.request_scope(target, cx) {
+                            return;
+                        }
                         this.keep_filter_focus(window, cx);
                     })),
             );
@@ -1019,7 +1079,9 @@ impl Explorer {
             )
             .child(div().min_w_0().truncate().child(scope.label().to_string()))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.set_scope(scope, cx);
+                if this.request_scope(scope, cx) {
+                    return;
+                }
                 this.panel_cursor = PanelItem::Scope(scope);
                 if !this.panel_focus.is_focused(window) {
                     this.keep_filter_focus(window, cx);
@@ -1048,6 +1110,26 @@ impl Explorer {
                 cursor == Some(PanelItem::Scope(scope)),
                 cx,
             )
+        });
+        // The computer search page searches every drive already: its scope row is left out.
+        let scope_row = (!self.computer_page).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(theme::s_8())
+                .child(panel_heading(t!("scope.section"), None))
+                .child(
+                    div()
+                        .id("scope-group")
+                        .a11y(gpui::Role::RadioGroup, t!("scope.section"))
+                        .p(theme::s_2())
+                        .flex()
+                        .gap(theme::s_2())
+                        .rounded(theme::r_8())
+                        .bg(theme::segment_track())
+                        .children(segments),
+                )
+                .into_any_element()
         });
         let status = div()
             .min_h(theme::s_24())
@@ -1108,18 +1190,7 @@ impl Explorer {
                     .flex()
                     .flex_col()
                     .gap(theme::s_8())
-                    .child(panel_heading(t!("scope.section"), None))
-                    .child(
-                        div()
-                            .id("scope-group")
-                            .a11y(gpui::Role::RadioGroup, t!("scope.section"))
-                            .p(theme::s_2())
-                            .flex()
-                            .gap(theme::s_2())
-                            .rounded(theme::r_8())
-                            .bg(theme::segment_track())
-                            .children(segments),
-                    )
+                    .children(scope_row)
                     .child(status),
             )
             .child(self.render_filter_section(cursor, cx))
@@ -1209,6 +1280,12 @@ impl Explorer {
     /// answering leaves none.
     pub(crate) fn index_controls_for_test(cx: &mut Context<Self>) -> usize {
         index_controls(None, cx).len()
+    }
+
+    /// The whole-PC query's serial: a cleared or replaced query bumps it, so an answer still on
+    /// its way is dropped.
+    pub(crate) const fn global_serial_for_test(&self) -> u64 {
+        self.global_serial
     }
 }
 

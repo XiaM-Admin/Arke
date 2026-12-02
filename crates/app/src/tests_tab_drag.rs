@@ -6,6 +6,7 @@
 use gpui::{ExternalPaths, FileDropEvent, Modifiers, MouseButton, Point, point, px, size};
 
 use super::*;
+use crate::explorer::scope::Scope;
 use crate::settings::{SettingsStore, TabLayout};
 
 fn p(path: &str) -> PathBuf {
@@ -25,6 +26,30 @@ fn tabs_in(
     cx: &mut VisualTestContext,
 ) -> Vec<Option<PathBuf>> {
     cx.cx.update(|cx| tab_paths(window.read(cx).unwrap(), cx))
+}
+
+/// The title of each tab of `window`.
+fn titles_in(window: gpui::WindowHandle<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    cx.cx
+        .update(|cx| window.read(cx).unwrap().tab_titles_for_test(cx))
+}
+
+/// Each tab of `window`: whether it shows the computer search page, and its query.
+fn panes_in(
+    window: gpui::WindowHandle<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Vec<(bool, String)> {
+    cx.cx.update(|cx| {
+        window
+            .read(cx)
+            .unwrap()
+            .tab_views()
+            .map(|view| {
+                let view = view.read(cx);
+                (view.is_computer_page(), view.query.clone())
+            })
+            .collect()
+    })
 }
 
 /// Settings read, with `f` applied (the session is only saved once they are).
@@ -291,6 +316,236 @@ fn dropping_a_tab_on_another_windows_tabs_moves_it_there(cx: &mut TestAppContext
         tabs_in(windows[0], cx),
         [Some(p(r"C:\b")), Some(p(r"C:\c")), Some(p(r"C:\a"))]
     );
+}
+
+/// AC8: a search tab dropped on another window without one becomes that window's search page:
+/// the query comes along and runs there, on the folder it was asked from, and the tab is named
+/// for the search.
+#[gpui::test]
+fn a_search_tab_dropped_in_another_window_becomes_its_search_page(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    for dir in [r"C:\a", r"C:\b"] {
+        fs.insert_many(dir, 1);
+    }
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "a", loaded(r"C:\a"));
+    with_settings(cx, |_| {});
+    open_tabs(&ws, cx, &[r"C:\b"]);
+    // The search page, asked for from the first tab: a, the search, b.
+    ws.update_in(cx, |ws, window, cx| {
+        ws.activate(0, window, cx);
+        ws.search_computer("report".to_string(), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        ws.update(cx, |ws, cx| ws.tab_titles_for_test(cx)),
+        [
+            "a".to_string(),
+            t!("tab.computer_search").to_string(),
+            "b".to_string()
+        ]
+    );
+    // Narrow, so there is room for another window beside it.
+    cx.simulate_resize(size(px(800.), px(1000.)));
+    cx.run_until_parked();
+
+    // b goes to a window of its own to the right.
+    start_tab_drag(cx, "tab-2");
+    release_at(cx, point(px(1100.), px(400.)), Modifiers::none());
+    let windows = workspaces(cx);
+    assert_eq!(windows.len(), 2);
+    let (source, other) = (windows[0], windows[1]);
+    assert_eq!(tabs_in(other, cx), [Some(p(r"C:\b"))]);
+    let origin = other
+        .update(cx, |_, window, _| window.bounds().origin)
+        .unwrap();
+
+    // The search tab, dropped there away from its tabs: at the end, as that window's search page.
+    start_tab_drag(cx, "tab-1");
+    release_at(cx, origin + point(px(700.), px(500.)), Modifiers::none());
+    assert_eq!(workspaces(cx).len(), 2);
+    assert_eq!(
+        tabs_in(source, cx),
+        [Some(p(r"C:\a"))],
+        "the search tab left the first window"
+    );
+    assert_eq!(
+        titles_in(other, cx),
+        ["b".to_string(), t!("tab.computer_search").to_string()]
+    );
+    assert_eq!(
+        tabs_in(other, cx),
+        [Some(p(r"C:\b")), Some(p(r"C:\a"))],
+        "still on the folder it was asked from"
+    );
+    let search = other
+        .update(cx, |ws, _, _| ws.active_view().clone())
+        .unwrap();
+    assert!(search.update(cx, |v, _| v.is_computer_page()));
+    assert_eq!(search.update(cx, |v, _| v.scope()), Scope::Computer);
+    assert_eq!(search.update(cx, |v, _| v.query.clone()), "report");
+    assert_eq!(
+        search.update(cx, |v, _| v.global_serial_for_test()),
+        1,
+        "the query ran in this window"
+    );
+}
+
+/// AC8: a window has one search page, so a search tab dropped on a window that already has one is
+/// refused: both windows keep their tabs and queries, and the tab stays where it was.
+#[gpui::test]
+fn a_search_tab_dropped_on_a_window_that_has_one_stays_where_it_is(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    for dir in [r"C:\a", r"C:\b"] {
+        fs.insert_many(dir, 1);
+    }
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "a", loaded(r"C:\a"));
+    with_settings(cx, |_| {});
+    open_tabs(&ws, cx, &[r"C:\b"]);
+    // The first window's search page, asked for from b: a, b, the search.
+    ws.update_in(cx, |ws, window, cx| {
+        ws.search_computer("one".to_string(), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), 3);
+    // Narrow, so there is room for another window beside it.
+    cx.simulate_resize(size(px(800.), px(1000.)));
+    cx.run_until_parked();
+
+    // a goes to a window of its own, which gets a search page of its own.
+    start_tab_drag(cx, "tab-0");
+    release_at(cx, point(px(1100.), px(400.)), Modifiers::none());
+    let windows = workspaces(cx);
+    assert_eq!(windows.len(), 2);
+    let (source, other) = (windows[0], windows[1]);
+    assert_eq!(tabs_in(other, cx), [Some(p(r"C:\a"))]);
+    other
+        .update(cx, |ws, window, cx| {
+            ws.search_computer("two".to_string(), window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        panes_in(other, cx),
+        [(false, String::new()), (true, "two".to_string())]
+    );
+    let origin = other
+        .update(cx, |_, window, _| window.bounds().origin)
+        .unwrap();
+
+    // The first window's search tab, dropped over there: refused.
+    start_tab_drag(cx, "tab-1");
+    release_at(cx, origin + point(px(700.), px(500.)), Modifiers::none());
+    assert_eq!(workspaces(cx).len(), 2);
+    assert_eq!(
+        titles_in(source, cx),
+        ["b".to_string(), t!("tab.computer_search").to_string()],
+        "the search tab stayed"
+    );
+    assert_eq!(
+        panes_in(source, cx),
+        [(false, String::new()), (true, "one".to_string())]
+    );
+    assert_eq!(
+        titles_in(other, cx),
+        ["a".to_string(), t!("tab.computer_search").to_string()],
+        "nothing arrived"
+    );
+    assert_eq!(
+        panes_in(other, cx),
+        [(false, String::new()), (true, "two".to_string())]
+    );
+}
+
+/// AC8: a search tab torn off into a window of its own keeps its scope and query, and the page
+/// stays on the folder it was asked from.
+#[gpui::test]
+fn tearing_a_search_tab_off_keeps_its_query(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    for dir in [r"C:\a", r"C:\b"] {
+        fs.insert_many(dir, 1);
+    }
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "a", loaded(r"C:\a"));
+    with_settings(cx, |_| {});
+    ws.update_in(cx, |ws, window, cx| {
+        ws.search_computer("report".to_string(), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(ws.update(cx, |ws, _| ws.tab_views().count()), 2);
+
+    start_tab_drag(cx, "tab-1");
+    release_at(cx, point(px(-40.), px(300.)), Modifiers::none());
+    let windows = workspaces(cx);
+    assert_eq!(windows.len(), 2, "a window of its own");
+    let (source, torn) = (windows[0], windows[1]);
+    assert_eq!(titles_in(source, cx), ["a".to_string()]);
+    assert_eq!(titles_in(torn, cx), [t!("tab.computer_search").to_string()]);
+    assert_eq!(
+        tabs_in(torn, cx),
+        [Some(p(r"C:\a"))],
+        "on the folder it was asked from"
+    );
+    let search = torn
+        .update(cx, |ws, _, _| ws.active_view().clone())
+        .unwrap();
+    assert!(search.update(cx, |v, _| v.is_computer_page()));
+    assert_eq!(search.update(cx, |v, _| v.scope()), Scope::Computer);
+    assert_eq!(search.update(cx, |v, _| v.query.clone()), "report");
+    assert_eq!(
+        search.update(cx, |v, _| v.global_serial_for_test()),
+        1,
+        "the query ran in the new window"
+    );
+}
+
+/// AC8: a split tab with the search page on one side moves as a whole: that side is the search
+/// page again with its query, the other is its folder, and the side shown stays the one shown.
+#[gpui::test]
+fn a_split_search_tab_moves_with_both_sides(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    for dir in [r"C:\a", r"C:\b"] {
+        fs.insert_many(dir, 1);
+    }
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "a", loaded(r"C:\a"));
+    with_settings(cx, |_| {});
+    ws.update_in(cx, |ws, window, cx| {
+        ws.search_computer("report".to_string(), window, cx);
+    });
+    cx.run_until_parked();
+    // The search page on the left, b on the right.
+    ws.update_in(cx, |ws, window, cx| ws.split(1, p(r"C:\b"), window, cx));
+    let second = ws.update(cx, |ws, _| ws.pane_views()[1].clone());
+    wait_until(cx, &second, "b", loaded(r"C:\b"));
+    assert_eq!(ws.update(cx, |ws, _| ws.active_pane()), 1);
+
+    start_tab_drag(cx, "tab-1");
+    release_at(cx, point(px(-40.), px(300.)), Modifiers::none());
+    let windows = workspaces(cx);
+    assert_eq!(windows.len(), 2);
+    let torn = windows[1];
+    let panes = torn.update(cx, |ws, _, _| ws.pane_views()).unwrap();
+    assert_eq!(panes.len(), 2, "both sides came along");
+    assert_eq!(
+        torn.update(cx, |ws, _, _| ws.active_pane()).unwrap(),
+        1,
+        "the side it showed"
+    );
+    panes[0].update(cx, |v, _| {
+        assert!(v.is_computer_page(), "the search side");
+        assert_eq!(v.scope(), Scope::Computer);
+        assert_eq!(v.query, "report");
+    });
+    panes[1].update(cx, |v, _| {
+        assert!(!v.is_computer_page(), "the folder side");
+        assert_eq!(v.display_path(), Some(Path::new(r"C:\b")));
+    });
 }
 
 /// Files dropped on another tab (#32) go into its folder, as on a folder: moved on the same

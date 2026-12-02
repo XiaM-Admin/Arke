@@ -7441,6 +7441,16 @@ sidebar.tabs_to_side:
   pt-BR: Mover guias para a barra lateral
   ja: タブをサイドバーに移動
 
+# ─── Tabs
+tab.computer_search:
+  en: Search this PC
+  zh-TW: 整機搜尋
+  zh-CN: 整机搜索
+  de: PC-Suche
+  es: Buscar en el equipo
+  pt-BR: Busca no PC
+  ja: PC 検索
+
 # ─── Drag and drop
 dnd.items_one:
   en: "1 item"

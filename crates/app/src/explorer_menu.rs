@@ -2045,11 +2045,14 @@ impl Explorer {
                     ),
                 ]));
             }
-            entries.push(item(
-                lab("search_folder", t!("menu.search_in_folder")),
-                None,
-                C::SearchInFolder,
-            ));
+            // The computer search page searches every drive: there is no folder to search in.
+            if !self.computer_page {
+                entries.push(item(
+                    lab("search_folder", t!("menu.search_in_folder")),
+                    None,
+                    C::SearchInFolder,
+                ));
+            }
             entries.push(MenuEntry::Separator);
             entries.push(item(pin_label(pinned), None, C::TogglePin));
             // Network folders can be added to whole-PC search on their own, so large shares needn't

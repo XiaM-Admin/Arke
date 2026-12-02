@@ -552,6 +552,11 @@ pub(crate) enum ExplorerEvent {
         path: PathBuf,
         position: gpui::Point<Pixels>,
     },
+    /// The user chose the whole-PC scope in a folder pane: the workspace opens (or reuses) the
+    /// computer search tab, which searches for `text`; this pane goes back to its folder.
+    ComputerSearch {
+        text: String,
+    },
     /// The batch rename dialog was asked for: these rows, in the order the list shows them. The
     /// workspace opens the dialog (it holds the file system and shell it needs).
     BatchRename {
@@ -967,6 +972,9 @@ pub(crate) struct Explorer {
     similar_focus: bool,
     /// Search scope is the whole PC (`search_mode` is also true; results come from the index).
     search_global: bool,
+    /// This pane is the window's computer search tab ("整機搜尋"): it searches the whole PC and is
+    /// fixed to that scope. The workspace makes it, finds it (`is_computer_page`) and activates it.
+    computer_page: bool,
     /// Whole-PC query: serial (stale results are dropped), background task, index size at the
     /// last query, and what Everything was doing then (it has no item count to watch).
     global_serial: u64,
@@ -1374,6 +1382,7 @@ impl Explorer {
             similar_fallback: None,
             similar_focus: false,
             search_global: false,
+            computer_page: false,
             global_serial: 0,
             global_task: None,
             global_count: None,
@@ -1578,14 +1587,22 @@ impl Explorer {
     }
 
     /// Tab title: the folder name (`C:\` for drive roots, the share name for `\server\share`), or the
-    /// name given to a mapped drive or network place.
+    /// name given to a mapped drive or network place. The computer search tab names the search.
     pub(crate) fn tab_title(&self) -> SharedString {
+        if self.computer_page {
+            return t!("tab.computer_search").to_string().into();
+        }
         match self.display_path() {
             Some(p) => crate::place_names::shown_name(&self.place_names, p)
                 .unwrap_or_else(|| tab_title_for(p))
                 .into(),
             None => "Arke".into(),
         }
+    }
+
+    /// This pane is the computer search tab ("整機搜尋"): fixed to the whole-PC scope.
+    pub(crate) const fn is_computer_page(&self) -> bool {
+        self.computer_page
     }
 
     /// Sends a navigation request and returns immediately. The switch happens when the first result
@@ -1741,7 +1758,9 @@ impl Explorer {
             self.rename_after_compress = None;
             self.pending_create = None;
             self.pending_reselect = None;
-            // Filter and search belong to the old folder, and so does a folder comparison.
+            // Filter and search belong to the old folder, and so does a folder comparison. A
+            // folder opened from the computer search page makes this a normal folder tab again.
+            self.computer_page = false;
             self.reset_filter(cx);
             self.compare = None;
             self.reset_collapsed_groups();
@@ -3077,13 +3096,20 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Clears the filter text and leaves search mode.
-    fn reset_filter(&mut self, cx: &mut Context<Self>) {
+    /// Clears the filter text and leaves search mode. The computer search page keeps its scope
+    /// instead, running the now empty query so its results go with the text.
+    pub(crate) fn reset_filter(&mut self, cx: &mut Context<Self>) {
         if !self.query.is_empty() {
             self.filter_input
                 .update(cx, |input, cx| input.set_text("", cx));
         }
         self.query.clear();
+        if self.computer_page {
+            // The search page keeps its scope: the cleared text runs through the query pipeline so
+            // the pending query and its results go (`TextInput::set_text` only notifies the view).
+            self.on_query_changed(cx);
+            return;
+        }
         self.set_search_mode(false, cx);
         self.ensure_filtered(cx);
     }
@@ -3407,7 +3433,11 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_scope(scope::Scope::Computer, cx);
+        // In a folder pane the whole PC search lives in its own tab: the workspace opens or
+        // reuses it, with the typed text. The search page keeps its scope and just takes focus.
+        if self.request_scope(scope::Scope::Computer, cx) {
+            return;
+        }
         self.focus_filter_input(window, cx);
     }
 
@@ -3956,6 +3986,29 @@ impl Explorer {
         }
     }
 
+    /// On the computer search page, the folder the highlighted result is in (a folder's own
+    /// path): the path bar follows the selection there. `None` elsewhere or with nothing
+    /// highlighted, so the bar keeps showing the folder shown.
+    pub(crate) fn selected_result_dir(&self) -> Option<PathBuf> {
+        if !self.computer_page {
+            return None;
+        }
+        let (path, is_dir) = self.current_cursor().and_then(|ix| self.path_at(ix))?;
+        Some(if is_dir {
+            path
+        } else {
+            path.parent()
+                .map_or_else(|| path.clone(), Path::to_path_buf)
+        })
+    }
+
+    /// What the path bar shows: on the computer search page the selected result's folder,
+    /// otherwise the folder shown.
+    pub(crate) fn path_bar_dir(&self) -> Option<PathBuf> {
+        self.selected_result_dir()
+            .or_else(|| self.display_path().map(Path::to_path_buf))
+    }
+
     fn open_index(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some((path, is_dir)) = self.path_at(ix) else {
             return;
@@ -4359,8 +4412,9 @@ impl Explorer {
     }
 
     fn start_edit_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What the bar shows: on the computer search page, the selected result's folder.
         let text = self
-            .display_path()
+            .path_bar_dir()
             .map_or_default(|p| p.display().to_string());
         self.editing_path = true;
         self.path_entry.clone_from(&text);
