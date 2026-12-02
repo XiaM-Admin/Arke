@@ -121,8 +121,9 @@ pub(crate) fn relaunch_parameters(command_line: &[u16]) -> Vec<u16> {
 }
 
 /// What follows the program name, read the way Windows reads it: a quoted name runs to the next
-/// quote, any other to the first space or tab; the blanks after it go too.
-fn arguments(command_line: &[u16]) -> &[u16] {
+/// quote, any other to the first space or tab; the blanks after it go too. Also used by
+/// `win_ppid.rs`, whose relaunch keeps the arguments the same way.
+pub(crate) fn arguments(command_line: &[u16]) -> &[u16] {
     let quote = u16::from(b'"');
     let blank = |c: &u16| *c == u16::from(b' ') || *c == u16::from(b'\t');
     let name_end = if command_line.first() == Some(&quote) {
@@ -141,12 +142,34 @@ fn arguments(command_line: &[u16]) -> &[u16] {
     &rest[start..]
 }
 
-/// Whether this copy was started by a relaunch (this one's, or an elevated start's, see
-/// `elevation.rs`).
+/// The flags a relaunch puts before this copy's own arguments: this module's [`RELAUNCHED_ARG`],
+/// and `win_ppid`'s marker for the copy it starts under UltraEdit. A chain of relaunches leaves
+/// several of them, in any order.
+const INTERNAL_FLAGS: [&str; 2] = [RELAUNCHED_ARG, crate::win_ppid::RELAUNCHED_ARG];
+
+/// Whether `arg` is one of [`INTERNAL_FLAGS`].
+fn is_internal_flag(arg: &std::ffi::OsString) -> bool {
+    arg.to_str()
+        .is_some_and(|arg| INTERNAL_FLAGS.contains(&arg))
+}
+
+/// Whether `flag` is among the internal flags that relaunches put before the arguments in `args`
+/// (the arguments after the program name). Only the leading run counts: a folder later in the
+/// command line that happens to be named `--relaunched` is a folder, not a marker. `take_while`
+/// is what tells the two apart.
+pub(crate) fn leading_internal_flag(
+    args: impl Iterator<Item = std::ffi::OsString>,
+    flag: &str,
+) -> bool {
+    args.take_while(is_internal_flag).any(|arg| arg == flag)
+}
+
+/// Whether this copy was started by a relaunch: one of this module's, an elevated start's (see
+/// `elevation.rs`) or the copy `win_ppid` starts under UltraEdit. Each puts its flag first, and
+/// an earlier relaunch may have put its own before it, so the flags at the front are read as a
+/// run rather than looking at the first argument only.
 pub(crate) fn relaunched() -> bool {
-    std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == RELAUNCHED_ARG)
+    leading_internal_flag(std::env::args_os().skip(1), RELAUNCHED_ARG)
 }
 
 /// Checks this process for RedirectionGuard and, when it's on, starts Arke again without it.
@@ -364,6 +387,41 @@ mod tests {
     fn parameters(command_line: &str) -> String {
         let wide: Vec<u16> = command_line.encode_utf16().collect();
         String::from_utf16_lossy(&relaunch_parameters(&wide))
+    }
+
+    /// [`leading_internal_flag`] over the arguments after the program name.
+    fn leading(args: &[&str], flag: &str) -> bool {
+        leading_internal_flag(args.iter().map(std::ffi::OsString::from), flag)
+    }
+
+    #[test]
+    fn a_relaunch_marker_counts_only_at_the_front() {
+        use crate::win_ppid::RELAUNCHED_ARG as PPID_RELAUNCHED;
+        // Each relaunch's own marker.
+        assert!(leading(&[RELAUNCHED_ARG], RELAUNCHED_ARG));
+        assert!(leading(&[PPID_RELAUNCHED], PPID_RELAUNCHED));
+        assert!(!leading(&[PPID_RELAUNCHED], RELAUNCHED_ARG));
+        assert!(!leading(&[RELAUNCHED_ARG], PPID_RELAUNCHED));
+        assert!(!leading(&[], RELAUNCHED_ARG));
+        // Chains, in both orders and with repeats: the flags come before the real arguments.
+        assert!(leading(&[PPID_RELAUNCHED, RELAUNCHED_ARG], RELAUNCHED_ARG));
+        assert!(leading(&[RELAUNCHED_ARG, PPID_RELAUNCHED], PPID_RELAUNCHED));
+        assert!(leading(&[RELAUNCHED_ARG, RELAUNCHED_ARG], RELAUNCHED_ARG));
+        assert!(leading(
+            &[PPID_RELAUNCHED, RELAUNCHED_ARG, PPID_RELAUNCHED],
+            RELAUNCHED_ARG
+        ));
+        assert!(leading(
+            &[PPID_RELAUNCHED, RELAUNCHED_ARG, PPID_RELAUNCHED],
+            PPID_RELAUNCHED
+        ));
+        // A folder is a folder, whatever its name, once a real argument came first.
+        assert!(!leading(&[r"D:\work", RELAUNCHED_ARG], RELAUNCHED_ARG));
+        assert!(!leading(
+            &[RELAUNCHED_ARG, r"D:\work", PPID_RELAUNCHED],
+            PPID_RELAUNCHED
+        ));
+        assert!(!leading(&["--new-window", RELAUNCHED_ARG], RELAUNCHED_ARG));
     }
 
     #[test]

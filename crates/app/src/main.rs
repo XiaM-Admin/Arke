@@ -143,6 +143,7 @@ mod win_pdf;
 mod win_picker;
 mod win_popup;
 mod win_power;
+mod win_ppid;
 mod win_purge;
 mod win_recycle;
 mod win_registry;
@@ -271,8 +272,9 @@ fn parse_args_from(mut it: impl Iterator<Item = std::ffi::OsString>) -> Args {
                     .map(|text| text.trim().to_owned())
                     .filter(|text| !text.is_empty());
             }
-            // Started again without RedirectionGuard (`redirection_guard.rs`): nothing to do.
-            Some(redirection_guard::RELAUNCHED_ARG) => {}
+            // Started again without RedirectionGuard (`redirection_guard.rs`), or under UltraEdit
+            // (`win_ppid.rs`): nothing to do.
+            Some(redirection_guard::RELAUNCHED_ARG | win_ppid::RELAUNCHED_ARG) => {}
             // Just updated: the old process's pid follows (already waited for at the start of
             // app_main).
             Some(update::AFTER_UPDATE_ARG) => {
@@ -376,6 +378,14 @@ fn main() -> std::process::ExitCode {
     // Whether the shell would reach Arke's folder-open COM class (`win_folder_com.rs`).
     if args.get(1).map(String::as_str) == Some(win_folder_com::CHECK_ARG) {
         return win_folder_com::check_cli();
+    }
+    // The helper that hides the windows of the UltraEdit copy Arke started (`win_ppid.rs`). Runs
+    // before the log, settings or resident pipe are opened: it is short-lived and writes nothing.
+    if args.get(1).map(String::as_str) == Some(win_ppid::HIDE_WINDOW_ARG) {
+        if let Some(pid) = args.get(2).and_then(|arg| win_ppid::parse_pid_arg(arg)) {
+            win_ppid::run_window_hider_cli(pid);
+        }
+        return std::process::ExitCode::SUCCESS;
     }
     let mut args = parse_args();
     // As the folder handler the shell hands over every folder, virtual ones included: what Arke
@@ -500,6 +510,27 @@ fn app_main(mut args: Args) {
         crashlog::flush(Duration::from_millis(200));
         return;
     }
+    // This copy is the one that stays: the resident Arke, or a window that keeps running on its
+    // own (`--no-resident`). It runs under UltraEdit, as UltraEdit's companion process
+    // (`win_ppid.rs`): start it again with UltraEdit as the parent, and exit. Here, after the
+    // relaunches above (the shell would otherwise be the parent) and before residency is taken or
+    // a window opens. COM waits for this process, a warm launch only talks to the resident Arke,
+    // and an elevated copy never becomes resident: those start as usual.
+    let mut reparent_tried = false;
+    let reparent = win_ppid::decide_reparent(
+        win_ppid::relaunched(),
+        args.embedding,
+        win_ppid::has_uedit32_parent(),
+        elevated,
+        instance::resident_exists(),
+    );
+    if reparent == win_ppid::Decision::Relaunch {
+        reparent_tried = true;
+        if win_ppid::relaunch_under_uedit32() {
+            crashlog::flush(Duration::from_millis(200));
+            return;
+        }
+    }
     let linger = shell_window(&args);
     let listener = if args.background || args.embedding {
         // Background launch: if a resident process exists we're not needed; otherwise become
@@ -507,6 +538,22 @@ fn app_main(mut args: Args) {
         // Elevated, there is nothing to do (see above).
         match instance::listen() {
             Some(_) if elevated => return,
+            // The resident Arke went away between the check above and now, so this copy becomes
+            // it: it should run under UltraEdit too. The pipe is freed first, so the new copy can
+            // take it. The gate above never tried (`reparent_tried` is false here), so this is
+            // the one attempt at discovery.
+            Some(listener) if reparent_after_residency(&args, reparent_tried, elevated) => {
+                drop(listener);
+                if win_ppid::relaunch_under_uedit32() {
+                    crashlog::flush(Duration::from_millis(200));
+                    return;
+                }
+                // No UltraEdit to run under: be the resident Arke here, as a cold start does.
+                match instance::listen() {
+                    Some(listener) => Some(listener),
+                    None => return,
+                }
+            }
             Some(listener) => Some(listener),
             None if args.embedding => {
                 win_folder_com::forward_until_idle();
@@ -544,6 +591,21 @@ fn app_main(mut args: Args) {
                 // Closes the pipe first, so the new copy can become the resident Arke.
                 drop(outcome);
                 if !relaunch_tried && elevation::start_unelevated(admin) {
+                    crashlog::flush(Duration::from_millis(200));
+                    return;
+                }
+                None
+            }
+            HandOff::BecomeResident(listener)
+                if reparent_after_residency(&args, reparent_tried, elevated) =>
+            {
+                // The resident Arke went away between the check and now, and this copy becomes it:
+                // it should run under UltraEdit too (`win_ppid.rs`). The pipe is freed first, so
+                // the new copy can take it; without UltraEdit to run under, this window stays
+                // open without residency, as a standalone window does. The gate above never
+                // tried (`reparent_tried` is false here), so this is the one attempt.
+                drop(listener);
+                if win_ppid::relaunch_under_uedit32() {
                     crashlog::flush(Duration::from_millis(200));
                     return;
                 }
@@ -780,6 +842,14 @@ fn app_main(mut args: Args) {
             cx.activate(true);
         }
     });
+}
+
+/// Whether this copy, having become the resident Arke although the check before the hand-off said
+/// one was running, starts again under UltraEdit (`win_ppid.rs`). Never for a copy the gate
+/// already tried (`reparent_tried`: discovery and warnings are not repeated), a COM activation or
+/// an elevated copy, which never becomes resident.
+fn reparent_after_residency(args: &Args, reparent_tried: bool, elevated: bool) -> bool {
+    !args.embedding && !reparent_tried && !elevated && !win_ppid::has_uedit32_parent()
 }
 
 /// Drives removed, locked or dismounted from outside Arke: watchers on them were already closed
@@ -2462,6 +2532,21 @@ mod arg_tests {
         let args = parse(&[RELAUNCHED_ARG, r"D:\work", "--new-window"]);
         assert_eq!(args.path, Some(PathBuf::from(r"D:\work")));
         assert!(args.new_window);
+    }
+
+    /// The copy started again under UltraEdit (`win_ppid.rs`) reads them the same way, alone or
+    /// after the other relaunch's marker.
+    #[test]
+    fn the_ppid_relaunch_marker_is_not_a_path() {
+        use crate::redirection_guard::RELAUNCHED_ARG;
+        use crate::win_ppid::RELAUNCHED_ARG as PPID_RELAUNCHED;
+        let args = parse(&[PPID_RELAUNCHED]);
+        assert!(args.path.is_none() && args.page.is_none() && !args.background);
+        let args = parse(&[PPID_RELAUNCHED, RELAUNCHED_ARG, r"D:\work", "--background"]);
+        assert_eq!(args.path, Some(PathBuf::from(r"D:\work")));
+        assert!(args.background && args.resident);
+        let args = parse(&[RELAUNCHED_ARG, PPID_RELAUNCHED, "--no-resident"]);
+        assert!(args.path.is_none() && !args.resident);
     }
 
     #[test]
