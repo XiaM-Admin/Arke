@@ -2,6 +2,12 @@
 
 由 `cargo xtask version` 根据 `.changeset/` 中的文件生成；英文版是 [CHANGELOG.md](CHANGELOG.md)。
 
+## 0.15.0 (2026-12-01)
+
+### 新功能
+
+- Arke 的常驻进程现在在「任务管理器」中显示为 UltraEdit（uedit32.exe）的子进程，未运行时以隐藏方式启动 UltraEdit；无法启动时 Arke 照常运行，仅记录一条警告
+
 ## 0.14.0 (2026-12-01)
 
 ### 新功能
