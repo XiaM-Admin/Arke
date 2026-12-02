@@ -75,3 +75,27 @@ Everything (voidtools) as the whole-PC search backend for Scope::Computer: nativ
 ### Status
 
 [OK] **Completed**
+
+
+## Session 4: 整机搜索标签页（computer search tab）
+<!-- trellis-session: v=2 fp=3596fd69d95f291e -->
+
+**Date**: 2026-12-02
+**Task**: 整机搜索标签页（computer search tab）
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+Whole-PC scope now opens a dedicated, reusable 整机搜索 tab (search icon, typed text carried, origin pane back to its folder); Explorer computer_page flag + ExplorerEvent::ComputerSearch, request_scope vs set_scope split, panel scope-row removal with keyboard entry fix, Esc clears in place (serial invalidated), folder results leave the page, path bar follows the highlighted result (full path piece), singleton reuse per window, CLI --search routes there, cross-window moves carry the query and are refused when the destination already has a search page; 9 workspace tests + 4 move tests + updated existing tests; spec everything-search.md extended; released 0.17.0 (changeset, changelogs x3), installer built via Inno Setup 7 local, tag v0.17.0 pushed. Validation: app suite 1745 passed / 12 known env failures, clippy/fmt clean.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6cc5a8b` | feat: search the whole PC in a dedicated, reusable search tab |
+| `1a410b0` | chore(release): 0.17.0 |
+
+### Status
+
+[OK] **Completed**
