@@ -30,6 +30,7 @@ impl Explorer {
 
     /// Selects every item the comparison marked, cursor on the first one in list order.
     pub(crate) fn select_compared(&mut self, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         let (Some(marks), Some(view)) = (self.compare.clone(), self.view()) else {
             return;
         };

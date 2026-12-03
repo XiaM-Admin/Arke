@@ -642,6 +642,7 @@ impl Explorer {
     /// Flips a section between collapsed and expanded. Collapsing deselects its items, so nothing
     /// the user can't see stays selected.
     pub(crate) fn toggle_group(&mut self, label: &SharedString, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if !self.collapsed_groups.remove(label) {
             self.collapsed_groups.insert(label.clone());
         }

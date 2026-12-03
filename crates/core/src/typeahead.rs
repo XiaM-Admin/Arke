@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::entry::Entry;
 
 /// Type-to-select in the list, matching Windows Explorer.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct TypeAhead {
     buffer: String,
     last_input: Option<Instant>,
@@ -23,6 +23,12 @@ impl TypeAhead {
         entries: &[Entry],
         current: Option<usize>,
     ) -> Option<usize> {
+        self.push(text, now);
+        self.find(entries, current)
+    }
+
+    /// Groups an actual keystroke, even when no entries have arrived yet.
+    pub fn push(&mut self, text: &str, now: Instant) {
         if self
             .last_input
             .is_none_or(|t| now.duration_since(t) > TYPEAHEAD_TIMEOUT)
@@ -31,7 +37,10 @@ impl TypeAhead {
         }
         self.last_input = Some(now);
         self.buffer.push_str(&text.to_lowercase());
+    }
 
+    /// Retries without changing the grouping clock; callers resolve the original cursor by name.
+    pub fn find(&self, entries: &[Entry], current: Option<usize>) -> Option<usize> {
         // Same character repeated: cycle through items starting with it.
         let mut chars = self.buffer.chars();
         let first = chars.next()?;
@@ -84,6 +93,25 @@ mod tests {
             .iter()
             .map(|n| Entry::new(*n, EntryKind::File, 0, None, 0))
             .collect()
+    }
+
+    #[test]
+    fn retry_is_immutable_and_grouping_only_expires_on_input() {
+        let now = Instant::now();
+        let mut t = TypeAhead::default();
+        t.push("30272", now);
+        assert_eq!(t.find(&[], None), None);
+        let later = now + Duration::from_secs(2);
+        assert!(!t.is_typing(later));
+        let entries = list(&["30267", "30272", "Alpha", "Beta", "Bravo"]);
+        assert_eq!(t.find(&entries, None), Some(1));
+        assert_eq!(t.find(&entries, None), Some(1));
+        // Retry did not renew the grouping clock.
+        assert_eq!(t.input("B", later, &entries, Some(1)), Some(3));
+        t.push("b", later);
+        assert_eq!(t.find(&entries, Some(3)), Some(4));
+        assert_eq!(t.find(&entries, Some(3)), Some(4));
+        assert_eq!(t.find(&entries, Some(4)), Some(3));
     }
 
     #[test]

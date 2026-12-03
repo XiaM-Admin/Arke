@@ -906,6 +906,7 @@ impl Explorer {
     }
 
     pub(super) fn paste_files(&mut self, _: &PasteFiles, _: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         let Some(dest) = self.current_path().map(PathBuf::from) else {
             return;
         };
@@ -1209,6 +1210,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_typeahead();
         if self.search_mode {
             return;
         }
@@ -1248,6 +1250,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_typeahead();
         self.start_rename_as(name, false, window, cx);
     }
 
@@ -1259,6 +1262,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_typeahead();
         let Some(entry) = self
             .view()
             .and_then(|v| v.iter().find(|e| e.name == name).cloned())
@@ -2101,6 +2105,7 @@ impl Explorer {
     /// window), like a paste does, and scrolls to them. Names not listed yet are picked up when
     /// they appear.
     pub(crate) fn select_arrived(&mut self, names: Vec<Arc<str>>, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         self.selection = Selection::default();
         self.selection.select_names(names);
         self.scroll_to_cursor = Some(ScrollStrategy::Nearest);
@@ -2237,14 +2242,17 @@ impl Explorer {
             }
             Ok(OpOutcome::Done) if here => {
                 if !follow.select.is_empty() {
+                    self.cancel_typeahead();
                     self.selection = Selection::default();
                     self.selection.select_names(follow.select);
                     self.scroll_to_cursor = Some(ScrollStrategy::Nearest);
                 }
                 if let Some(rename) = follow.rename {
+                    self.cancel_typeahead();
                     self.rename_when_appears = Some(rename);
                 }
                 if let Some(deleted) = follow.deleted {
+                    self.cancel_typeahead();
                     self.selection.clear();
                     self.pending_reselect = Some(deleted);
                     self.try_reselect_after_delete();

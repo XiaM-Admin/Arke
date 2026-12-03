@@ -100,6 +100,7 @@ impl Explorer {
     }
 
     fn toggle_checked(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if let Some(view) = self.view() {
             self.selection.toggle(&view, ix);
             self.cursor = Some(ix);
@@ -136,6 +137,7 @@ impl Explorer {
                 cx.listener(move |this, _: &MouseDownEvent, window: &mut Window, cx| {
                     cx.stop_propagation();
                     window.focus(&this.list_focus, cx);
+                    this.cancel_typeahead();
                     if let Some(view) = this.view() {
                         if state == Check::On {
                             this.selection.clear();

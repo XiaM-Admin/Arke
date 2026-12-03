@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use arke_core::filter::filter_by_query;
 use arke_core::index_query::{Clock, Facet, Query};
 use arke_core::net::FailKind;
-use arke_core::service::resort;
+use arke_core::network_cache::NetworkCache;
+use arke_core::service::{CacheDisposition, resort};
 use arke_core::{
     DeltaOutcome, DirModel, DirService, Entry, Fs, Gen, History, IoEvent, ListOptions, ListTiming,
     Location, NavKind, NavPage, SearchHit, SearchResults, SearchService, Selection, SortColumn,
@@ -812,6 +813,7 @@ pub(crate) struct Explorer {
     pub(crate) services: Services,
     events_tx: flume::Sender<AppEvent>,
     dir_service: DirService,
+    network_cache: Arc<NetworkCache>,
     search: SearchService,
     pub(crate) model: Option<DirModel>,
     pending: Option<PendingNav>,
@@ -997,6 +999,7 @@ pub(crate) struct Explorer {
     scope_strip_open: bool,
     search_scroll: UniformListScrollHandle,
     typeahead: TypeAhead,
+    pending_typeahead: Option<PendingTypeAhead>,
     pub(crate) view_mode: ViewMode,
     /// Icon size of the Icons view (`explorer_icons.rs`), remembered per folder with the view.
     pub(crate) icon_size: IconSize,
@@ -1188,6 +1191,8 @@ pub(crate) struct Explorer {
     /// Showing the last cached contents of a network folder (fresh listing pending, or the server
     /// is unreachable).
     pub(crate) showing_cached: bool,
+    /// Terminal outcome for the current request, independent of dismissible error toasts.
+    listing_failure: Option<FailKind>,
     /// Changes on every navigation; auto-retry only reopens if the user hasn't gone elsewhere.
     retry_token: u64,
     last_timing: Option<ListTiming>,
@@ -1211,6 +1216,14 @@ pub(crate) fn short_path(path: &Path) -> String {
     }
     let tail: PathBuf = parts[parts.len() - 2..].iter().collect();
     format!("…{}{}", std::path::MAIN_SEPARATOR, tail.display())
+}
+
+/// Unresolved input owned synchronously, so cancellation cannot race a delayed retry task.
+struct PendingTypeAhead {
+    generation: Gen,
+    path: PathBuf,
+    matching: TypeAhead,
+    anchor: Option<Arc<str>>,
 }
 
 /// Watcher changes being merged in the background ([`Explorer::merge_in_background`]).
@@ -1243,10 +1256,6 @@ pub(crate) const HISTORY_MENU_MAX: usize = 15;
 const LOCKED_PROBE_WAIT: Duration = Duration::from_millis(500);
 
 impl Explorer {
-    #[allow(
-        clippy::too_many_lines,
-        reason = "Many fields, each needing an initial value; splitting this up would read worse"
-    )]
     pub(crate) fn new(
         services: Services,
         start_path: PathBuf,
@@ -1255,7 +1264,52 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (events_tx, dir_service, search, event_loop) = Self::start_services(&services, cx);
+        Self::new_cached(
+            services,
+            start_path,
+            bench,
+            started_at,
+            crate::network_cache::shared(),
+            window,
+            cx,
+        )
+    }
+
+    /// A construction-local store, installed before any navigation, with no global test override.
+    #[cfg(test)]
+    pub(crate) fn new_with_network_cache(
+        services: Services,
+        start_path: PathBuf,
+        cache: Arc<NetworkCache>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_cached(
+            services,
+            start_path,
+            None,
+            Instant::now(),
+            cache,
+            window,
+            cx,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "Many fields, each needing an initial value; splitting this up would read worse"
+    )]
+    fn new_cached(
+        services: Services,
+        start_path: PathBuf,
+        bench: Option<Bench>,
+        started_at: Instant,
+        network_cache: Arc<NetworkCache>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (events_tx, dir_service, search, event_loop) =
+            Self::start_services(&services, Arc::clone(&network_cache), cx);
 
         let path_input = cx.new(|cx| TextInput::new(t!("path.placeholder").to_string(), cx));
         let input_focus = path_input.read(cx).focus_handle(cx);
@@ -1280,6 +1334,14 @@ impl Explorer {
                 }
             }),
             cx.subscribe_in(&filter_input, window, Self::on_filter_event),
+            cx.on_focus(
+                &filter_input.read(cx).focus_handle(cx),
+                window,
+                |this, _, _| {
+                    this.cancel_typeahead();
+                },
+            ),
+            cx.on_focus(&input_focus, window, |this, _, _| this.cancel_typeahead()),
             // Quick Look is a transient overlay: switching to another window closes it, so it's
             // never found still open (and taking over clicks) on return.
             cx.observe_window_activation(window, |this, window, cx| {
@@ -1303,6 +1365,7 @@ impl Explorer {
             services,
             events_tx,
             dir_service,
+            network_cache,
             search,
             model: None,
             pending: None,
@@ -1401,6 +1464,7 @@ impl Explorer {
             scope_strip_open: false,
             search_scroll: UniformListScrollHandle::new(),
             typeahead: TypeAhead::default(),
+            pending_typeahead: None,
             // The grid scroll benchmark starts in large icons.
             view_mode: if grid_bench {
                 ViewMode::Icons
@@ -1504,6 +1568,7 @@ impl Explorer {
             look_hscrollbar: crate::scrollbar::ScrollbarDrag::default(),
             error_action: None,
             showing_cached: false,
+            listing_failure: None,
             retry_token: 0,
             last_timing: None,
             started_at,
@@ -1522,6 +1587,7 @@ impl Explorer {
     /// Starts background services and the foreground task that receives their results.
     fn start_services(
         services: &Services,
+        network_cache: Arc<NetworkCache>,
         cx: &mut Context<Self>,
     ) -> (flume::Sender<AppEvent>, DirService, SearchService, Task<()>) {
         let (events_tx, events_rx) = flume::unbounded::<AppEvent>();
@@ -1531,7 +1597,8 @@ impl Explorer {
             Arc::new(move |event| {
                 let _ = io_tx.send(AppEvent::Io(event));
             }),
-        );
+        )
+        .with_cache(network_cache);
         if let Some(probe) = services.shell.net_probe() {
             dir_service = dir_service.with_probe(probe);
         }
@@ -1640,6 +1707,7 @@ impl Explorer {
         select: Vec<Arc<str>>,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_typeahead();
         // Remote URLs in one spelling (`Path::join` adds backslashes), so history and the
         // sidebar compare them right.
         let path = arke_core::remote::canonical(path);
@@ -1742,6 +1810,8 @@ impl Explorer {
         select: Vec<Arc<str>>,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_typeahead();
+        self.listing_failure = None;
         // A network location was opened, so the NAS is awake and global search can refresh its
         // index.
         crate::global_search::GlobalSearch::wake(&path, cx);
@@ -1787,7 +1857,6 @@ impl Explorer {
             folder_view,
             fresh: false,
         });
-        self.typeahead.reset();
         self.loading_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LOADING_DELAY).await;
             let _ = this.update(cx, |this, cx| {
@@ -1962,6 +2031,7 @@ impl Explorer {
     }
 
     pub(crate) fn go_back(&mut self, _: &GoBack, _: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if !self.locked {
             self.step_history(NavKind::Back, cx);
         }
@@ -1977,6 +2047,7 @@ impl Explorer {
     }
 
     pub(crate) fn go_forward(&mut self, _: &GoForward, _: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if !self.locked {
             self.step_history(NavKind::Forward, cx);
         }
@@ -2173,6 +2244,7 @@ impl Explorer {
     }
 
     pub(crate) fn go_up(&mut self, _: &GoUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         let Some(here) = self.display_path().map(Path::to_path_buf) else {
             return;
         };
@@ -2184,6 +2256,7 @@ impl Explorer {
     }
 
     pub(crate) fn refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         self.folder_sizes.invalidate();
         self.reload(cx);
         self.parent_relist();
@@ -2197,6 +2270,7 @@ impl Explorer {
     /// Selects these names when the navigation in flight finishes (a window opened for a folder
     /// with items to show selected).
     pub(crate) fn select_on_arrival(&mut self, names: Vec<Arc<str>>) {
+        self.cancel_typeahead();
         if let Some(pending) = &mut self.pending {
             pending.select = names;
         }
@@ -2220,7 +2294,11 @@ impl Explorer {
             self.select_on_arrival(names);
             return true;
         }
-        if !self.current_path().is_some_and(same) || names.is_empty() {
+        if !self.current_path().is_some_and(same) {
+            return false;
+        }
+        self.cancel_typeahead();
+        if names.is_empty() {
             return false;
         }
         let first = Arc::clone(&names[0]);
@@ -2237,6 +2315,9 @@ impl Explorer {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        // Explicit actions cancel before reload; only automatic same-target rescans retain intent.
+        let intent = self.pending_typeahead.take();
+        let typing = self.typeahead.clone();
         // Navigation in flight: resend it (e.g. when toggling hidden files) instead of refreshing
         // the old folder.
         if let Some((path, kind, select)) = self
@@ -2248,6 +2329,13 @@ impl Explorer {
         } else if let Some(path) = self.current_path().map(Path::to_path_buf) {
             self.navigate(path, NavKind::Refresh, cx);
             self.tree_relist();
+        }
+        if let Some(mut intent) = intent
+            && self.display_path() == Some(intent.path.as_path())
+        {
+            intent.generation = self.dir_service.current_gen();
+            self.pending_typeahead = Some(intent);
+            self.typeahead = typing;
         }
     }
 
@@ -2434,6 +2522,7 @@ impl Explorer {
                 let outcome = model.set_snapshot(entries, sorted_by, complete);
                 self.hidden_count = hidden_count;
                 self.showing_cached = cached;
+                self.listing_failure = None;
                 if complete {
                     self.last_timing = Some(timing);
                     if self.metrics.first_listing.is_none() {
@@ -2460,14 +2549,16 @@ impl Explorer {
                     return;
                 }
                 self.after_content_change(cx);
+                self.retry_typeahead(complete, cx);
             }
             IoEvent::ListFailed {
                 generation,
                 path,
                 error,
                 kind,
+                cache,
             } if generation == current => {
-                self.list_failed(path, error, kind, cx);
+                self.list_failed(path, error, kind, cache, cx);
             }
             IoEvent::Delta { generation, delta } if generation == current => {
                 self.folder_contents_changed(cx);
@@ -2629,8 +2720,27 @@ impl Explorer {
         path: PathBuf,
         error: String,
         kind: FailKind,
+        cache: CacheDisposition,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_typeahead();
+        self.listing_failure = Some(kind);
+        // Navigation can still show the previous folder, which must not be cleared.
+        if cache == CacheDisposition::Discard
+            && self.showing_cached
+            && self
+                .model
+                .as_ref()
+                .is_some_and(|m| same_folder(&m.path, &path))
+        {
+            self.model = None;
+            self.filtered = None;
+            self.selection = Selection::default();
+            self.cursor = None;
+            self.scroll_to_cursor = None;
+            self.showing_cached = false;
+            self.tree_clear();
+        }
         let failed_nav = self.pending.take();
         let restore = failed_nav
             .as_ref()
@@ -2657,9 +2767,8 @@ impl Explorer {
                 Some(t!("error.open_failed", name = short_path(&path), error = error).into_owned());
         }
         self.error_action = match kind {
-            FailKind::Offline => Some(ErrorAction::Retry(path.clone())),
             FailKind::NeedsLogin => Some(ErrorAction::Login(path.clone())),
-            FailKind::Other => None,
+            FailKind::Offline | FailKind::Other => Some(ErrorAction::Retry(path.clone())),
         };
         let offline = kind == FailKind::Offline;
         if offline && let Some(failed) = self.failed.as_mut() {
@@ -3097,6 +3206,7 @@ impl Explorer {
     }
 
     fn on_query_changed(&mut self, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if self.search_mode {
             self.update_search(cx);
         } else {
@@ -3476,6 +3586,7 @@ impl Explorer {
     }
 
     fn focus_filter_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         self.panel_dismissed = false;
         self.filter_input.update(cx, TextInput::select_all_text);
         let focus = self.filter_input.read(cx).focus_handle(cx);
@@ -3550,6 +3661,7 @@ impl Explorer {
 
     /// Shift+arrow: select from the anchor to `ix`.
     fn extend_index(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if self.renaming.is_some() {
             return;
         }
@@ -3625,6 +3737,7 @@ impl Explorer {
     }
 
     fn move_left(&mut self, _: &MoveLeft, w: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         // Quick Look on a video seeks first; a PDF turns pages; otherwise the Details tree
         // collapses.
         if self.seek_quick_look_video(-5_000, cx)
@@ -3642,6 +3755,7 @@ impl Explorer {
     }
 
     fn move_right(&mut self, _: &MoveRight, w: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if self.seek_quick_look_video(5_000, cx)
             || self.turn_pdf_page(preview::PageTurn::Next, cx)
             || self.tree_right(cx)
@@ -3830,18 +3944,21 @@ impl Explorer {
     }
 
     fn select_prev(&mut self, _: &SelectPrev, w: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if self.search_move(Step::Prev, w, cx) {
             return;
         }
         self.select_index(self.target(Step::Prev, w), cx);
     }
     fn select_next(&mut self, _: &SelectNext, w: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if self.search_move(Step::Next, w, cx) {
             return;
         }
         self.select_index(self.target(Step::Next, w), cx);
     }
     fn select_page_up(&mut self, _: &SelectPageUp, w: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if self.turn_pdf_page(preview::PageTurn::Prev, cx) || self.search_move(Step::PageUp, w, cx)
         {
             return;
@@ -3849,6 +3966,7 @@ impl Explorer {
         self.select_index(self.target(Step::PageUp, w), cx);
     }
     fn select_page_down(&mut self, _: &SelectPageDown, w: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if self.turn_pdf_page(preview::PageTurn::Next, cx)
             || self.search_move(Step::PageDown, w, cx)
         {
@@ -3857,6 +3975,7 @@ impl Explorer {
         self.select_index(self.target(Step::PageDown, w), cx);
     }
     fn select_first(&mut self, _: &SelectFirst, w: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if self.turn_pdf_page(preview::PageTurn::First, cx) || self.search_move(Step::First, w, cx)
         {
             return;
@@ -3864,6 +3983,7 @@ impl Explorer {
         self.select_index(self.target(Step::First, w), cx);
     }
     fn select_last(&mut self, _: &SelectLast, w: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if self.turn_pdf_page(preview::PageTurn::Last, cx) || self.search_move(Step::Last, w, cx) {
             return;
         }
@@ -3896,6 +4016,7 @@ impl Explorer {
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if self.search_mode {
             self.search_select_all();
             cx.notify();
@@ -3912,6 +4033,7 @@ impl Explorer {
     }
 
     fn toggle_cursor(&mut self, _: &ToggleCursor, _: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if self.search_mode {
             self.search_toggle_cursor();
             cx.notify();
@@ -3923,6 +4045,7 @@ impl Explorer {
 
     /// Esc: clears the filter first, then the selection.
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if self.close_view_options(cx) || self.close_sort_options(cx) {
             return;
         }
@@ -4064,6 +4187,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_typeahead();
         let list_was_focused = self.list_focus.is_focused(window);
         let on_name = self.name_pressed.take() == Some(ix);
         let on_location = self.take_location_press(ix);
@@ -4266,6 +4390,7 @@ impl Explorer {
         if view.get(ix).is_none_or(|e| &*e.name != name) {
             return;
         }
+        self.cancel_typeahead();
         if self.selection.len() == 1 && self.selection.contains(name) && self.cursor == Some(ix) {
             return;
         }
@@ -4344,6 +4469,7 @@ impl Explorer {
     }
 
     fn on_row_middle_down(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if let Some((path, true)) = self.path_at(ix) {
             cx.emit(ExplorerEvent::OpenInNewTab {
                 path,
@@ -4382,6 +4508,7 @@ impl Explorer {
             return;
         }
         if text == " " && !self.typeahead.is_typing(Instant::now()) {
+            self.cancel_typeahead();
             self.space_preview(cx);
             cx.stop_propagation();
             return;
@@ -4403,15 +4530,95 @@ impl Explorer {
         if self.search_mode || self.is_filtering() {
             return;
         }
-        // The list on screen, so a match inside an expanded folder lands on its own row.
-        let Some(list) = self.view() else { return };
-        let found = self
-            .typeahead
-            .input(text, Instant::now(), &list, self.cursor);
-        if let Some(ix) = found {
-            self.select_index(ix, cx);
-        }
+        self.type_to_select(text, Instant::now(), cx);
         cx.stop_propagation();
+    }
+
+    // Snapshot retries also use select_index; only manual action entry points reset input.
+    fn cancel_typeahead(&mut self) {
+        self.pending_typeahead = None;
+        self.typeahead.reset();
+    }
+
+    fn type_to_select(&mut self, text: &str, now: Instant, cx: &mut Context<Self>) {
+        self.pending_typeahead = None;
+        self.typeahead.push(text, now);
+        let generation = self.dir_service.current_gen();
+        let Some(path) = self.display_path().map(Path::to_path_buf) else {
+            return;
+        };
+        // Before this generation's first snapshot, the view still belongs to the old request.
+        let model = self
+            .model
+            .as_ref()
+            .filter(|m| m.generation == generation && m.path == path);
+        let loading = self.pending.is_some() || model.is_some_and(|m| !m.complete);
+        let list = model.and_then(|_| self.view());
+        let anchor = list
+            .as_ref()
+            .and_then(|v| self.cursor.and_then(|i| v.get(i)))
+            .map(|entry| Arc::clone(&entry.name));
+        if let Some(ix) = list
+            .as_ref()
+            .and_then(|v| self.typeahead.find(v, self.cursor))
+        {
+            self.select_index(ix, cx);
+        } else if loading && self.listing_failure.is_none() {
+            self.pending_typeahead = Some(PendingTypeAhead {
+                generation,
+                path,
+                matching: self.typeahead.clone(),
+                anchor,
+            });
+        }
+    }
+
+    // Only real keys reset the grouping clock; late snapshots still match unresolved input.
+    fn retry_typeahead(&mut self, complete: bool, cx: &mut Context<Self>) {
+        let Some(intent) = self.pending_typeahead.as_ref() else {
+            return;
+        };
+        if self
+            .model
+            .as_ref()
+            .is_none_or(|m| m.generation != intent.generation || m.path != intent.path)
+            || self.dir_service.current_gen() != intent.generation
+        {
+            return;
+        }
+        let found = self.view().and_then(|view| {
+            let anchor = intent
+                .anchor
+                .as_ref()
+                .and_then(|name| view.iter().position(|e| e.name == *name));
+            intent.matching.find(&view, anchor)
+        });
+        if let Some(ix) = found {
+            self.pending_typeahead = None;
+            self.select_index(ix, cx);
+        } else if complete {
+            self.pending_typeahead = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn listing_generation_for_test(&self) -> Gen {
+        self.dir_service.current_gen()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn handle_io_for_test(&mut self, event: IoEvent, cx: &mut Context<Self>) {
+        self.handle_io(event, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn type_at_for_test(&mut self, text: &str, at: Instant, cx: &mut Context<Self>) {
+        self.type_to_select(text, at, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn has_pending_typeahead_for_test(&self) -> bool {
+        self.pending_typeahead.is_some()
     }
 
     // ───────────────────────── Path bar ─────────────────────────
@@ -4426,6 +4633,7 @@ impl Explorer {
     }
 
     fn start_edit_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         // What the bar shows: on the computer search page, the selected result's folder.
         let text = self
             .path_bar_dir()
@@ -4706,6 +4914,7 @@ impl Focusable for Explorer {
 
 impl Drop for Explorer {
     fn drop(&mut self) {
+        self.cancel_typeahead();
         self.dir_service.cancel();
         self.search.stop();
     }

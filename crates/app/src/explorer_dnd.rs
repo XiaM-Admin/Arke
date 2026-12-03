@@ -585,6 +585,7 @@ impl Explorer {
     /// Right button pressed on an item: remember it; the menu opens on release, or it becomes a
     /// drag once the mouse moves.
     pub(crate) fn note_right_press(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         self.right_press = Some(RightPress { at });
         cx.notify();
     }

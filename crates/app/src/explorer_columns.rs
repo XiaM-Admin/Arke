@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use arke_core::filetype::FileKind;
+use arke_core::net::FailKind;
 use arke_core::{DeltaOutcome, DirModel, DirService, Entry, IoEvent, NavKind, service};
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, ExternalPaths, MouseButton, MouseDownEvent,
@@ -79,12 +80,22 @@ struct ParentListing {
     model: DirModel,
     /// The current folder has been scrolled into view.
     placed: bool,
+    cached: bool,
     failed: Option<ParentFailure>,
+}
+
+impl ParentListing {
+    fn cached_notice(&self) -> Option<String> {
+        self.cached.then(|| {
+            crate::network_cache::cached_notice(self.failed.as_ref().map(|failure| failure.kind))
+        })
+    }
 }
 
 /// Why the parent folder couldn't be listed.
 struct ParentFailure {
     reason: String,
+    kind: FailKind,
     /// The current folder then: the parent is listed again once it changes.
     from: Option<PathBuf>,
 }
@@ -176,7 +187,8 @@ impl Explorer {
             Arc::new(move |event| {
                 let _ = tx.send(AppEvent::ParentIo { column: id, event });
             }),
-        );
+        )
+        .with_cache(Arc::clone(&self.network_cache));
         if let Some(probe) = self.services.shell.net_probe() {
             service = service.with_probe(probe);
         }
@@ -188,6 +200,7 @@ impl Explorer {
             service,
             model: DirModel::new(dir, generation, self.sort),
             placed: false,
+            cached: false,
             failed: None,
         }
     }
@@ -222,6 +235,7 @@ impl Explorer {
             let sorted = service::resort(&model.entries, spec);
             model.replace_sorted(Arc::new(sorted), spec);
         } else {
+            listing.failed = None;
             model.generation = listing.service.navigate(model.path.clone(), opts);
         }
     }
@@ -244,8 +258,10 @@ impl Explorer {
                 entries,
                 sorted_by,
                 complete,
+                cached,
                 ..
             } if generation == current => {
+                listing.cached = cached;
                 listing.failed = None;
                 let outcome = listing.model.set_snapshot(entries, sorted_by, complete);
                 if !listing.placed
@@ -264,11 +280,19 @@ impl Explorer {
                 generation,
                 path,
                 error,
-                ..
+                kind,
+                cache,
             } if generation == current => {
+                if cache == service::CacheDisposition::Discard {
+                    listing.model =
+                        DirModel::new(path.clone(), generation, listing.model.sorted_by);
+                    listing.cached = false;
+                    listing.placed = false;
+                }
                 log::warn!("parent column: listing {} failed: {error}", path.display());
                 listing.failed = Some(ParentFailure {
                     reason: error,
+                    kind,
                     from: here,
                 });
                 false
@@ -277,6 +301,7 @@ impl Explorer {
             _ => return,
         };
         if relist {
+            listing.failed = None;
             listing.model.generation = listing.service.navigate(listing.model.path.clone(), opts);
         }
         // A listing requested before the sort last changed arrives in the old order.
@@ -505,7 +530,10 @@ impl Explorer {
             // space double-click action. Rows keep their own clicks.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _, _| this.row_pressed = true),
+                cx.listener(|this, _: &MouseDownEvent, _, _| {
+                    this.cancel_typeahead();
+                    this.row_pressed = true;
+                }),
             );
         let Some(parent) = &self.parent_column else {
             return column.into_any_element();
@@ -516,12 +544,26 @@ impl Explorer {
                 // The empty space takes drops for the folder the column shows, like the list's
                 // own.
                 let column = accept_drops(column, dir.clone(), false, cx.entity());
-                if let Some(failed) = &listing.failed {
+                if let Some(failed) = &listing.failed
+                    && !listing.cached
+                {
                     return parent_failed(column, dir, &failed.reason);
                 }
+                let column = column.when_some(listing.cached_notice(), |column, notice| {
+                    column.child(
+                        div()
+                            .debug_selector(|| "parent-column-cached".to_owned())
+                            .flex_none()
+                            .px(theme::s_12())
+                            .py(theme::s_8())
+                            .text_size(theme::fs_12())
+                            .text_color(theme::text_subtle())
+                            .child(notice),
+                    )
+                });
                 let model = &listing.model;
                 if model.entries.is_empty() {
-                    return if model.complete {
+                    return if model.complete || listing.cached {
                         parent_empty(column, dir)
                     } else {
                         column
@@ -529,7 +571,11 @@ impl Explorer {
                             .justify_center()
                             .text_size(theme::fs_12())
                             .text_color(theme::text_subtle())
-                            .child(t!("info.loading").to_string())
+                            .child(
+                                div()
+                                    .debug_selector(|| "parent-column-loading".to_owned())
+                                    .child(t!("info.loading").to_string()),
+                            )
                             .into_any_element()
                     };
                 }
@@ -847,6 +893,7 @@ fn parent_empty(column: Div, dir: &Path) -> AnyElement {
     column
         .child(
             div()
+                .debug_selector(|| "parent-column-empty".to_owned())
                 .flex_1()
                 .flex()
                 .flex_col()
@@ -881,12 +928,37 @@ fn chevron() -> impl IntoElement {
 
 #[cfg(test)]
 impl Explorer {
+    pub(crate) fn parent_request_for_test(&self) -> (u64, arke_core::Gen) {
+        let listing = self
+            .parent_column
+            .as_ref()
+            .and_then(|column| column.listing.as_ref())
+            .expect("parent listing");
+        (listing.id, listing.service.current_gen())
+    }
+
+    pub(crate) fn handle_parent_io_for_test(
+        &mut self,
+        id: u64,
+        event: IoEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_parent_io(id, event, cx);
+    }
+
+    pub(crate) fn parent_cached_notice_for_test(&self) -> Option<String> {
+        self.parent_column
+            .as_ref()
+            .and_then(|column| column.listing.as_ref())
+            .and_then(ParentListing::cached_notice)
+    }
+
     pub(crate) fn parent_column_names(&self) -> Vec<String> {
         let Some(listing) = self
             .parent_column
             .as_ref()
             .and_then(|c| c.listing.as_ref())
-            .filter(|l| l.failed.is_none())
+            .filter(|l| l.failed.is_none() || l.cached)
         else {
             return Vec::new();
         };

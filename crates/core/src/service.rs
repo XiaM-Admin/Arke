@@ -28,7 +28,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::entry::Entry;
 use crate::fs::{Change, Fs};
@@ -48,6 +48,40 @@ pub struct ListOptions {
     pub show_hidden: bool,
     /// Watch the directory for changes.
     pub watch: bool,
+}
+
+/// Whether previous contents remain safe to display after a failed refresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheDisposition {
+    /// Keep previous contents visibly stale.
+    Retain,
+    /// Forget previous contents after definite missing/access failures.
+    Discard,
+}
+
+impl CacheDisposition {
+    fn for_error(error: &std::io::Error, kind: FailKind) -> Self {
+        use std::io::ErrorKind;
+        let code = error
+            .raw_os_error()
+            .map(|code| code.cast_unsigned() & 0xFFFF);
+        if kind == FailKind::Offline {
+            Self::Retain
+        } else if kind == FailKind::NeedsLogin
+            || matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::PermissionDenied
+            )
+            || matches!(
+                code,
+                Some(2 | 3 | 5 | 67 | 86 | 267 | 1219 | 1244 | 1326 | 1327 | 1330 | 1331 | 1909)
+            )
+        {
+            Self::Discard
+        } else {
+            Self::Retain
+        }
+    }
 }
 
 /// Result of a directory request, delivered to the [`Sink`].
@@ -82,6 +116,8 @@ pub enum IoEvent {
         error: String,
         /// Decides which action the UI offers.
         kind: FailKind,
+        /// Whether the displayed previous contents must be discarded.
+        cache: CacheDisposition,
     },
     /// The path is a file, not a folder (typed or pasted in the path bar, passed on the command
     /// line...). The UI opens it and shows its folder instead, like Explorer.
@@ -126,6 +162,7 @@ pub struct DirService {
     sink: Sink,
     probe: Option<Arc<dyn NetProbe>>,
     cache: Arc<Mutex<NetCache>>,
+    directory_cache: Arc<crate::network_cache::NetworkCache>,
     /// Recheck trigger for the current network folder ([`DirService::recheck`]).
     recheck: Arc<Mutex<Option<flume::Sender<()>>>>,
     /// The current folder's watch, to stop when it is left.
@@ -142,7 +179,7 @@ const NET_CACHE_MAX_ENTRIES: usize = 50_000;
 /// Network folders with more entries are not rechecked (every recheck transfers the whole listing).
 const NET_RECHECK_MAX_ENTRIES: usize = 10_000;
 
-/// Recently listed network folders (memory only).
+/// Server share lists stay memory-only; directory snapshots use `NetworkCache`.
 #[derive(Default)]
 struct NetCache {
     dirs: HashMap<String, Cached>,
@@ -206,6 +243,7 @@ impl DirService {
             sink,
             probe: None,
             cache: Arc::default(),
+            directory_cache: Arc::default(),
             recheck: Arc::default(),
             watch_stop: Arc::default(),
             #[cfg(test)]
@@ -228,6 +266,13 @@ impl DirService {
         self
     }
 
+    /// Shares complete network snapshots; disk access remains on listing workers.
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<crate::network_cache::NetworkCache>) -> Self {
+        self.directory_cache = cache;
+        self
+    }
+
     /// Generation of the latest [`Self::navigate`]; events with other generations are stale.
     pub fn current_gen(&self) -> Gen {
         self.current.load(Ordering::Acquire)
@@ -244,6 +289,9 @@ impl DirService {
             sink: Arc::clone(&self.sink),
             probe: self.probe.clone(),
             cache: Arc::clone(&self.cache),
+            directory_cache: Arc::clone(&self.directory_cache),
+            network_key: Arc::default(),
+            started: SystemTime::now(),
             recheck: Arc::clone(&self.recheck),
             watch_stop: Arc::clone(&self.watch_stop),
             #[cfg(test)]
@@ -262,12 +310,13 @@ impl DirService {
                     job.list_dir(path, opts, requested_at);
                 }));
                 if result.is_err() {
-                    failed.send(IoEvent::ListFailed {
-                        generation,
-                        path: shown,
-                        error: t!("io.internal").into_owned(),
-                        kind: FailKind::Other,
-                    });
+                    failed.finish_failure(
+                        shown,
+                        t!("io.internal").into_owned(),
+                        FailKind::Other,
+                        CacheDisposition::Retain,
+                        true,
+                    );
                 }
             });
         if let Err(err) = spawn {
@@ -316,6 +365,9 @@ struct Job {
     sink: Sink,
     probe: Option<Arc<dyn NetProbe>>,
     cache: Arc<Mutex<NetCache>>,
+    directory_cache: Arc<crate::network_cache::NetworkCache>,
+    network_key: Arc<Mutex<Option<String>>>,
+    started: SystemTime,
     recheck: Arc<Mutex<Option<flume::Sender<()>>>>,
     watch_stop: Arc<Mutex<Option<watch_hub::WatchId>>>,
     #[cfg(test)]
@@ -330,8 +382,15 @@ impl Job {
         self.current.load(Ordering::Acquire) != self.generation
     }
 
+    fn is_stopped(&self) -> bool {
+        self.is_stale() || self.outcome.load(Ordering::Acquire) == OUTCOME_FAILED
+    }
+
     fn send(&self, event: IoEvent) {
-        if !self.is_stale() {
+        if !self.is_stale()
+            && (matches!(event, IoEvent::ListFailed { .. } | IoEvent::IsFile { .. })
+                || self.outcome.load(Ordering::Acquire) != OUTCOME_FAILED)
+        {
             (self.sink)(event);
         }
     }
@@ -350,25 +409,74 @@ impl Job {
         }
     }
 
-    /// Reports failure (from probe or listing; only the first verdict is sent).
-    fn fail(&self, path: PathBuf, error: String, kind: FailKind) {
-        if self
-            .outcome
-            .compare_exchange(
-                OUTCOME_PENDING,
-                OUTCOME_FAILED,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
+    fn finish_failure(
+        &self,
+        path: PathBuf,
+        error: String,
+        kind: FailKind,
+        cache: CacheDisposition,
+        listing_owner: bool,
+    ) {
+        if self.is_stale()
+            || self
+                .outcome
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                    (state == OUTCOME_PENDING || (listing_owner && state == OUTCOME_LISTED))
+                        .then_some(OUTCOME_FAILED)
+                })
+                .is_err()
         {
-            self.send(IoEvent::ListFailed {
-                generation: self.generation,
-                path,
-                error,
-                kind,
-            });
+            return;
         }
+        {
+            let mut slot = self.recheck.lock();
+            if !self.is_stale() {
+                slot.take();
+            }
+        }
+        {
+            let mut slot = self.watch_stop.lock();
+            if !self.is_stale()
+                && let Some(id) = slot.take()
+                && let Some(hub) = watch_hub::hub()
+            {
+                let _ = hub.send(watch_hub::Msg::Stop(id));
+            }
+        }
+        if cache == CacheDisposition::Discard && !self.is_stale() {
+            let key = self.network_key.lock().clone();
+            if let Some(key) = key {
+                self.directory_cache
+                    .invalidate(&key, SystemTime::now(), || !self.is_stale());
+            }
+            let mut shares = self.cache.lock();
+            if !self.is_stale() {
+                let key = cache_key(&path);
+                shares.dirs.remove(&key);
+                shares.order.retain(|old| old != &key);
+            }
+        }
+        self.send(IoEvent::ListFailed {
+            generation: self.generation,
+            path,
+            error,
+            kind,
+            cache,
+        });
+    }
+
+    fn listing_failed(&self, path: &Path, err: &std::io::Error, network: bool) {
+        if network && self.rescan_remapped_directory(path) {
+            return;
+        }
+        let (error, kind) = crate::net::describe(err, network);
+        self.finish_failure(
+            path.to_path_buf(),
+            error,
+            kind,
+            CacheDisposition::for_error(err, kind),
+            true,
+        );
     }
 
     /// Whether `path` is a file (or a link to one) rather than a folder.
@@ -404,7 +512,24 @@ impl Job {
         opts: ListOptions,
         requested_at: Instant,
     ) -> bool {
-        let cached = self.cache.lock().get(path, opts.show_hidden);
+        let key = self.network_key.lock().clone();
+        let cached = if let Some(key) = key {
+            self.directory_cache.get(&key).map(|raw| {
+                let mut entries: Vec<_> = raw
+                    .iter()
+                    .filter(|entry| !entry.concealed(opts.show_hidden))
+                    .cloned()
+                    .collect();
+                let hidden_count = raw.len() - entries.len();
+                crate::collate::prepare(&entries);
+                opts.sort.sort(&mut entries);
+                (Arc::new(entries), opts.sort, hidden_count)
+            })
+        } else if crate::net::share_server(path).is_some() {
+            self.cache.lock().get(path, opts.show_hidden)
+        } else {
+            None
+        };
         let shown = if let Some((entries, sorted_by, hidden_count)) = cached {
             let entries = if sorted_by == opts.sort {
                 entries
@@ -444,7 +569,13 @@ impl Job {
                         .flatten()
                     {
                         log::info!("{server} unreachable ({reach:?}), not waiting for listing");
-                        job.fail(path, error, FailKind::Offline);
+                        job.finish_failure(
+                            path,
+                            error,
+                            FailKind::Offline,
+                            CacheDisposition::Retain,
+                            false,
+                        );
                     }
                 });
         }
@@ -465,42 +596,43 @@ impl Job {
         match listed {
             Ok(iter) => Some((iter, server.is_some())),
             Err(err) => {
-                let (error, kind) = crate::net::describe(&err, network);
+                let (_, kind) = crate::net::describe(&err, network);
                 // A file (a path typed or pasted in full): the UI opens it instead.
                 if kind == FailKind::Other && server.is_none() && self.is_file(path) {
                     self.found_file(path.to_path_buf());
                 } else {
-                    self.fail(path.to_path_buf(), error, kind);
+                    self.listing_failed(path, &err, network);
                 }
                 None
             }
         }
     }
 
-    fn list_dir(self, path: PathBuf, opts: ListOptions, requested_at: Instant) {
+    fn list_dir(self, path: PathBuf, mut opts: ListOptions, requested_at: Instant) {
         let generation = self.generation;
         let unc = self.probe.as_ref().and_then(|p| p.unc(&path));
         let network = unc.is_some();
+        *self.network_key.lock() = unc.as_deref().and_then(crate::network_cache::key);
         let showed_cache = unc
             .as_deref()
             .is_some_and(|unc| self.start_network(&path, unc, opts, requested_at));
+        if self.is_stopped() {
+            return;
+        }
         let start = Instant::now();
         if network && let Some(Err(err)) = self.probe.as_ref().and_then(|p| p.reconnect(&path)) {
-            let (error, kind) = crate::net::describe(&err, network);
-            self.fail(path, error, kind);
+            self.listing_failed(&path, &err, network);
             return;
         }
         let Some((iter, shares)) = self.open_listing(&path, network) else {
             return;
         };
+        let open = start.elapsed();
         if self.is_stale() || !self.claim_listing() {
             return;
         }
         // A server's share list can't be watched (F5 relists it).
-        let opts = ListOptions {
-            watch: opts.watch && !shares,
-            ..opts
-        };
+        opts.watch &= !shares;
 
         // Start watching during the listing so changes made meanwhile aren't missed
         // (the UI queues them until the full snapshot arrives).
@@ -513,16 +645,25 @@ impl Job {
         }
 
         let mut entries: Vec<Entry> = Vec::new();
+        let mut raw = self.network_key.lock().is_some().then(Vec::new);
+        let mut snapshots = Duration::ZERO;
         // Entries up to here have their name order keys (made before each snapshot is cloned, so
         // each key is made once).
         let mut keyed = 0usize;
         let mut hidden_count = 0usize;
         let mut last_snapshot = start;
         for (i, item) in iter.enumerate() {
-            if i % 512 == 0 && self.is_stale() {
+            if i % 512 == 0 && self.is_stopped() {
                 return;
             }
-            let Ok(entry) = item else { continue };
+            let entry = match item {
+                Ok(entry) => entry,
+                Err(err) => {
+                    self.listing_failed(&path, &err, network);
+                    return;
+                }
+            };
+            capture_entry(&mut raw, &entry);
             if entry.concealed(opts.show_hidden) {
                 hidden_count += 1;
                 continue;
@@ -535,24 +676,12 @@ impl Job {
                 last_snapshot = Instant::now();
                 crate::collate::prepare(&entries[keyed..]);
                 keyed = entries.len();
-                let mut partial = entries.clone();
-                let sort_start = Instant::now();
-                opts.sort.sort(&mut partial);
-                self.send(IoEvent::Listing {
-                    generation,
-                    path: path.clone(),
-                    entries: Arc::new(partial),
-                    sorted_by: opts.sort,
-                    complete: false,
-                    hidden_count,
-                    timing: ListTiming {
-                        enumerate: start.elapsed(),
-                        sort: sort_start.elapsed(),
-                        total: requested_at.elapsed(),
-                    },
-                    cached: false,
-                });
+                self.send_partial(&path, &entries, opts, hidden_count, start, requested_at);
+                snapshots += last_snapshot.elapsed();
             }
+        }
+        if self.is_stopped() {
+            return;
         }
         let enumerate = start.elapsed();
         let sort_start = Instant::now();
@@ -560,19 +689,21 @@ impl Job {
         opts.sort.sort(&mut entries);
         let sort = sort_start.elapsed();
         log::info!(
-            "listed {} entries ({hidden_count} hidden): enumerate {:.1} ms, sort {:.1} ms, {}",
+            "listed {} entries ({hidden_count} hidden): enumerate {:.1} ms, sort {:.1} ms, open {:.1} ms, partial snapshots {:.1} ms, {}",
             entries.len(),
             enumerate.as_secs_f64() * 1e3,
             sort.as_secs_f64() * 1e3,
+            open.as_secs_f64() * 1e3,
+            snapshots.as_secs_f64() * 1e3,
             path.display()
         );
         let entries = Arc::new(entries);
         if network {
-            self.remember_network(&path, &entries, opts, hidden_count);
+            self.remember_network(&path, &entries, opts, hidden_count, shares);
         }
         self.send(IoEvent::Listing {
             generation,
-            path,
+            path: path.clone(),
             entries,
             sorted_by: opts.sort,
             complete: true,
@@ -584,6 +715,70 @@ impl Job {
             },
             cached: false,
         });
+        if let Some(raw) = raw {
+            self.remember_snapshot(&path, raw, self.started);
+        }
+    }
+
+    fn send_partial(
+        &self,
+        path: &Path,
+        entries: &[Entry],
+        opts: ListOptions,
+        hidden_count: usize,
+        started: Instant,
+        requested_at: Instant,
+    ) {
+        let mut partial = entries.to_vec();
+        let sort_start = Instant::now();
+        opts.sort.sort(&mut partial);
+        self.send(IoEvent::Listing {
+            generation: self.generation,
+            path: path.to_path_buf(),
+            entries: Arc::new(partial),
+            sorted_by: opts.sort,
+            complete: false,
+            hidden_count,
+            timing: ListTiming {
+                enumerate: started.elapsed(),
+                sort: sort_start.elapsed(),
+                total: requested_at.elapsed(),
+            },
+            cached: false,
+        });
+    }
+
+    fn remember_snapshot(&self, path: &Path, entries: Vec<Entry>, started: SystemTime) {
+        if self.is_stopped() {
+            return;
+        }
+        let key = self.network_key.lock().clone();
+        let current = self
+            .probe
+            .as_ref()
+            .and_then(|probe| probe.unc(path))
+            .as_deref()
+            .and_then(crate::network_cache::key);
+        if let Some(key) = key.filter(|key| Some(key) == current.as_ref()) {
+            self.directory_cache
+                .put(&key, Arc::new(entries), started, || !self.is_stopped());
+        }
+    }
+
+    fn rescan_remapped_directory(&self, path: &Path) -> bool {
+        let current = self
+            .probe
+            .as_ref()
+            .and_then(|probe| probe.unc(path))
+            .as_deref()
+            .and_then(crate::network_cache::key);
+        let changed = *self.network_key.lock() != current;
+        if changed {
+            self.send(IoEvent::NeedsRescan {
+                generation: self.generation,
+            });
+        }
+        changed
     }
 
     #[cfg(test)]
@@ -606,7 +801,7 @@ impl Job {
             // Checked under the lock, so a navigation either sees this watch or runs before the
             // check.
             let mut stop = self.watch_stop.lock();
-            if self.is_stale() {
+            if self.is_stopped() {
                 return;
             }
             *stop = Some(id);
@@ -639,13 +834,14 @@ impl Job {
         entries: &Arc<Vec<Entry>>,
         opts: ListOptions,
         hidden_count: usize,
+        shares: bool,
     ) {
         if opts.watch && entries.len() <= NET_RECHECK_MAX_ENTRIES {
             let (tx, rx) = flume::bounded(1);
             {
                 // Under the lock: a navigation since then has already cleared the slot.
                 let mut slot = self.recheck.lock();
-                if self.is_stale() {
+                if self.is_stopped() {
                     return;
                 }
                 *slot = Some(tx);
@@ -657,8 +853,9 @@ impl Job {
                 .name(format!("recheck-{}", self.generation))
                 .spawn(move || job.recheck_dir(&dir, &seen, opts.show_hidden, &rx));
         }
-        if entries.len() <= NET_CACHE_MAX_ENTRIES {
-            self.cache.lock().put(
+        let mut cache = self.cache.lock();
+        if shares && entries.len() <= NET_CACHE_MAX_ENTRIES && !self.is_stopped() {
+            cache.put(
                 path,
                 Cached {
                     entries: Arc::clone(entries),
@@ -694,22 +891,43 @@ impl Job {
             .iter()
             .map(|e| (Arc::clone(&e.name), fingerprint(e)))
             .collect();
-        loop {
+        'recheck: loop {
             // Wait for a signal; leaving the folder drops the sender, which ends the wait.
             let signal = wake.recv();
             self.woke();
-            if signal.is_err() || self.is_stale() {
+            if signal.is_err() || self.is_stopped() {
                 return;
             }
-            let Ok(iter) = self.fs.read_dir(dir) else {
-                continue;
+            if self.rescan_remapped_directory(dir) {
+                return;
+            }
+            let started = SystemTime::now();
+            let iter = match self.fs.read_dir(dir) {
+                Ok(iter) => iter,
+                Err(err) => {
+                    if self.recheck_failed(dir, &err) {
+                        return;
+                    }
+                    continue;
+                }
             };
+            let mut raw = self.network_key.lock().is_some().then(Vec::new);
             let mut now: HashMap<Arc<str>, Fingerprint> = HashMap::with_capacity(last.len());
             let mut upserts = Vec::new();
-            for entry in iter.filter_map(Result::ok) {
-                if self.is_stale() {
+            for item in iter {
+                if self.is_stopped() {
                     return;
                 }
+                let entry = match item {
+                    Ok(entry) => entry,
+                    Err(err) => {
+                        if self.recheck_failed(dir, &err) {
+                            return;
+                        }
+                        continue 'recheck;
+                    }
+                };
+                capture_entry(&mut raw, &entry);
                 if entry.concealed(show_hidden) {
                     continue;
                 }
@@ -722,19 +940,34 @@ impl Job {
                     return;
                 }
             }
+            if self.is_stopped() || self.rescan_remapped_directory(dir) {
+                return;
+            }
             let removed: Vec<Arc<str>> = last
                 .keys()
                 .filter(|name| !now.contains_key(*name))
                 .cloned()
                 .collect();
             last = now;
-            if upserts.is_empty() && removed.is_empty() {
-                continue;
+            if !upserts.is_empty() || !removed.is_empty() {
+                self.send(IoEvent::Delta {
+                    generation: self.generation,
+                    delta: Delta { upserts, removed },
+                });
             }
-            self.send(IoEvent::Delta {
-                generation: self.generation,
-                delta: Delta { upserts, removed },
-            });
+            if let Some(raw) = raw {
+                self.remember_snapshot(dir, raw, started);
+            }
+        }
+    }
+
+    fn recheck_failed(&self, path: &Path, err: &std::io::Error) -> bool {
+        let (_, kind) = crate::net::describe(err, true);
+        if CacheDisposition::for_error(err, kind) == CacheDisposition::Discard {
+            self.listing_failed(path, err, true);
+            true
+        } else {
+            false
         }
     }
 
@@ -802,6 +1035,16 @@ pub(crate) fn describe_io_error(err: &std::io::Error) -> String {
         ErrorKind::PermissionDenied => t!("io.denied").into_owned(),
         ErrorKind::NotADirectory => t!("io.not_dir").into_owned(),
         _ => err.to_string(),
+    }
+}
+
+fn capture_entry(raw: &mut Option<Vec<Entry>>, entry: &Entry) {
+    if let Some(entries) = raw {
+        if entries.len() < crate::network_cache::MAX_ENTRIES {
+            entries.push(entry.clone());
+        } else {
+            *raw = None;
+        }
     }
 }
 
@@ -1136,6 +1379,464 @@ mod tests {
         svc.recheck();
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(fs.read_dir_calls(), calls);
+    }
+
+    fn cached_entries(cache: &crate::network_cache::NetworkCache, path: &Path) -> Arc<Vec<Entry>> {
+        let key = crate::network_cache::key(path).expect("network key");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(entries) = cache.get(&key) {
+                return entries;
+            }
+            assert!(Instant::now() < deadline, "complete snapshot admitted");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_restarted_service_shows_raw_cached_entries_before_live_completion() {
+        let temp = tempfile::tempdir().expect("temporary cache");
+        let directory = temp.path().join("network-dirs");
+        let cache = Arc::new(crate::network_cache::NetworkCache::new(Some(
+            directory.clone(),
+        )));
+        let fs = FakeFs::new();
+        let path = PathBuf::from(r"\\nas\share\numbers");
+        let mut entries: Vec<_> = (0..7001)
+            .map(|i| {
+                Entry::new(
+                    format!("item_{i:05}"),
+                    if i % 3 == 0 {
+                        EntryKind::Dir
+                    } else {
+                        EntryKind::File
+                    },
+                    i,
+                    None,
+                    0,
+                )
+            })
+            .collect();
+        for name in ["30267", "30268", "30272", "30276"] {
+            entries.push(Entry::new(name, EntryKind::Dir, 0, None, 0));
+        }
+        entries.push(Entry::new("hidden.dat", EntryKind::File, 17, None, 2));
+        fs.insert_dir(&path, entries);
+        let (svc, events, _) =
+            network_service(Arc::clone(&fs) as Arc<dyn Fs>, crate::net::Reach::Up);
+        let svc = svc.with_cache(Arc::clone(&cache));
+        let started = Instant::now();
+        svc.navigate(
+            path.clone(),
+            ListOptions {
+                show_hidden: false,
+                ..opts(false)
+            },
+        );
+        assert!(wait_for(&events, Duration::from_secs(3), |e| matches!(
+            e, IoEvent::Listing { complete: true, entries, .. } if entries.len() == 7005
+        )));
+        let baseline_complete = started.elapsed();
+        assert_eq!(cached_entries(&cache, &path).len(), 7006);
+        cache.flush();
+        drop(svc);
+        drop(cache);
+        let reopened = Arc::new(crate::network_cache::NetworkCache::new(Some(directory)));
+        fs.hang(&path);
+        let (svc, events, _) =
+            network_service(Arc::clone(&fs) as Arc<dyn Fs>, crate::net::Reach::Up);
+        let svc = svc.with_cache(reopened);
+        let started = Instant::now();
+        let generation = svc.navigate(path.clone(), opts(false));
+        assert!(wait_for(
+            &events,
+            Duration::from_secs(3),
+            |event| matches!(event,
+                IoEvent::Listing { cached: true, complete: false, generation: g, entries, .. }
+                if *g == generation && entries.len() == 7006
+                    && entries.iter().any(|e| &*e.name == "30272")
+                    && entries.iter().any(|e| &*e.name == "hidden.dat")
+            )
+        ));
+        let first_useful = started.elapsed();
+        assert_eq!(complete_listing_of(&events, &path), None);
+        fs.remove(&path, "30267");
+        fs.add_file(&path, "new-after-restart.txt", 1);
+        fs.release(&path);
+        assert!(wait_for(
+            &events,
+            Duration::from_secs(3),
+            |event| matches!(event,
+                IoEvent::Listing { cached: false, complete: true, entries, .. }
+                if entries.iter().any(|e| &*e.name == "new-after-restart.txt")
+                    && !entries.iter().any(|e| &*e.name == "30267")
+            )
+        ));
+        log::info!(
+            "synthetic directory readiness: baseline complete {baseline_complete:?}, restart first useful {first_useful:?}, restart live complete {:?}",
+            started.elapsed()
+        );
+    }
+
+    struct BrokenIterFs {
+        inner: Arc<FakeFs>,
+        broken: std::sync::atomic::AtomicBool,
+        slow: bool,
+        errors: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Fs for BrokenIterFs {
+        fn read(&self, path: &Path, cap: u64) -> std::io::Result<Vec<u8>> {
+            self.inner.read(path, cap)
+        }
+        fn read_head(&self, path: &Path, cap: u64) -> std::io::Result<Vec<u8>> {
+            self.inner.read_head(path, cap)
+        }
+        fn read_dir(&self, path: &Path) -> std::io::Result<crate::fs::DirIter> {
+            let inner = self.inner.read_dir(path)?;
+            if !self.broken.load(Ordering::Acquire) {
+                return Ok(inner);
+            }
+            let slow = self.slow;
+            let errors = Arc::clone(&self.errors);
+            Ok(Box::new(inner.enumerate().map(move |(index, entry)| {
+                if slow && index == 0 {
+                    std::thread::sleep(SNAPSHOT_INTERVAL + Duration::from_millis(20));
+                }
+                if index == 2 {
+                    errors.fetch_add(1, Ordering::Release);
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "interrupted listing",
+                    ))
+                } else {
+                    entry
+                }
+            })))
+        }
+        fn stat(&self, path: &Path) -> std::io::Result<Entry> {
+            self.inner.stat(path)
+        }
+        fn watch(
+            &self,
+            path: &Path,
+            cb: crate::fs::WatchCallback,
+        ) -> std::io::Result<Box<dyn Send>> {
+            self.inner.watch(path, cb)
+        }
+    }
+
+    #[test]
+    fn an_iterator_failure_after_a_partial_snapshot_is_terminal() {
+        let fs = FakeFs::new();
+        let path = PathBuf::from(r"\\nas\share\broken");
+        fs.insert_many(&path, 6);
+        let broken = Arc::new(BrokenIterFs {
+            inner: Arc::clone(&fs),
+            broken: true.into(),
+            slow: true,
+            errors: Arc::default(),
+        });
+        let (svc, events, _) = network_service(broken, crate::net::Reach::Up);
+        let cache = Arc::clone(&svc.directory_cache);
+        svc.navigate(path.clone(), opts(true));
+        assert!(wait_for(&events, Duration::from_secs(3), |event| matches!(
+            event,
+            IoEvent::ListFailed {
+                cache: CacheDisposition::Retain,
+                ..
+            }
+        )));
+        assert!(events.lock().iter().any(|event| matches!(
+            event,
+            IoEvent::Listing {
+                complete: false,
+                cached: false,
+                ..
+            }
+        )));
+        assert_eq!(complete_listing_of(&events, &path), None);
+        assert!(
+            cache
+                .get(&crate::network_cache::key(&path).unwrap())
+                .is_none()
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while fs.watcher_count(&path) > 0 && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert_eq!(fs.watcher_count(&path), 0);
+        fs.add_file(&path, "late.txt", 1);
+        fs.emit_changed(&path, &["late.txt"]);
+        svc.recheck();
+        assert!(
+            !events
+                .lock()
+                .iter()
+                .any(|event| matches!(event, IoEvent::Delta { .. }))
+        );
+        assert_eq!(
+            events
+                .lock()
+                .iter()
+                .filter(|event| matches!(event, IoEvent::ListFailed { .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn an_interrupted_refresh_keeps_the_last_complete_snapshot() {
+        let fs = FakeFs::new();
+        let path = PathBuf::from(r"\\nas\share\complete");
+        fs.insert_many(&path, 6);
+        let broken = Arc::new(BrokenIterFs {
+            inner: fs,
+            broken: false.into(),
+            slow: false,
+            errors: Arc::default(),
+        });
+        let (svc, events, _) =
+            network_service(Arc::clone(&broken) as Arc<dyn Fs>, crate::net::Reach::Up);
+        svc.navigate(path.clone(), opts(false));
+        assert_eq!(cached_entries(&svc.directory_cache, &path).len(), 6);
+        events.lock().clear();
+        broken.broken.store(true, Ordering::Release);
+        let generation = svc.navigate(path.clone(), opts(false));
+        assert!(wait_for(
+            &events,
+            Duration::from_secs(3),
+            |event| matches!(event,
+                IoEvent::ListFailed { generation: g, cache: CacheDisposition::Retain, .. } if *g == generation
+            )
+        ));
+        assert_eq!(complete_listing_of(&events, &path), None);
+        assert_eq!(cached_entries(&svc.directory_cache, &path).len(), 6);
+    }
+
+    #[test]
+    fn an_interrupted_recheck_never_infers_removals() {
+        let fs = FakeFs::new();
+        let path = PathBuf::from(r"\\nas\share\recheck");
+        fs.insert_many(&path, 6);
+        let broken = Arc::new(BrokenIterFs {
+            inner: Arc::clone(&fs),
+            broken: false.into(),
+            slow: false,
+            errors: Arc::default(),
+        });
+        let (svc, events, _) =
+            network_service(Arc::clone(&broken) as Arc<dyn Fs>, crate::net::Reach::Up);
+        svc.navigate(path.clone(), opts(true));
+        assert_eq!(cached_entries(&svc.directory_cache, &path).len(), 6);
+        events.lock().clear();
+        broken.broken.store(true, Ordering::Release);
+        svc.recheck();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while broken.errors.load(Ordering::Acquire) == 0 && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert_eq!(broken.errors.load(Ordering::Acquire), 1);
+        broken.broken.store(false, Ordering::Release);
+        fs.add_file(&path, "new.txt", 3);
+        svc.recheck();
+        assert!(wait_for(
+            &events,
+            Duration::from_secs(3),
+            |event| matches!(event,
+                IoEvent::Delta { delta, .. } if delta.upserts.iter().any(|e| &*e.name == "new.txt")
+            )
+        ));
+        assert!(events.lock().iter().all(|event| !matches!(event,
+            IoEvent::Delta { delta, .. } if !delta.removed.is_empty()
+        )));
+    }
+
+    #[test]
+    fn definite_denials_invalidate_but_transport_failures_keep_previous_contents() {
+        for code in [2_i32, 3, 5, 67, 267, 1326, 1219, 53, 64]
+            .into_iter()
+            .flat_map(|code| [code, (0x8007_0000_u32 | code.cast_unsigned()).cast_signed()])
+        {
+            let fs = FakeFs::new();
+            let path = PathBuf::from(r"\\nas\share\secured");
+            fs.insert_many(&path, 4);
+            let (svc, events, probe) = network_service(fs, crate::net::Reach::Up);
+            svc.navigate(path.clone(), opts(false));
+            assert_eq!(cached_entries(&svc.directory_cache, &path).len(), 4);
+            events.lock().clear();
+            probe.2.lock().0 = Some(Err(code));
+            let generation = svc.navigate(path.clone(), opts(false));
+            let retain = matches!(code.cast_unsigned() & 0xFFFF, 53 | 64);
+            let expected = if retain {
+                CacheDisposition::Retain
+            } else {
+                CacheDisposition::Discard
+            };
+            assert!(
+                wait_for(&events, Duration::from_secs(3), |event| matches!(event,
+                    IoEvent::ListFailed { generation: g, cache, .. } if *g == generation && *cache == expected
+                )),
+                "failure disposition for {code}"
+            );
+            assert_eq!(
+                svc.directory_cache
+                    .get(&crate::network_cache::key(&path).unwrap())
+                    .is_some(),
+                retain
+            );
+        }
+    }
+
+    struct MappingProbe(Mutex<PathBuf>);
+
+    impl NetProbe for MappingProbe {
+        fn unc(&self, path: &Path) -> Option<PathBuf> {
+            path.strip_prefix(r"Y:\")
+                .ok()
+                .map(|relative| self.0.lock().join(relative))
+        }
+        fn reach(&self, _: &str) -> crate::net::Reach {
+            crate::net::Reach::Up
+        }
+    }
+
+    #[test]
+    fn mapped_cache_identity_follows_the_share_not_the_drive_letter() {
+        let fs = FakeFs::new();
+        let path = PathBuf::from(r"Y:\numbers");
+        fs.insert_many(&path, 4);
+        let probe = Arc::new(MappingProbe(Mutex::new(PathBuf::from(r"\\old\share"))));
+        let (svc, events) = service(Arc::clone(&fs) as Arc<dyn Fs>);
+        let svc = svc.with_probe(Arc::clone(&probe) as Arc<dyn NetProbe>);
+        svc.navigate(path.clone(), opts(false));
+        assert_eq!(
+            cached_entries(&svc.directory_cache, Path::new(r"\\old\share\numbers")).len(),
+            4
+        );
+        events.lock().clear();
+        *probe.0.lock() = PathBuf::from(r"\\new\share");
+        fs.remove_dir(&path);
+        fs.insert_many(&path, 2);
+        let generation = svc.navigate(path, opts(false));
+        assert!(wait_for(
+            &events,
+            Duration::from_secs(3),
+            |event| matches!(event,
+                IoEvent::Listing { generation: g, complete: true, entries, .. } if *g == generation && entries.len() == 2
+            )
+        ));
+        assert!(!events.lock().iter().any(|event| matches!(event,
+            IoEvent::Listing { generation: g, cached: true, .. } if *g == generation
+        )));
+        assert_eq!(
+            cached_entries(&svc.directory_cache, Path::new(r"\\new\share\numbers")).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_remapped_recheck_rescans_without_invalidating_either_target() {
+        for during_read in [false, true] {
+            let fs = FakeFs::new();
+            let path = PathBuf::from(r"Y:\numbers");
+            let old = Path::new(r"\\old\share\numbers");
+            let new = Path::new(r"\\new\share\numbers");
+            fs.insert_many(&path, 4);
+            let probe = Arc::new(MappingProbe(Mutex::new(PathBuf::from(r"\\old\share"))));
+            let (svc, events) = service(Arc::clone(&fs) as Arc<dyn Fs>);
+            let svc = svc.with_probe(Arc::clone(&probe) as Arc<dyn NetProbe>);
+            let generation = svc.navigate(path.clone(), opts(true));
+            assert_eq!(cached_entries(&svc.directory_cache, old).len(), 4);
+            svc.directory_cache.put(
+                &crate::network_cache::key(new).unwrap(),
+                Arc::new(vec![Entry::new(
+                    "new-target",
+                    crate::entry::EntryKind::Dir,
+                    0,
+                    None,
+                    0,
+                )]),
+                SystemTime::now(),
+                || true,
+            );
+            events.lock().clear();
+            if during_read {
+                fs.hang(&path);
+                svc.recheck();
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while fs.read_dir_calls() < 2 && Instant::now() < deadline {
+                    std::thread::yield_now();
+                }
+                assert_eq!(fs.read_dir_calls(), 2);
+            }
+            *probe.0.lock() = PathBuf::from(r"\\new\share");
+            fs.remove_dir(&path);
+            if during_read {
+                fs.release(&path);
+            } else {
+                svc.recheck();
+            }
+            assert!(wait_for(
+                &events,
+                Duration::from_secs(3),
+                |event| matches!(event,
+                    IoEvent::NeedsRescan { generation: g } if *g == generation
+                )
+            ));
+            assert!(
+                events
+                    .lock()
+                    .iter()
+                    .all(|event| matches!(event, IoEvent::NeedsRescan { .. }))
+            );
+            assert_eq!(cached_entries(&svc.directory_cache, old).len(), 4);
+            assert_eq!(
+                &*cached_entries(&svc.directory_cache, new)[0].name,
+                "new-target"
+            );
+        }
+    }
+
+    #[test]
+    fn remapped_and_cancelled_listings_do_not_admit_wrong_snapshots() {
+        let fs = FakeFs::new();
+        let path = PathBuf::from(r"Y:\numbers");
+        fs.insert_many(&path, 4);
+        fs.hang(&path);
+        let probe = Arc::new(MappingProbe(Mutex::new(PathBuf::from(r"\\old\share"))));
+        let (svc, events) = service(Arc::clone(&fs) as Arc<dyn Fs>);
+        let svc = svc.with_probe(Arc::clone(&probe) as Arc<dyn NetProbe>);
+        svc.navigate(path.clone(), opts(false));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while fs.read_dir_calls() == 0 && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert_eq!(fs.read_dir_calls(), 1);
+        *probe.0.lock() = PathBuf::from(r"\\new\share");
+        fs.release(&path);
+        assert!(wait_for(&events, Duration::from_secs(3), |e| matches!(
+            e,
+            IoEvent::Listing { complete: true, .. }
+        )));
+        for unc in [r"\\old\share\numbers", r"\\new\share\numbers"] {
+            assert!(
+                svc.directory_cache
+                    .get(&crate::network_cache::key(Path::new(unc)).unwrap())
+                    .is_none()
+            );
+        }
+        events.lock().clear();
+        fs.hang(&path);
+        let generation = svc.navigate(path.clone(), opts(false));
+        svc.cancel();
+        fs.release(&path);
+        assert!(
+            !events
+                .lock()
+                .iter()
+                .any(|e| matches!(e, IoEvent::Listing { generation: g, .. } if *g == generation))
+        );
     }
 
     /// Slow directories send partial snapshots instead of making the user wait for the full read.

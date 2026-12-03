@@ -282,7 +282,7 @@ fn run(rx: &flume::Receiver<Msg>, back: &flume::Sender<Msg>) {
             }
         }
         // Folders left since are dropped (and their OS watches stopped); due batches go out.
-        folders.retain(|_, watched| !watched.job.is_stale());
+        folders.retain(|_, watched| !watched.job.is_stopped());
         for (id, watched) in &mut folders {
             if watched.due().is_some_and(|due| due <= now) {
                 watched.flush(*id, back, now, &mut relists);
@@ -295,7 +295,7 @@ fn handle(folders: &mut HashMap<WatchId, Watched>, msg: Msg, now: Instant) {
     match msg {
         Msg::Add(id, watched) => {
             // Left before the watch got here: its stop may have come first.
-            if !watched.job.is_stale() {
+            if !watched.job.is_stopped() {
                 folders.insert(id, *watched);
             }
         }
@@ -342,6 +342,9 @@ mod tests {
             sink: Arc::new(move |event: IoEvent| sink.lock().push(event)),
             probe: None,
             cache: Arc::default(),
+            directory_cache: Arc::default(),
+            network_key: Arc::default(),
+            started: std::time::SystemTime::now(),
             recheck: Arc::default(),
             watch_stop: Arc::default(),
             wakeups: Arc::default(),

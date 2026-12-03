@@ -4041,6 +4041,7 @@ impl Explorer {
     /// Quick Look's previous / next buttons: the item before or after the cursor, as ↑ and ↓ do
     /// in a list.
     fn look_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         let Some(cursor) = self.current_cursor() else {
             return;
         };

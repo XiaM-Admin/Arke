@@ -605,3 +605,387 @@ fn widening_a_column_past_the_pane_scrolls_the_columns(cx: &mut TestAppContext) 
         scroll_x(cx)
     );
 }
+
+mod network_secondary_views {
+    use super::*;
+    use arke_core::net::FailKind;
+    use arke_core::service::CacheDisposition;
+    use arke_core::{Gen, IoEvent, ListTiming};
+
+    const ROOT: &str = r"C:\secondary-cache";
+    const CHILD: &str = r"C:\secondary-cache\one";
+
+    struct Gate(Arc<FakeFs>);
+
+    impl Gate {
+        fn new(hung: &str) -> Self {
+            let fs = FakeFs::new();
+            fs.insert_dir(ROOT, vec![dir("one"), dir("two")]);
+            fs.insert_dir(CHILD, vec![file("alpha.txt", 1)]);
+            fs.insert_dir(r"C:\secondary-cache\two", Vec::new());
+            fs.hang(hung);
+            Self(fs)
+        }
+    }
+
+    impl Drop for Gate {
+        fn drop(&mut self) {
+            self.0.release_all();
+        }
+    }
+
+    fn listing(
+        generation: Gen,
+        path: &str,
+        mut entries: Vec<Entry>,
+        cached: bool,
+        complete: bool,
+    ) -> IoEvent {
+        let sorted_by = SortSpec::default();
+        sorted_by.sort(&mut entries);
+        IoEvent::Listing {
+            generation,
+            path: path.into(),
+            entries: Arc::new(entries),
+            sorted_by,
+            complete,
+            hidden_count: 0,
+            timing: ListTiming::default(),
+            cached,
+        }
+    }
+
+    fn failure(generation: Gen, path: &str, kind: FailKind, cache: CacheDisposition) -> IoEvent {
+        IoEvent::ListFailed {
+            generation,
+            path: path.into(),
+            error: "refresh failed".into(),
+            kind,
+            cache,
+        }
+    }
+
+    fn open_tree<'a>(
+        cx: &'a mut TestAppContext,
+        gate: &Gate,
+    ) -> (Entity<Explorer>, &'a mut VisualTestContext) {
+        let (view, cx) = setup(cx, Arc::clone(&gate.0), Arc::default(), ROOT);
+        wait_until(cx, &view, "root listed", loaded(ROOT));
+        change_settings(cx, |settings| settings.details_tree = true);
+        (view, cx)
+    }
+
+    fn open_parent<'a>(
+        cx: &'a mut TestAppContext,
+        gate: &Gate,
+    ) -> (Entity<Explorer>, &'a mut VisualTestContext) {
+        let (view, cx) = setup(cx, Arc::clone(&gate.0), Arc::default(), CHILD);
+        wait_until(cx, &view, "child listed", loaded(CHILD));
+        cx.simulate_resize(gpui::size(px(1800.), px(800.)));
+        cx.dispatch_action(crate::explorer::ViewColumns);
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    fn tree_event(
+        view: &Entity<Explorer>,
+        cx: &mut VisualTestContext,
+        event: impl FnOnce(Gen) -> IoEvent,
+    ) {
+        view.update(cx, |v, cx| {
+            let (id, generation) = v.tree_request_for_test("one");
+            v.handle_tree_io_for_test(id, "one", event(generation), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn parent_event(
+        view: &Entity<Explorer>,
+        cx: &mut VisualTestContext,
+        event: impl FnOnce(Gen) -> IoEvent,
+    ) {
+        view.update(cx, |v, cx| {
+            let (id, generation) = v.parent_request_for_test();
+            v.handle_parent_io_for_test(id, event(generation), cx);
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+
+    fn primary_snapshot(
+        view: &Entity<Explorer>,
+        cx: &mut VisualTestContext,
+        entries: Vec<Entry>,
+        complete: bool,
+    ) {
+        view.update(cx, |v, cx| {
+            let path = v.current_path().unwrap().to_str().unwrap().to_owned();
+            v.handle_io_for_test(
+                listing(
+                    v.listing_generation_for_test(),
+                    &path,
+                    entries,
+                    false,
+                    complete,
+                ),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+    }
+
+    fn assert_tree_notice(view: &Entity<Explorer>, cx: &mut VisualTestContext, label: &str) {
+        assert!(view.update(cx, |v, cx| v.info_parts(cx).contains(&label.to_owned())));
+    }
+
+    fn assert_parent_notice(view: &Entity<Explorer>, cx: &mut VisualTestContext, label: &str) {
+        assert_eq!(
+            view.update(cx, |v, _| v.parent_cached_notice_for_test())
+                .as_deref(),
+            Some(label)
+        );
+        assert!(cx.debug_bounds("parent-column-cached").is_some());
+        assert!(cx.debug_bounds("parent-column-error").is_none());
+        assert!(cx.debug_bounds("parent-column-loading").is_none());
+    }
+
+    #[gpui::test]
+    fn tree_cached_rows_retain_failure_labels_retry_and_discard(cx: &mut TestAppContext) {
+        let gate = Gate::new(CHILD);
+        let (view, cx) = open_tree(cx, &gate);
+        view.update(cx, |v, cx| v.click_chevron_for_test("one", cx));
+        let nested = arke_core::tree::join(Some("one"), "old.txt").to_string();
+        tree_event(&view, cx, |g| {
+            listing(g, CHILD, vec![file("old.txt", 1)], true, false)
+        });
+        assert_tree_notice(&view, cx, &t!("info.cached_refreshing"));
+        assert!(view.update(cx, |v, _| view_names(v).contains(&nested)));
+
+        for (kind, label) in [
+            (FailKind::Offline, t!("info.cached_offline")),
+            (FailKind::Other, t!("info.cached_refresh_failed")),
+        ] {
+            tree_event(&view, cx, |g| {
+                failure(g, CHILD, kind, CacheDisposition::Retain)
+            });
+            assert_tree_notice(&view, cx, &label);
+            assert!(view.update(cx, |v, _| view_names(v).contains(&nested)));
+            tree_event(&view, cx, |g| {
+                listing(g, CHILD, vec![file("old.txt", 1)], true, false)
+            });
+            assert_tree_notice(&view, cx, &t!("info.cached_refreshing"));
+        }
+
+        tree_event(&view, cx, |g| {
+            failure(g, CHILD, FailKind::Offline, CacheDisposition::Retain)
+        });
+        let (old_id, old_gen) = view.update(cx, |v, _| v.tree_request_for_test("one"));
+        cx.simulate_keystrokes("f5");
+        wait_until(cx, &view, "root refreshed", loaded(ROOT));
+        assert_tree_notice(&view, cx, &t!("info.cached_refreshing"));
+        view.update(cx, |v, cx| {
+            v.handle_tree_io_for_test(
+                old_id,
+                "one",
+                failure(old_gen, CHILD, FailKind::Other, CacheDisposition::Discard),
+                cx,
+            );
+        });
+        assert!(view.update(cx, |v, _| view_names(v).contains(&nested)));
+
+        tree_event(&view, cx, |g| {
+            listing(g, CHILD, vec![file("fresh.txt", 2)], false, true)
+        });
+        assert!(!view.update(cx, |v, _| view_names(v).contains(&nested)));
+        let fresh = arke_core::tree::join(Some("one"), "fresh.txt").to_string();
+        assert!(view.update(cx, |v, _| view_names(v).contains(&fresh)));
+        assert!(view.update(cx, |v, cx| {
+            !v.info_parts(cx)
+                .contains(&t!("info.cached_refreshing").into_owned())
+        }));
+
+        tree_event(&view, cx, |g| {
+            listing(g, CHILD, vec![file("old.txt", 1)], true, false)
+        });
+        tree_event(&view, cx, |g| {
+            failure(g, CHILD, FailKind::NeedsLogin, CacheDisposition::Discard)
+        });
+        assert!(view.update(cx, |v, _| v.tree_expanded().is_empty()));
+        assert!(!view.update(cx, |v, _| view_names(v).contains(&nested)));
+        assert!(view.update(cx, |v, _| v.error.is_some()));
+    }
+
+    #[gpui::test]
+    fn tree_cached_notice_does_not_override_primary_notice(cx: &mut TestAppContext) {
+        let gate = Gate::new(CHILD);
+        let (view, cx) = open_tree(cx, &gate);
+        view.update(cx, |v, cx| v.click_chevron_for_test("one", cx));
+        tree_event(&view, cx, |g| listing(g, CHILD, Vec::new(), true, false));
+        tree_event(&view, cx, |g| {
+            failure(g, CHILD, FailKind::Other, CacheDisposition::Retain)
+        });
+        assert_tree_notice(&view, cx, &t!("info.cached_refresh_failed"));
+        view.update(cx, |v, cx| {
+            let g = v.listing_generation_for_test();
+            v.handle_io_for_test(listing(g, ROOT, vec![dir("one")], true, false), cx);
+            v.handle_io_for_test(
+                failure(g, ROOT, FailKind::Offline, CacheDisposition::Retain),
+                cx,
+            );
+        });
+        assert_tree_notice(&view, cx, &t!("info.cached_offline"));
+        assert!(view.update(cx, |v, cx| {
+            !v.info_parts(cx)
+                .contains(&t!("info.cached_refresh_failed").into_owned())
+        }));
+    }
+
+    #[gpui::test]
+    fn parent_cached_rows_retain_failure_labels_retry_and_discard(cx: &mut TestAppContext) {
+        let gate = Gate::new(ROOT);
+        let (view, cx) = open_parent(cx, &gate);
+        parent_event(&view, cx, |g| {
+            listing(g, ROOT, vec![dir("one"), dir("two")], true, false)
+        });
+        assert_parent_notice(&view, cx, &t!("info.cached_refreshing"));
+        let banner = drawn(cx, "parent-column-cached");
+        assert!(banner.bottom() <= drawn(cx, "parent-row-0").top());
+        for (kind, label) in [
+            (FailKind::Offline, t!("info.cached_offline")),
+            (FailKind::Other, t!("info.cached_refresh_failed")),
+        ] {
+            parent_event(&view, cx, |g| {
+                failure(g, ROOT, kind, CacheDisposition::Retain)
+            });
+            assert_parent_notice(&view, cx, &label);
+            assert_eq!(
+                view.update(cx, |v, _| v.parent_column_names()),
+                ["one", "two"]
+            );
+            assert!(cx.debug_bounds("parent-row-1").is_some());
+            parent_event(&view, cx, |g| {
+                listing(g, ROOT, vec![dir("one"), dir("two")], true, false)
+            });
+            assert_parent_notice(&view, cx, &t!("info.cached_refreshing"));
+        }
+
+        parent_event(&view, cx, |g| {
+            failure(g, ROOT, FailKind::Offline, CacheDisposition::Retain)
+        });
+        let (old_id, old_gen) = view.update(cx, |v, _| v.parent_request_for_test());
+        cx.simulate_keystrokes("f5");
+        wait_until(cx, &view, "child refreshed", loaded(CHILD));
+        assert_parent_notice(&view, cx, &t!("info.cached_refreshing"));
+        view.update(cx, |v, cx| {
+            v.handle_parent_io_for_test(
+                old_id,
+                failure(old_gen, ROOT, FailKind::Other, CacheDisposition::Discard),
+                cx,
+            );
+        });
+        assert_eq!(
+            view.update(cx, |v, _| v.parent_column_names()),
+            ["one", "two"]
+        );
+
+        parent_event(&view, cx, |g| {
+            listing(g, ROOT, vec![dir("one"), dir("fresh")], false, true)
+        });
+        assert_eq!(
+            view.update(cx, |v, _| v.parent_column_names()),
+            ["fresh", "one"]
+        );
+        assert!(view.update(cx, |v, _| v.parent_cached_notice_for_test().is_none()));
+        assert!(cx.debug_bounds("parent-column-cached").is_none());
+
+        parent_event(&view, cx, |g| {
+            listing(g, ROOT, vec![dir("one"), dir("two")], true, false)
+        });
+        parent_event(&view, cx, |g| {
+            failure(g, ROOT, FailKind::NeedsLogin, CacheDisposition::Discard)
+        });
+        assert!(view.update(cx, |v, _| v.parent_column_names().is_empty()));
+        assert_eq!(
+            view.update(cx, |v, _| v.parent_column_error()).as_deref(),
+            Some("refresh failed")
+        );
+        assert!(cx.debug_bounds("parent-column-error").is_some());
+        assert!(cx.debug_bounds("parent-row-0").is_none());
+        assert!(cx.debug_bounds("parent-column-cached").is_none());
+
+        view.update(cx, |v, cx| {
+            v.navigate(r"C:\secondary-cache\two".into(), NavKind::New, cx);
+        });
+        wait_until(
+            cx,
+            &view,
+            "sibling listed",
+            loaded(r"C:\secondary-cache\two"),
+        );
+        assert!(view.update(cx, |v, _| v.parent_column_error().is_none()));
+        parent_event(&view, cx, |g| {
+            listing(g, ROOT, vec![dir("one"), dir("two")], false, true)
+        });
+        assert_eq!(
+            view.update(cx, |v, _| v.parent_column_names()),
+            ["one", "two"]
+        );
+        assert!(cx.debug_bounds("parent-column-error").is_none());
+    }
+
+    #[gpui::test]
+    fn empty_cached_parent_is_labelled_without_a_loading_spinner(cx: &mut TestAppContext) {
+        let gate = Gate::new(ROOT);
+        let (view, cx) = open_parent(cx, &gate);
+        parent_event(&view, cx, |g| listing(g, ROOT, Vec::new(), true, false));
+        assert_parent_notice(&view, cx, &t!("info.cached_refreshing"));
+        assert!(cx.debug_bounds("parent-column-empty").is_some());
+        parent_event(&view, cx, |g| {
+            failure(g, ROOT, FailKind::Offline, CacheDisposition::Retain)
+        });
+        assert_parent_notice(&view, cx, &t!("info.cached_offline"));
+        assert!(cx.debug_bounds("parent-column-empty").is_some());
+        parent_event(&view, cx, |g| listing(g, ROOT, Vec::new(), false, true));
+        assert!(view.update(cx, |v, _| v.parent_cached_notice_for_test().is_none()));
+        assert!(cx.debug_bounds("parent-column-cached").is_none());
+        assert!(cx.debug_bounds("parent-column-loading").is_none());
+        assert!(cx.debug_bounds("parent-column-empty").is_some());
+    }
+
+    #[gpui::test]
+    fn tree_chevron_cancels_pending_typing_before_delayed_snapshot(cx: &mut TestAppContext) {
+        let gate = Gate::new(CHILD);
+        let (view, cx) = open_tree(cx, &gate);
+        for name in ["one", "no-longer-present"] {
+            primary_snapshot(&view, cx, vec![dir("one")], false);
+            cx.simulate_keystrokes("3 0 2 7 2");
+            assert!(view.update(cx, |v, _| v.has_pending_typeahead_for_test()));
+            view.update(cx, |v, cx| v.click_chevron_for_test(name, cx));
+            assert!(!view.update(cx, |v, _| v.has_pending_typeahead_for_test()));
+            primary_snapshot(&view, cx, vec![dir("one"), dir("30272")], true);
+            assert_ne!(
+                view.update(cx, |v, _| selected_name(v)).as_deref(),
+                Some("30272")
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn parent_blank_press_cancels_pending_typing_before_delayed_snapshot(cx: &mut TestAppContext) {
+        let gate = Gate::new(ROOT);
+        let (view, cx) = open_parent(cx, &gate);
+        primary_snapshot(&view, cx, vec![file("alpha.txt", 1)], false);
+        cx.simulate_keystrokes("3 0 2 7 2");
+        assert!(view.update(cx, |v, _| v.has_pending_typeahead_for_test()));
+        let column = drawn(cx, "parent-column");
+        let blank = point(column.left() + px(50.), column.bottom() - px(30.));
+        cx.simulate_mouse_down(blank, MouseButton::Left, Modifiers::none());
+        assert!(!view.update(cx, |v, _| v.has_pending_typeahead_for_test()));
+        cx.simulate_mouse_up(blank, MouseButton::Left, Modifiers::none());
+        primary_snapshot(&view, cx, vec![dir("30272"), file("alpha.txt", 1)], true);
+        assert_ne!(
+            view.update(cx, |v, _| selected_name(v)).as_deref(),
+            Some("30272")
+        );
+    }
+}

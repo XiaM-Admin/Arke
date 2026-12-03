@@ -7819,6 +7819,14 @@ info.cached_refreshing:
   es: Mostrando el último contenido, actualizando…
   pt-BR: Mostrando o último conteúdo, atualizando…
   ja: 前回の内容を表示中、更新しています…
+info.cached_refresh_failed:
+  en: Showing last contents (refresh failed)
+  zh-TW: 顯示的是上次的內容（更新失敗）
+  zh-CN: 显示的是上次的内容（更新失败）
+  de: Letzter Inhalt wird angezeigt (Aktualisierung fehlgeschlagen)
+  es: Mostrando el último contenido (la actualización falló)
+  pt-BR: Mostrando o último conteúdo (falha ao atualizar)
+  ja: 前回の内容を表示中（更新に失敗しました）
 info.cached_offline:
   en: Showing last contents (server unreachable)
   zh-TW: "顯示的是上次的內容（無法連線到伺服器）"

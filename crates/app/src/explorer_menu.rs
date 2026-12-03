@@ -1526,6 +1526,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_typeahead();
         if self.renaming.is_some() || self.model.is_none() {
             return;
         }
@@ -1602,6 +1603,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_typeahead();
         let extended = window.modifiers().shift;
         let targets = self.menu_targets();
         let (mut menu, early_events) = match self.early_menu.take() {

@@ -76,6 +76,8 @@ mod menu_customize;
 mod menu_parts;
 #[path = "tests_motion.rs"]
 mod motion;
+#[path = "tests_network_browsing.rs"]
+mod network_browsing;
 #[path = "tests_ops_panel.rs"]
 mod ops_panel;
 #[path = "tests_place_names.rs"]

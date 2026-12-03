@@ -1,0 +1,8 @@
+{"file":".trellis/spec/arke-app/backend/index.md","reason":"App package contracts; follow relevant folder navigation and UI invariants without changing search scope."}
+{"file":".trellis/spec/arke-core/backend/index.md","reason":"Core package boundary and available guidelines; many entries remain templates, not invented cache policy."}
+{"file":".trellis/spec/arke-app/backend/folder-open-routing.md","reason":"Preserve existing folder routing and navigation behavior while restoring cached entries and pending keyboard selection."}
+{"file":".trellis/tasks/12-03-network-share-browsing/research/listing-ui-and-freshness.md","reason":"Verified snapshot, cache, watch, filtering and generation invariants; corrects inaccurate preliminary search claims."}
+{"file":".trellis/tasks/12-03-network-share-browsing/research/type-to-select-during-loading.md","reason":"Primary user workflow, lost/misrouted input, missing snapshot retry, cancellation and selection test cases."}
+{"file":".trellis/tasks/12-03-network-share-browsing/research/cache-storage-and-injection.md","reason":"Per-pane cache ownership, all service construction sites, raw record fidelity, mapped-drive identity and persistence boundaries."}
+{"file":".trellis/tasks/12-03-network-share-browsing/research/windows-enumeration-adapter.md","reason":"Existing LARGE_FETCH and metadata-only entry construction; do not implement already-present or unmeasured optimizations."}
+{"file":".trellis/tasks/12-03-network-share-browsing/research/validation-harness-and-history.md","reason":"Tests, bounded performance evidence, native profile isolation and critical prohibition on the mutating listing benchmark against real shares."}

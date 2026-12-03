@@ -80,6 +80,11 @@ pub(crate) fn thumbs_dir() -> Option<PathBuf> {
     local_file("thumbs")
 }
 
+/// `%LOCALAPPDATA%\Arke\network-dirs`: last complete network directory listings.
+pub(crate) fn network_dirs_dir() -> Option<PathBuf> {
+    local_file("network-dirs")
+}
+
 /// `%LOCALAPPDATA%\Arke\updates`: downloaded updates.
 pub(crate) fn updates_dir() -> Option<PathBuf> {
     local_file("updates")
@@ -118,6 +123,7 @@ mod tests {
             assert_eq!(index_cache_file(), Some(dir.join("index.bin")));
             assert_eq!(menu_icons_file(), Some(dir.join("menu-icons.bin")));
             assert_eq!(thumbs_dir(), Some(dir.join("thumbs")));
+            assert_eq!(network_dirs_dir(), Some(dir.join("network-dirs")));
             assert_eq!(updates_dir(), Some(dir.join("updates")));
             assert_eq!(bin_usage_dir(), Some(dir.join("bin-usage")));
         } else {

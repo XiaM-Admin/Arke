@@ -20,6 +20,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use arke_core::net::FailKind;
 use arke_core::tree::{self as core_tree, Expansion, TreeRow};
 use arke_core::{
     DeltaOutcome, DirModel, DirService, Entry, Gen, IoEvent, ListOptions, Selection, service,
@@ -56,6 +57,8 @@ struct Node {
     id: u64,
     service: DirService,
     model: DirModel,
+    cached: bool,
+    failure: Option<FailKind>,
 }
 
 /// The flattened list for one state of the folder shown and the expansions.
@@ -112,6 +115,23 @@ impl Explorer {
         self.tree_active() && !self.tree.nodes.is_empty()
     }
 
+    pub(super) fn tree_cached_notice(&self) -> Option<String> {
+        if !self.tree_active() {
+            return None;
+        }
+        self.tree
+            .nodes
+            .values()
+            .filter(|node| node.cached)
+            .map(|node| node.failure)
+            .max_by_key(|failure| match failure {
+                None => 0,
+                Some(FailKind::Offline) => 1,
+                Some(_) => 2,
+            })
+            .map(crate::network_cache::cached_notice)
+    }
+
     /// The flattened list, when the tree is on and something is expanded (else the plain listing
     /// is the list). Cached until the listing or an expansion changes.
     pub(super) fn tree_view(&self) -> Option<Arc<Vec<Entry>>> {
@@ -135,7 +155,7 @@ impl Explorer {
         let nodes = &self.tree.nodes;
         let flat = core_tree::flatten(&model.entries, |name| match nodes.get(name) {
             None => Expansion::Collapsed,
-            Some(node) if node.model.entries.is_empty() && !node.model.complete => {
+            Some(node) if node.model.entries.is_empty() && !node.model.complete && !node.cached => {
                 Expansion::Loading
             }
             Some(node) => Expansion::Open(&node.model.entries),
@@ -270,6 +290,7 @@ impl Explorer {
     /// since the row was drawn). The row stays where it is on screen, and the cursor, which may be
     /// far away, isn't scrolled to.
     fn toggle_expanded(&mut self, name: &Arc<str>, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         let Some(entry) = self
             .view()
             .and_then(|v| v.iter().find(|e| e.name == *name).cloned())
@@ -337,15 +358,23 @@ impl Explorer {
                     event,
                 });
             }),
-        );
+        )
+        .with_cache(Arc::clone(&self.network_cache));
         if let Some(probe) = self.services.shell.net_probe() {
             service = service.with_probe(probe);
         }
         let generation = service.navigate(path.clone(), self.tree_list_options());
         let model = DirModel::new(path, generation, self.sort);
-        self.tree
-            .nodes
-            .insert(Arc::clone(&entry.name), Node { id, service, model });
+        self.tree.nodes.insert(
+            Arc::clone(&entry.name),
+            Node {
+                id,
+                service,
+                model,
+                cached: false,
+                failure: None,
+            },
+        );
         self.tree.changed();
         cx.notify();
     }
@@ -462,6 +491,7 @@ impl Explorer {
     pub(super) fn tree_relist(&mut self) {
         let opts = self.tree_list_options();
         for node in self.tree.nodes.values_mut() {
+            node.failure = None;
             node.model.generation = node.service.navigate(node.model.path.clone(), opts);
         }
     }
@@ -480,6 +510,7 @@ impl Explorer {
                 node.model.replace_sorted(Arc::new(sorted), spec);
                 changed = true;
             } else {
+                node.failure = None;
                 node.model.generation = node.service.navigate(node.model.path.clone(), opts);
             }
         }
@@ -512,8 +543,11 @@ impl Explorer {
                 entries,
                 sorted_by,
                 complete,
+                cached,
                 ..
             } if generation == current => {
+                node.cached = cached;
+                node.failure = None;
                 node.model.set_snapshot(entries, sorted_by, complete) == DeltaOutcome::NeedsRescan
             }
             IoEvent::Delta { generation, delta } if generation == current => {
@@ -530,10 +564,10 @@ impl Explorer {
                 generation,
                 path,
                 error,
-                ..
+                kind,
+                cache,
             } if generation == current => {
-                // Can't be listed (access denied, gone): fold it back up and say why.
-                let name = Arc::clone(rel);
+                node.failure = Some(kind);
                 self.error = Some(
                     t!(
                         "error.open_failed",
@@ -542,14 +576,18 @@ impl Explorer {
                     )
                     .into_owned(),
                 );
-                self.collapse(&name, false, cx);
-                self.restore_scroll_anchor(anchor);
-                return;
+                if !node.cached || cache == service::CacheDisposition::Discard {
+                    self.collapse(rel, false, cx);
+                    self.restore_scroll_anchor(anchor);
+                    return;
+                }
+                false
             }
             // Stale: an earlier listing of this folder.
             _ => return,
         };
         if relist && let Some(node) = self.tree.nodes.get_mut(rel) {
+            node.failure = None;
             node.model.generation = node.service.navigate(node.model.path.clone(), opts);
         }
         // A listing requested before the sort last changed arrives in the old order.
@@ -677,6 +715,23 @@ impl Explorer {
     #[cfg(test)]
     pub(crate) fn click_chevron_for_test(&mut self, name: &str, cx: &mut Context<Self>) {
         self.toggle_expanded(&Arc::from(name), cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tree_request_for_test(&self, rel: &str) -> (u64, Gen) {
+        let node = self.tree.nodes.get(rel).expect("expanded node");
+        (node.id, node.service.current_gen())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn handle_tree_io_for_test(
+        &mut self,
+        node: u64,
+        rel: &str,
+        event: IoEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_tree_io(node, &Arc::from(rel), event, cx);
     }
 
     /// Whether `dir` is the folder an expanded row lists (tests).

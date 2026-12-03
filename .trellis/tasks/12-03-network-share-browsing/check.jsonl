@@ -1,0 +1,8 @@
+{"file":".trellis/spec/arke-app/backend/index.md","reason":"Verify app package contracts and no unrelated search/settings behavior changes."}
+{"file":".trellis/spec/arke-core/backend/index.md","reason":"Verify core package boundary and consult real evidence rather than unfilled guidelines."}
+{"file":".trellis/spec/arke-app/backend/folder-open-routing.md","reason":"No routing regressions or selection applied to the old folder during pending navigation."}
+{"file":".trellis/tasks/12-03-network-share-browsing/research/listing-ui-and-freshness.md","reason":"Validate cache-versus-live distinction, incomplete snapshot/watch delta ordering and preserved refresh behavior."}
+{"file":".trellis/tasks/12-03-network-share-browsing/research/type-to-select-during-loading.md","reason":"Check the exact numeric selection workflow, deferred replay cancellation, existing matching semantics and first-snapshot edge case."}
+{"file":".trellis/tasks/12-03-network-share-browsing/research/cache-storage-and-injection.md","reason":"Audit DTO fidelity, bounds, target identity, stale/cache ordering and injection into all DirService consumers."}
+{"file":".trellis/tasks/12-03-network-share-browsing/research/windows-enumeration-adapter.md","reason":"No unsupported speedup claims or speculative Win32 enumerator replacement."}
+{"file":".trellis/tasks/12-03-network-share-browsing/research/validation-harness-and-history.md","reason":"Validate test isolation, baseline attribution, native GUI evidence, safe measurement and no writes to working shares."}

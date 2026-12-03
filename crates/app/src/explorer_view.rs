@@ -952,13 +952,10 @@ impl Explorer {
                     t!("info.hidden", count = count).into_owned()
                 });
             }
-            // Cached contents of a network folder: fresh data still loading or server unreachable.
             if self.showing_cached {
-                parts.push(if self.error.is_some() {
-                    t!("info.cached_offline").into_owned()
-                } else {
-                    t!("info.cached_refreshing").into_owned()
-                });
+                parts.push(crate::network_cache::cached_notice(self.listing_failure));
+            } else if let Some(notice) = self.tree_cached_notice() {
+                parts.push(notice);
             }
         }
         if self.pending.is_some() {
@@ -2140,6 +2137,7 @@ impl Explorer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    this.cancel_typeahead();
                     window.focus(&this.list_focus, cx);
                     // A double click on empty space runs the setting's action (off by default);
                     // presses on items are handled by the row.

@@ -269,6 +269,7 @@ impl Explorer {
     /// "this PC" itself: its folder scopes are handed back by `request_scope`, so reaching this
     /// with one is a bug in the caller.
     pub(crate) fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        self.cancel_typeahead();
         if self.computer_page && scope != Scope::Computer {
             return;
         }
@@ -316,6 +317,7 @@ impl Explorer {
     /// that asked, which is how the scope cycle closes. Returns whether the request was handed
     /// over.
     pub(crate) fn request_scope(&mut self, scope: Scope, cx: &mut Context<Self>) -> bool {
+        self.cancel_typeahead();
         if scope == Scope::Computer && !self.computer_page {
             cx.emit(ExplorerEvent::ComputerSearch {
                 text: self.query.clone(),

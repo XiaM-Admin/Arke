@@ -120,6 +120,7 @@ pub mod loader;
 pub mod markdown;
 pub mod model;
 pub mod net;
+pub mod network_cache;
 pub mod office;
 pub mod path;
 pub mod pdf_text;
