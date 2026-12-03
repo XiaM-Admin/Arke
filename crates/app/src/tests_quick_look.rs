@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::explorer::PreviewBody;
-use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px};
+use gpui::{Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, point, px};
 
 fn previewed(v: &Explorer) -> bool {
     v.preview
@@ -193,5 +193,158 @@ fn wheel_turns_pdf_pages_after_scrolling_them(cx: &mut TestAppContext) {
         view.update(cx, |v, _| v.look_scroll.offset().y),
         px(0.),
         "the next page starts at its top"
+    );
+}
+
+/// A folder at `C:\pics` with one picture larger than Quick Look's stage at actual size (2400 ×
+/// 1600 device pixels: 1200 × 800 at the test's 2× scale), and Quick Look open on it.
+fn big_picture(cx: &mut TestAppContext) -> (Entity<Explorer>, &mut VisualTestContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\pics", vec![file("sky.png", 100)]);
+    fs.set_content(Path::new(r"C:\pics\sky.png"), png_bytes(2400, 1600));
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\pics");
+    wait_until(cx, &view, "load", loaded(r"C:\pics"));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "picture previewed", |v| {
+        matches!(
+            v.preview.as_ref().map(|p| &p.body),
+            Some(PreviewBody::Image { .. })
+        )
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// Where the picture may be dragged to: it can't be pulled off its edges, and one smaller than
+/// the stage stays centered.
+fn panned_to(pan: Pixels, by: Pixels, content: Pixels, view: Pixels) -> Pixels {
+    if content > view {
+        (pan + by).max(view - content).min(px(0.))
+    } else {
+        (view - content) / 2.
+    }
+}
+
+/// Quick Look pictures: at fit a drag neither moves anything nor counts as a click; the click
+/// switches to actual size, larger than the stage, and a drag then pans the picture to show its
+/// other parts, without switching back to fit when the button is let go.
+#[gpui::test]
+fn dragging_pans_a_zoomed_image(cx: &mut TestAppContext) {
+    let (view, cx) = big_picture(cx);
+    let stage = cx
+        .debug_bounds("ql-stage")
+        .expect("Quick Look drawn")
+        .center();
+
+    // At fit the whole picture is in view: the drag leaves it where it is.
+    let to = stage - point(px(80.), px(40.));
+    cx.simulate_mouse_down(stage, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    let (on, _, pan, _) = view.update(cx, |v, _| v.image_zoom_for_test());
+    assert!(
+        !on,
+        "a drag isn't a click: it doesn't switch to actual size"
+    );
+    assert_eq!(pan, point(px(0.), px(0.)));
+    assert!(
+        view.update(cx, |v, _| v.quick_look),
+        "a drag inside the card doesn't dismiss Quick Look"
+    );
+
+    // A click switches to actual size (larger than the stage), centered on the click.
+    cx.simulate_click(stage, Modifiers::none());
+    cx.run_until_parked();
+    let (on, _, before, view_size) = view.update(cx, |v, _| v.image_zoom_for_test());
+    assert!(on, "the click switched to actual size");
+
+    // Hold and drag: the picture follows the pointer.
+    cx.simulate_mouse_down(stage, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let (on, _, after, _) = view.update(cx, |v, _| v.image_zoom_for_test());
+    assert!(on, "letting go of a drag doesn't switch back to fit");
+    let scale = cx.update(|window, _| window.scale_factor());
+    let content = gpui::size(px(2400. / scale), px(1600. / scale));
+    assert_eq!(
+        after,
+        point(
+            panned_to(before.x, px(-80.), content.width, view_size.width),
+            panned_to(before.y, px(-40.), content.height, view_size.height),
+        ),
+        "the picture followed the pointer, within its edges"
+    );
+    assert!(
+        after.x < before.x && after.y < before.y,
+        "the drag moved the picture: {} -> {}",
+        before,
+        after
+    );
+}
+
+/// Quick Look PDFs zoomed past fitting: holding the button and dragging pans the page, stopping
+/// at its edges, and a drag doesn't turn the page.
+#[gpui::test]
+fn dragging_pans_a_zoomed_pdf(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![file("a.pdf", 100)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "page 0", |v| pdf_page(v) == Some(0));
+    cx.run_until_parked();
+
+    // At fit the page is all in view: a drag doesn't move it.
+    let stage = cx
+        .debug_bounds("ql-stage")
+        .expect("Quick Look drawn")
+        .center();
+    let up = stage - point(px(0.), px(100.));
+    cx.simulate_mouse_down(stage, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(up, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(up, MouseButton::Left, Modifiers::none());
+    assert_eq!(
+        view.update(cx, |v, _| v.look_scroll.offset()),
+        point(px(0.), px(0.))
+    );
+
+    // Zoomed in, the page is taller than the stage: dragging it up shows its lower part.
+    wheel(cx, 3., ctrl());
+    wheel(cx, 3., ctrl());
+    wheel(cx, 3., ctrl());
+    let max = view.update(cx, |v, _| v.look_scroll.max_offset());
+    assert!(max.y > px(0.), "the page should be scrollable, max {max:?}");
+    cx.run_until_parked();
+
+    cx.simulate_mouse_down(stage, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(up, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(up, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let after = view.update(cx, |v, _| v.look_scroll.offset());
+    assert_eq!(after.y, px(-100.).max(-max.y), "the page followed the drag");
+    assert_eq!(
+        view.update(cx, |v, _| pdf_page(v)),
+        Some(0),
+        "a drag doesn't turn the page"
+    );
+    assert!(
+        view.update(cx, |v, _| v.quick_look),
+        "a drag inside the card doesn't dismiss Quick Look"
+    );
+
+    // Dragging back past the top stops at the top.
+    let down = up + point(px(0.), px(140.));
+    cx.simulate_mouse_down(up, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(down, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(down, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        view.update(cx, |v, _| v.look_scroll.offset().y),
+        px(0.),
+        "the page can't be dragged past its top"
     );
 }

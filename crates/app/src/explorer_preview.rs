@@ -10,7 +10,8 @@
 //!   Markdown is parsed (`arke_core::markdown`) and laid out like GitHub.
 //! - PDFs: rendered by Windows (`win_pdf.rs`), sized for the space in device pixels. The pane
 //!   scrolls through every page (`explorer_pdf_pane.rs`), Quick Look turns them (Left/Right, Page
-//!   Up/Down, Home/End). Recent Quick Look pages are cached per tab.
+//!   Up/Down, Home/End) and, zoomed past fitting, scrolls and pans the page by drag. Recent Quick
+//!   Look pages are cached per tab.
 //! - SVG: rendered with GPUI's own SVG renderer (the same resvg that draws Arke's icons) to an
 //!   image; no third-party handlers.
 //! - Plain `.gz` (one compressed file, not `.tar.gz`): the inner file's name and uncompressed size,
@@ -1713,6 +1714,18 @@ impl Explorer {
             .map_or_default(|p| self.preview_details(p))
     }
 
+    /// Tests: image zoom (whether actual size is shown, its scale), the image's pan, and the
+    /// image area's size.
+    #[cfg(test)]
+    pub(crate) fn image_zoom_for_test(&self) -> (bool, f32, Point<Pixels>, gpui::Size<Pixels>) {
+        (
+            self.zoom.on,
+            self.zoom.scale,
+            self.zoom.pan,
+            self.zoom.view.get().size,
+        )
+    }
+
     pub(super) fn handle_preview_created(
         &mut self,
         generation: u64,
@@ -1911,6 +1924,8 @@ impl Explorer {
     /// Shows page `page` of the PDF on screen: from the cache, or rendered in the background
     /// while the current page stays up.
     fn request_pdf_page(&mut self, page: u32, cx: &mut Context<Self>) {
+        // The page under a drag is going away; the next press starts from where the new one is.
+        self.zoom.pdf_press = None;
         let target = self.pdf_target();
         let generation = self.preview_gen;
         let Some(preview) = self.preview.as_mut() else {
@@ -3405,7 +3420,7 @@ impl Explorer {
     }
 
     /// Quick Look's PDF page on the stage, with the page control. Zoomed past fitting, the page
-    /// sits in a scroll view: the wheel scrolls it, then turns the page.
+    /// sits in a scroll view: the wheel scrolls it, a drag pans it, then the wheel turns the page.
     fn pdf_look(&self, view: &PdfView, cx: &mut Context<Self>) -> AnyElement {
         let controls = (view.render.pages > 1).then(|| Self::page_controls(view, cx));
         if self.doc_zoom() <= 1. {
@@ -3438,11 +3453,59 @@ impl Explorer {
             .child(img(Arc::clone(&view.render.image)).size_full());
         // Sized explicitly: centered while narrower than the stage, scrolling sideways when wider.
         let width = (page.width + pdf_pad() * 2.).max(self.look_area().width);
+        let panning = self.zoom.pdf_press.is_some();
         let scroller = div()
             .id("ql-pdf-scroll")
             .size_full()
             .overflow_scroll()
             .track_scroll(&self.look_scroll)
+            // A hand over the zoomed page (closed while dragging), as over a zoomed picture.
+            .cursor(if panning {
+                gpui::CursorStyle::ClosedHand
+            } else {
+                gpui::CursorStyle::OpenHand
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    this.zoom.pdf_press = Some((e.position, this.look_scroll.offset()));
+                    cx.notify();
+                    cx.stop_propagation();
+                }),
+            )
+            // The page follows the pointer, so what was pushed out of view comes back in. The
+            // scroll handle clamps at the page's edges when it is drawn.
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                let Some((start, offset)) = this.zoom.pdf_press else {
+                    return;
+                };
+                if e.pressed_button != Some(MouseButton::Left) {
+                    this.zoom.pdf_press = None;
+                    cx.notify();
+                    return;
+                }
+                this.look_scroll.set_offset(offset + (e.position - start));
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.zoom.pdf_press.take().is_some() {
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            // Let go of outside the page (over the page control, the scrollbar or the window):
+            // the drag is over, so a later press doesn't pan from where this one started.
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.zoom.pdf_press.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .child(
                 div()
                     .w(width)
@@ -4298,9 +4361,9 @@ fn pdf_pad_bottom() -> gpui::Pixels {
 }
 
 /// Quick Look zoom: fit to window by default; the wheel zooms around the pointer, a click toggles
-/// actual size (one image pixel per screen pixel), and a drag pans. Everything else (text,
-/// documents, listings, PDF pages) zooms in steps with Ctrl+wheel, kept from item to item until
-/// Quick Look closes.
+/// actual size (one image pixel per screen pixel), and a drag pans. A PDF page zoomed past fitting
+/// is panned by dragging too. Everything else (text, documents, listings) zooms in steps with
+/// Ctrl+wheel, kept from item to item until Quick Look closes.
 pub(crate) struct Zoom {
     /// Step in [`DOC_ZOOMS`] for everything but images
     doc: usize,
@@ -4318,6 +4381,8 @@ pub(crate) struct Zoom {
     pan: Point<Pixels>,
     /// Press position and last position; releasing without much movement counts as a click
     press: Option<(Point<Pixels>, Point<Pixels>)>,
+    /// Press position and the scroll offset at the press, while a zoomed PDF page is dragged
+    pdf_press: Option<(Point<Pixels>, Point<Pixels>)>,
     /// Image area bounds, known after paint
     view: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -4333,6 +4398,7 @@ impl Default for Zoom {
             generation: 0,
             pan: Point::default(),
             press: None,
+            pdf_press: None,
             view: Rc::default(),
         }
     }
@@ -4463,6 +4529,7 @@ impl Explorer {
         }
         self.zoom.on = false;
         self.zoom.press = None;
+        self.zoom.pdf_press = None;
         self.zoom.generation += 1;
     }
 
@@ -5030,7 +5097,16 @@ impl Explorer {
             .relative()
             .size_full()
             .overflow_hidden()
-            .when(self.zoom.on, |d| d.cursor(gpui::CursorStyle::OpenHand))
+            // A hand over the zoomed picture, closed while it is dragged (like image viewers);
+            // at fit, a click switches to actual size.
+            .when(self.zoom.on, |d| {
+                let hand = if self.zoom.press.is_some() {
+                    gpui::CursorStyle::ClosedHand
+                } else {
+                    gpui::CursorStyle::OpenHand
+                };
+                d.cursor(hand)
+            })
             .when(!self.zoom.on, |d| d.cursor(gpui::CursorStyle::PointingHand))
             .child(capture)
             .child(picture)
@@ -5038,6 +5114,7 @@ impl Explorer {
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, _, cx| {
                     this.zoom.press = Some((e.position, e.position));
+                    cx.notify();
                     cx.stop_propagation();
                 }),
             )
@@ -5047,6 +5124,7 @@ impl Explorer {
                 };
                 if e.pressed_button != Some(MouseButton::Left) {
                     this.zoom.press = None;
+                    cx.notify();
                     return;
                 }
                 if this.zoom.on {
@@ -5064,7 +5142,18 @@ impl Explorer {
                     if moved.x.abs() < crate::theme::scaled_px(4.) && moved.y.abs() < crate::theme::scaled_px(4.) {
                         this.toggle_zoom(e.position, window.scale_factor(), cx);
                     }
+                    cx.notify();
                     cx.stop_propagation();
+                }),
+            )
+            // Let go of outside the picture (over the zoom chip or the window edge): the drag is
+            // over, so a later press doesn't pan from where this one started.
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.zoom.press.take().is_some() {
+                        cx.notify();
+                    }
                 }),
             )
             // Wheel zooms around the pointer (like image viewers). Windows reports a wheel notch as
