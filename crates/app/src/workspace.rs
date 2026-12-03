@@ -1656,7 +1656,7 @@ impl Workspace {
                 self.step_stop(*forward, window, cx);
             }
             ExplorerEvent::Arrived { dir, names } => {
-                self.select_arrived_beside(tab_ix, pane_ix, dir, names, cx);
+                self.select_arrived_beside(tab_ix, pane_ix, window, dir, names, cx);
             }
             // The whole PC was chosen in a folder pane: the search goes to the window's search
             // tab, the pane it came from keeps its folder (and loses the text it handed over).
@@ -1750,11 +1750,14 @@ impl Workspace {
     }
 
     /// A copy or move from pane `pane_ix` landed in `dir`: if the other side of the split shows
-    /// it, select the items there, so Copy to/Move to and drags across show their result.
+    /// it, select the items there, so Copy to/Move to and drags across show their result. A drag
+    /// dropped into another Arke window runs here, in the window it came from: every pane of
+    /// that window showing `dir` selects them too.
     fn select_arrived_beside(
         &self,
         tab_ix: usize,
         pane_ix: usize,
+        window: &Window,
         dir: &Path,
         names: &[std::sync::Arc<str>],
         cx: &mut Context<Self>,
@@ -1770,6 +1773,28 @@ impl Workspace {
             view.update(cx, |e, cx| {
                 if e.current_path() == Some(dir) {
                     e.select_arrived(names.to_vec(), cx);
+                }
+            });
+        }
+        let here = window.window_handle();
+        let elsewhere: Vec<_> = cx
+            .windows()
+            .into_iter()
+            .filter(|handle| *handle != here)
+            .filter_map(|handle| handle.downcast::<Self>())
+            .collect();
+        for other in elsewhere {
+            let _ = other.update(cx, |other, _, cx| {
+                for view in other
+                    .tabs
+                    .iter()
+                    .flat_map(|t| t.panes.iter().map(|p| p.view.clone()))
+                {
+                    view.update(cx, |e, cx| {
+                        if e.current_path() == Some(dir) {
+                            e.select_arrived(names.to_vec(), cx);
+                        }
+                    });
                 }
             });
         }

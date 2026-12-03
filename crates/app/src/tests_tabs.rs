@@ -741,6 +741,91 @@ fn copies_to_the_other_pane_select_what_arrived(cx: &mut TestAppContext) {
     assert_eq!(left.update(cx, |e, _| selected_names(e)), ["b.txt"]);
 }
 
+/// A drag from one Arke window into another runs the copy in the window it came from: the window
+/// showing the destination still selects what arrived there, here a same-named file replaced.
+#[gpui::test]
+fn copies_between_windows_select_what_arrived(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\l", vec![file("a.txt", 1), file("b.txt", 1)]);
+    fs.insert_dir(r"C:\r", vec![file("b.txt", 2)]);
+    let shell = Arc::new(FakeShell::default());
+    {
+        // Copies land in the fake file system, as the real ones would; the same name replaces.
+        let fs = Arc::clone(&fs);
+        *shell.on_op.lock() = Some(Box::new(move |op| {
+            let (FileOp::Copy { sources, dest } | FileOp::Move { sources, dest }) = op else {
+                return;
+            };
+            let names: Vec<&str> = sources
+                .iter()
+                .map(|p| p.file_name().unwrap().to_str().unwrap())
+                .collect();
+            for name in &names {
+                fs.remove(dest, name);
+                fs.add_file(dest, name, 3);
+            }
+            fs.emit_changed(dest, &names);
+        }));
+    }
+    let fs_clone = Arc::clone(&fs);
+    let services_fs: Arc<dyn arke_core::fs::Fs> = fs_clone;
+    let shell_clone = Arc::clone(&shell);
+    let services_shell: Arc<dyn Shell> = shell_clone;
+    let services = || Services {
+        fs: Arc::clone(&services_fs),
+        shell: Arc::clone(&services_shell),
+        remotes: crate::remote_shell::test_remotes(),
+    };
+    init_test_app(cx);
+    // One window shows the source folder.
+    let left = {
+        let (first, ctx) = cx.add_window_view({
+            let services = services();
+            move |window, cx| {
+                Workspace::new(
+                    services,
+                    p(r"C:\l"),
+                    false,
+                    None,
+                    None,
+                    Instant::now(),
+                    window,
+                    cx,
+                )
+            }
+        });
+        let left = first.update(ctx, |ws, _| ws.active_view().clone());
+        wait_until(ctx, &left, "load", loaded(r"C:\l"));
+        left
+    };
+    // Another window shows the destination, which has b.txt under the same name.
+    let (second, cx) = cx.add_window_view({
+        let services = services();
+        move |window, cx| {
+            Workspace::new(
+                services,
+                p(r"C:\r"),
+                false,
+                None,
+                None,
+                Instant::now(),
+                window,
+                cx,
+            )
+        }
+    });
+    let right = second.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &right, "load r", loaded(r"C:\r"));
+
+    // What dropping b.txt into the other window runs (`drop_into` → `transfer_paths`).
+    left.update(cx, |e, cx| {
+        e.transfer_paths(vec![p(r"C:\l\b.txt")], p(r"C:\r"), false, cx);
+    });
+    wait_until(cx, &right, "the replaced copy is selected there", |e| {
+        selected_names(e) == ["b.txt"]
+    });
+}
+
 /// The item menu offers "Copy to/Move to other pane" (Alt+C / Alt+M) only in a split tab, and
 /// they copy like the shortcuts do.
 #[gpui::test]

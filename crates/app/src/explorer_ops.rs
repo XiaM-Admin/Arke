@@ -275,7 +275,7 @@ pub(crate) struct OpFollowUp {
     /// which sends no change notifications.
     touched: Option<PathBuf>,
     /// Copied or moved into this folder under these names: once done, they are selected there,
-    /// in this pane or in the other one (whichever shows the folder), like a paste.
+    /// in this pane, the other one or another window (whichever shows the folder), like a paste.
     arrive: Option<(PathBuf, Vec<Arc<str>>)>,
     /// This is one part of a batch rename ([`Explorer::run_batch_rename`]): what it renamed and
     /// what failed is collected for the batch, not shown as an operation of its own.
@@ -2097,8 +2097,9 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Selects items that just arrived in this folder (a copy or move from either pane), like a
-    /// paste does, and scrolls to them. Names not listed yet are picked up when they appear.
+    /// Selects items that just arrived in this folder (a copy or move from either pane or another
+    /// window), like a paste does, and scrolls to them. Names not listed yet are picked up when
+    /// they appear.
     pub(crate) fn select_arrived(&mut self, names: Vec<Arc<str>>, cx: &mut Context<Self>) {
         self.selection = Selection::default();
         self.selection.select_names(names);

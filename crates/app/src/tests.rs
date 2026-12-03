@@ -2390,11 +2390,9 @@ fn setup_workspace_with<'a>(
     setup_workspace_services(cx, services, PathBuf::from(start))
 }
 
-fn setup_workspace_services(
-    cx: &mut TestAppContext,
-    services: Services,
-    start: PathBuf,
-) -> (Entity<Workspace>, &mut VisualTestContext) {
+/// The process-wide setup every workspace test needs before its first window (background
+/// threads must be allowed to wake the test executor, as they do in the app).
+fn init_test_app(cx: &mut TestAppContext) {
     arke_core::fs::mark_ui_thread();
     // The locale is process-wide. Tests run in English, the default, so expected text built
     // with t!() before this call still matches.
@@ -2403,6 +2401,14 @@ fn setup_workspace_services(
     cx.update(|cx| {
         crate::commands::init(&crate::settings::SettingsStore::global(cx), cx);
     });
+}
+
+fn setup_workspace_services(
+    cx: &mut TestAppContext,
+    services: Services,
+    start: PathBuf,
+) -> (Entity<Workspace>, &mut VisualTestContext) {
+    init_test_app(cx);
     cx.add_window_view(move |window, cx| {
         Workspace::new(
             services,

@@ -499,7 +499,8 @@ pub(crate) enum ExplorerEvent {
     /// has nothing to do with it: the window moves to the next or previous stop.
     StepStop(bool),
     /// A copy or move from this pane finished in `dir`, which this pane isn't showing: the other
-    /// side selects `names` if it shows `dir` (Alt+C/Alt+M, drags between the panes).
+    /// side, or another Arke window, selects `names` if it shows `dir` (Alt+C/Alt+M, drags
+    /// between the panes or windows).
     Arrived {
         dir: PathBuf,
         names: Vec<Arc<str>>,
