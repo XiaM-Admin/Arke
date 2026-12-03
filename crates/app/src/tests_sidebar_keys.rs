@@ -186,7 +186,8 @@ fn walk_down(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> 
 }
 
 /// #463: the favorite tiles belong to Favorites. Hiding Home leaves them in the keyboard walk,
-/// hiding Favorites takes them out of it; Tab still goes round the same parts of the window.
+/// hiding Favorites takes them out of it; Tab still walks the same parts of the window up to the
+/// search box.
 #[gpui::test]
 fn the_keyboard_walk_skips_the_hidden_favorites_not_the_hidden_home(cx: &mut TestAppContext) {
     use crate::settings::SidebarSection;
@@ -235,10 +236,10 @@ fn the_keyboard_walk_skips_the_hidden_favorites_not_the_hidden_home(cx: &mut Tes
             "{hidden:?}: the tree is still walked: {walked:?}"
         );
         assert_eq!(stop(&ws, cx), "list0");
-        let forward = round(&ws, cx, "tab");
+        let forward = round_to(&ws, cx, "tab", "search");
         assert_eq!(
             parts(&forward),
-            ["sidebar", "path", "toolbar", "search"],
+            ["sidebar", "path", "toolbar"],
             "{hidden:?}: {forward:?}"
         );
     }
@@ -380,11 +381,6 @@ fn stop(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
 
 /// Presses `keys` until the keyboard is back where it started; the stops visited on the way,
 /// the last one (the start) left out.
-fn round(ws: &Entity<Workspace>, cx: &mut VisualTestContext, keys: &str) -> Vec<String> {
-    let start = stop(ws, cx);
-    round_to(ws, cx, keys, &start)
-}
-
 /// Presses `keys` until the keyboard is on `end`; the stops it was on before that.
 fn round_to(
     ws: &Entity<Workspace>,
@@ -433,37 +429,53 @@ fn buttons(went: &[String]) -> Vec<&str> {
     out
 }
 
-/// Tab goes list, sidebar, path bar, each button of the pane row, the search box and its panel,
-/// and round to the list; Shift+Tab goes the other way, through the same buttons.
+/// Tab goes list, sidebar, path bar and each button of the pane row to the search box; from the
+/// box it only cycles the search scopes (Shift+Tab goes back the same buttons). The whole-PC
+/// scope opens the search tab, whose folder scopes come back, so the keys never leave the search
+/// for a list.
 #[gpui::test]
 fn tab_walks_every_stop_and_shift_tab_walks_back(cx: &mut TestAppContext) {
     let (ws, cx) = window(cx);
     assert_eq!(stop(&ws, cx), "list0");
-    let forward = round(&ws, cx, "tab");
-    assert_eq!(
-        parts(&forward),
-        ["sidebar", "path", "toolbar", "search"],
-        "{forward:?}"
-    );
-    let row = buttons(&forward);
-    assert!(row.len() >= 2, "each button is a stop: {forward:?}");
+    let to_box = round_to(&ws, cx, "tab", "search");
+    assert_eq!(parts(&to_box), ["sidebar", "path", "toolbar"], "{to_box:?}");
+    let row = buttons(&to_box);
+    assert!(row.len() >= 2, "each button is a stop: {to_box:?}");
     assert!(
         row.iter().all(|b| *b != "?"),
-        "the row is on a button: {forward:?}"
+        "the row is on a button: {to_box:?}"
     );
     let distinct: std::collections::BTreeSet<_> = row.iter().collect();
-    assert_eq!(distinct.len(), row.len(), "no button twice: {forward:?}");
-    assert_eq!(stop(&ws, cx), "list0");
+    assert_eq!(distinct.len(), row.len(), "no button twice: {to_box:?}");
 
-    let back = round(&ws, cx, "shift-tab");
-    assert_eq!(
-        parts(&back),
-        ["search", "toolbar", "path", "sidebar"],
-        "{back:?}"
-    );
+    // Shift+Tab from the box goes back through the same buttons to the list.
+    let back = round_to(&ws, cx, "shift-tab", "list0");
+    assert_eq!(parts(&back), ["toolbar", "path", "sidebar"], "{back:?}");
     let mut reversed = buttons(&back);
     reversed.reverse();
     assert_eq!(reversed, row, "the same buttons, the other way round");
+
+    // The box's Tab is the scope key: "this PC" opens the search tab, and "this folder" brings
+    // the search back to this tab.
+    round_to(&ws, cx, "tab", "search");
+    for _ in 0..2 {
+        key(cx, "tab");
+    }
+    assert_eq!(
+        ws.update(cx, |ws, _| ws.active),
+        1,
+        "this PC opened the search tab"
+    );
+    assert_eq!(ws.update(cx, |ws, cx| ws.tab_titles_for_test(cx)).len(), 2);
+    key(cx, "tab");
+    assert_eq!(stop(&ws, cx), "search", "the keys stay in the search");
+    assert_eq!(
+        ws.update(cx, |ws, _| ws.active),
+        0,
+        "the cycle is back on the folder tab"
+    );
+    key(cx, "tab");
+    assert_eq!(stop(&ws, cx), "search", "Tab never walks on to a list");
 }
 
 /// Tab and Shift+Tab from the search box, the path bar and the sidebar tree.
@@ -477,9 +489,20 @@ fn tab_goes_on_from_the_search_box_the_path_bar_and_the_tree(cx: &mut TestAppCon
     assert!(last.starts_with("toolbar:"), "{last}");
     key(cx, "tab");
     assert_eq!(stop(&ws, cx), "search", "and forward again");
-    // Into the panel (scope, filters, contents), and past it to the list.
-    let after = round_to(&ws, cx, "tab", "list0");
-    assert!(after.iter().all(|at| at == "search"), "{after:?}");
+    // Tab is the scope key: subfolders, then "this PC", which opens the search tab; there Tab
+    // brings the search back to this folder tab.
+    for _ in 0..2 {
+        key(cx, "tab");
+    }
+    assert_eq!(
+        ws.update(cx, |ws, cx| ws.tab_titles_for_test(cx)).len(),
+        2,
+        "the whole-PC scope opened the search tab"
+    );
+    assert_eq!(ws.update(cx, |ws, _| ws.active), 1);
+    key(cx, "tab");
+    assert_eq!(ws.update(cx, |ws, _| ws.active), 0, "the cycle comes back");
+    assert_eq!(stop(&ws, cx), "search");
 
     key(cx, "ctrl-l");
     assert_eq!(stop(&ws, cx), "path");
@@ -544,12 +567,28 @@ fn tab_reaches_the_other_pane_and_shift_tab_comes_back(cx: &mut TestAppContext) 
     key(cx, "shift-tab");
     assert_eq!(stop(&ws, cx), "list1");
 
-    // The whole round: back to the right list through the left one.
-    let forward = round(&ws, cx, "tab");
+    // On past the right list to the search box; its Tab is the scope key, so the walk out of the
+    // folder page is the whole-PC scope, which opens the search tab — and the search page's Tab
+    // brings it back.
+    let forward = round_to(&ws, cx, "tab", "search");
     assert_eq!(
         parts(&forward),
-        ["sidebar", "path", "toolbar", "search", "list0"],
+        ["sidebar", "path", "toolbar"],
         "{forward:?}"
+    );
+    for _ in 0..2 {
+        key(cx, "tab");
+    }
+    assert_eq!(
+        ws.update(cx, |ws, _| ws.active),
+        1,
+        "the whole-PC scope opened the search tab"
+    );
+    key(cx, "tab");
+    assert_eq!(
+        ws.update(cx, |ws, _| ws.active),
+        0,
+        "and the cycle is back on the split tab"
     );
 }
 

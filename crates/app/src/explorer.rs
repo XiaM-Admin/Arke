@@ -558,6 +558,13 @@ pub(crate) enum ExplorerEvent {
     ComputerSearch {
         text: String,
     },
+    /// The whole-PC search page was cycled back to a folder scope (Tab onto "this folder",
+    /// Shift+Tab onto "subfolders"): the workspace takes the search, and `text`, back to the
+    /// pane that asked, so the scope cycle closes (`workspace.rs`).
+    LeaveComputerSearch {
+        scope: scope::Scope,
+        text: String,
+    },
     /// The batch rename dialog was asked for: these rows, in the order the list shows them. The
     /// workspace opens the dialog (it holds the file system and shell it needs).
     BatchRename {
@@ -973,8 +980,10 @@ pub(crate) struct Explorer {
     similar_focus: bool,
     /// Search scope is the whole PC (`search_mode` is also true; results come from the index).
     search_global: bool,
-    /// This pane is the window's computer search tab ("整機搜尋"): it searches the whole PC and is
-    /// fixed to that scope. The workspace makes it, finds it (`is_computer_page`) and activates it.
+    /// This pane is the window's computer search tab ("整機搜尋"): it searches the whole PC; its
+    /// scope row's folder scopes hand the search back to the pane that asked
+    /// ([`Explorer::request_scope`]). The workspace makes it, finds it (`is_computer_page`) and
+    /// activates it.
     computer_page: bool,
     /// Whole-PC query: serial (stale results are dropped), background task, index size at the
     /// last query, and what Everything was doing then (it has no item count to watch).
@@ -1601,7 +1610,8 @@ impl Explorer {
         }
     }
 
-    /// This pane is the computer search tab ("整機搜尋"): fixed to the whole-PC scope.
+    /// This pane is the computer search tab ("整機搜尋"): it starts on the whole-PC scope, and
+    /// its folder scopes hand the search back to the pane that asked.
     pub(crate) const fn is_computer_page(&self) -> bool {
         self.computer_page
     }

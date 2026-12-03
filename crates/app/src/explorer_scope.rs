@@ -6,10 +6,13 @@
 //! (`explorer_filters.rs`) and, for "this PC", index status (building, live updates, rebuild,
 //! background service).
 //!
-//! Keyboard: Tab (Shift+Tab) moves from the box into the panel's first (last) row; arrows move
-//! inside it ([`PanelItem`], [`step`]), Tab and Shift+Tab go row by row and back to the box, Enter
-//! or Space activates, Delete removes a filter, Esc closes a menu and then the panel. The scopes
-//! are a radio group: Left and Right select. Typing goes on into the box.
+//! Keyboard: Tab and Shift+Tab are the scope keys — from the box, Tab switches to the next scope
+//! and keeps the keyboard there, typing on; Alt+Down opens the panel (filters, contents), where
+//! the same keys switch the scope and come back to the box. Arrows move inside the panel
+//! ([`PanelItem`], [`step`]), Enter or Space activates, Delete removes a filter, Esc closes a
+//! menu and then the panel. The computer search page has the row too: its folder scopes hand the
+//! search (and the typed text) back to the pane that asked (`workspace.rs`), so the cycle closes.
+//! The scopes are a radio group: Left and Right select. Typing goes on into the box.
 //!
 //! "This PC" reuses the subfolder search result list with an empty root and the full path in `rel`,
 //! so open, open location, context menu and preview need no separate code. When Everything is
@@ -53,6 +56,7 @@ actions!(
         PanelNext,
         PanelPrev,
         PanelClear,
+        ScopeNext,
     ]
 );
 
@@ -63,9 +67,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
     let filter = Some("FilterBar");
     let panel = Some(PANEL_CONTEXT);
     cx.bind_keys([
-        // Tab in the filter box moves into the search panel, and on past its last row to the
-        // window's next stop. Shift+Tab goes to the previous stop (`workspace.rs`).
-        KeyBinding::new("tab", PanelEnter, filter),
+        // Tab in the filter box is the scope key: it switches to the next scope and leaves the
+        // keyboard in the box, typing on. Alt+Down opens the panel (filters, contents), where
+        // Tab and Shift+Tab switch the scope and come back to the box. Shift+Tab in the box goes
+        // to the window's previous stop (`workspace.rs`).
+        KeyBinding::new("tab", ScopeNext, filter),
+        KeyBinding::new("alt-down", PanelEnter, filter),
         KeyBinding::new("up", PanelUp, panel),
         KeyBinding::new("down", PanelDown, panel),
         KeyBinding::new("left", PanelLeft, panel),
@@ -181,6 +188,15 @@ impl Scope {
             Self::Computer => Icon::Drive,
         }
     }
+
+    /// The scope Tab (`forward`) or Shift+Tab moves to: the three cycle in drawn order.
+    pub(crate) const fn cycle(self, forward: bool) -> Self {
+        match (self, forward) {
+            (Self::Here, true) | (Self::Computer, false) => Self::Subfolders,
+            (Self::Subfolders, true) | (Self::Here, false) => Self::Computer,
+            (Self::Computer, true) | (Self::Subfolders, false) => Self::Here,
+        }
+    }
 }
 
 /// What "this PC" shows in place of the list when there's nothing to list yet
@@ -248,9 +264,10 @@ impl Explorer {
 
     /// Change scope: keep the typed text and rerun for the new scope.
     ///
-    /// This is the local executor: the user's choice goes through [`Self::request_scope`], which
-    /// hands the whole PC to the workspace's search tab. A computer search page only accepts
-    /// "this PC".
+    /// This is the local executor: a folder pane's choice goes through [`Self::request_scope`],
+    /// which hands the whole PC to the workspace's search tab. A computer search page only sets
+    /// "this PC" itself: its folder scopes are handed back by `request_scope`, so reaching this
+    /// with one is a bug in the caller.
     pub(crate) fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         if self.computer_page && scope != Scope::Computer {
             return;
@@ -294,11 +311,20 @@ impl Explorer {
 
     /// A scope the user picked (the scope row and its keys, the widen buttons, Ctrl+K). "This PC"
     /// in a folder pane asks the workspace to open or reuse the computer search tab, carrying the
-    /// typed text over: the search doesn't happen in this pane, which keeps its folder. Returns
-    /// whether the request was handed over.
+    /// typed text over: the search doesn't happen in this pane, which keeps its folder. A folder
+    /// scope on the computer search page asks the workspace to take the search back to the pane
+    /// that asked, which is how the scope cycle closes. Returns whether the request was handed
+    /// over.
     pub(crate) fn request_scope(&mut self, scope: Scope, cx: &mut Context<Self>) -> bool {
         if scope == Scope::Computer && !self.computer_page {
             cx.emit(ExplorerEvent::ComputerSearch {
+                text: self.query.clone(),
+            });
+            return true;
+        }
+        if scope != Scope::Computer && self.computer_page {
+            cx.emit(ExplorerEvent::LeaveComputerSearch {
+                scope,
                 text: self.query.clone(),
             });
             return true;
@@ -374,19 +400,20 @@ impl Explorer {
 
     pub(super) fn bind_scope_actions<E: InteractiveElement>(el: E, cx: &mut Context<Self>) -> E {
         el.on_action(cx.listener(|this, _: &PanelEnter, window, cx| {
-            let rows = this.panel_rows(cx);
-            let at = this.panel_first(&rows);
+            let at = this.panel_first();
             this.focus_panel(at, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ScopeNext, window, cx| {
+            if !this.request_scope(this.scope().cycle(true), cx) {
+                this.keep_filter_focus(window, cx);
+            }
         }))
     }
 
-    /// Keyboard stops of the panel, row by row, as drawn. The computer search page has no scope
-    /// row: it is fixed to the whole PC.
+    /// Keyboard stops of the panel, row by row, as drawn. The scope row is always there: on the
+    /// computer search page its folder scopes hand the search back to the pane that asked.
     pub(crate) fn panel_rows(&self, cx: &App) -> Vec<Vec<PanelItem>> {
-        let mut rows = Vec::new();
-        if !self.computer_page {
-            rows.push(Scope::ALL.map(PanelItem::Scope).to_vec());
-        }
+        let mut rows = vec![Scope::ALL.map(PanelItem::Scope).to_vec()];
         if self.scope() == Scope::Computer {
             let (service, rebuild) = index_control_state(cx);
             let controls: Vec<PanelItem> = [
@@ -409,13 +436,9 @@ impl Explorer {
         rows
     }
 
-    /// Where Tab from the box lands: the selected scope, or, on the computer search page (no scope
-    /// row), the first control shown.
-    fn panel_first(&self, rows: &[Vec<PanelItem>]) -> PanelItem {
-        match rows.first().and_then(|row| row.first()) {
-            Some(&PanelItem::Scope(_)) | None => PanelItem::Scope(self.scope()),
-            Some(&first) => first,
-        }
+    /// Where Tab from the box lands: the selected scope.
+    const fn panel_first(&self) -> PanelItem {
+        PanelItem::Scope(self.scope())
     }
 
     /// The keyboard position, moved to a neighbour when its item went away (Clear filters after
@@ -427,15 +450,7 @@ impl Explorer {
         }
         match at {
             PanelItem::ClearFilters => PanelItem::Filter(Facet::Date),
-            // A scope row is drawn: come back in on the selected scope.
-            _ if rows
-                .first()
-                .is_some_and(|row| row.iter().any(|i| matches!(i, PanelItem::Scope(_)))) =>
-            {
-                PanelItem::Scope(self.scope())
-            }
-            // No scope row (the computer search page): the first control shown.
-            _ => self.panel_first(rows),
+            _ => PanelItem::Scope(self.scope()),
         }
     }
 
@@ -483,15 +498,21 @@ impl Explorer {
             cx.notify();
             return;
         }
+        // Tab and Shift+Tab are the scope keys: they switch to the next (previous) scope and put
+        // the keyboard back in the box, typing on. On the computer search page the folder scopes
+        // hand the search back to the pane that asked, so the cycle closes.
+        if matches!(mv, Move::NextRow | Move::PrevRow) {
+            let next = self.scope().cycle(mv == Move::NextRow);
+            self.panel_cursor = PanelItem::Scope(next);
+            if !self.request_scope(next, cx) {
+                self.panel_to_box(window, cx);
+            }
+            return;
+        }
         let rows = self.panel_rows(cx);
         let at = self.panel_at(&rows);
         let Some(next) = step(&rows, at, mv) else {
-            // Tab past the last row leaves the search for the next stop of the window.
-            if mv == Move::NextRow {
-                cx.emit(ExplorerEvent::StepStop(true));
-            } else {
-                self.panel_to_box(window, cx);
-            }
+            self.panel_to_box(window, cx);
             return;
         };
         match (next, mv) {
@@ -1111,26 +1132,24 @@ impl Explorer {
                 cx,
             )
         });
-        // The computer search page searches every drive already: its scope row is left out.
-        let scope_row = (!self.computer_page).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(theme::s_8())
-                .child(panel_heading(t!("scope.section"), None))
-                .child(
-                    div()
-                        .id("scope-group")
-                        .a11y(gpui::Role::RadioGroup, t!("scope.section"))
-                        .p(theme::s_2())
-                        .flex()
-                        .gap(theme::s_2())
-                        .rounded(theme::r_8())
-                        .bg(theme::segment_track())
-                        .children(segments),
-                )
-                .into_any_element()
-        });
+        // Drawn on the computer search page too: its folder scopes hand the search back to the
+        // pane that asked, so the row shows where the cycle goes.
+        let scope_row = div()
+            .flex()
+            .flex_col()
+            .gap(theme::s_8())
+            .child(panel_heading(t!("scope.section"), None))
+            .child(
+                div()
+                    .id("scope-group")
+                    .a11y(gpui::Role::RadioGroup, t!("scope.section"))
+                    .p(theme::s_2())
+                    .flex()
+                    .gap(theme::s_2())
+                    .rounded(theme::r_8())
+                    .bg(theme::segment_track())
+                    .children(segments),
+            );
         let status = div()
             .min_h(theme::s_24())
             .flex()
@@ -1190,7 +1209,7 @@ impl Explorer {
                     .flex()
                     .flex_col()
                     .gap(theme::s_8())
-                    .children(scope_row)
+                    .child(scope_row)
                     .child(status),
             )
             .child(self.render_filter_section(cursor, cx))
@@ -1537,5 +1556,16 @@ mod tests {
         );
         // Gone from the rows (Clear filters after clearing): no move.
         assert_eq!(step(&rows[..1], ClearFilters, Move::Left), None);
+    }
+
+    #[test]
+    fn the_scopes_cycle_in_drawn_order_both_ways() {
+        use Scope::{Computer, Here, Subfolders};
+        assert_eq!(Here.cycle(true), Subfolders);
+        assert_eq!(Subfolders.cycle(true), Computer);
+        assert_eq!(Computer.cycle(true), Here, "Tab wraps");
+        assert_eq!(Here.cycle(false), Computer);
+        assert_eq!(Subfolders.cycle(false), Here);
+        assert_eq!(Computer.cycle(false), Subfolders, "Shift+Tab wraps");
     }
 }

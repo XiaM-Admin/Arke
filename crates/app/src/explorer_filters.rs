@@ -264,6 +264,20 @@ impl Explorer {
         self.write_query(text, None, true, window, cx);
     }
 
+    /// Back from the whole-PC search page to the folder scope it was asked from
+    /// (`ExplorerEvent::LeaveComputerSearch`): the text comes back, the scope starts the search,
+    /// and the cursor goes to the box.
+    pub(crate) fn resume_folder_search(
+        &mut self,
+        text: String,
+        scope: crate::explorer::scope::Scope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_scope(scope, cx);
+        self.write_query(text, None, true, window, cx);
+    }
+
     /// Puts the cursor in the search box with its text selected, ready to type over.
     pub(crate) fn focus_search_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_filter_input(window, cx);

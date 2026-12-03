@@ -427,6 +427,9 @@ pub(crate) struct Workspace {
     services: Services,
     tabs: Vec<Tab>,
     pub(crate) active: usize,
+    /// The pane that asked for this window's whole-PC search last (`ExplorerEvent::ComputerSearch`):
+    /// cycling the search page back to a folder scope returns there, with the text.
+    computer_origin: Option<gpui::EntityId>,
     /// Recently closed tabs, newest last (Ctrl+Shift+T).
     closed: Vec<ClosedTab>,
     /// Sidebar tree: expanded folders and listed children.
@@ -939,6 +942,7 @@ impl Workspace {
             services,
             tabs: Vec::new(),
             active: 0,
+            computer_origin: None,
             expanded: HashSet::new(),
             fav_expanded: HashSet::new(),
             tree_cue_fav: false,
@@ -1662,6 +1666,11 @@ impl Workspace {
             // tab, the pane it came from keeps its folder (and loses the text it handed over).
             ExplorerEvent::ComputerSearch { text } => {
                 self.show_computer_search(tab_ix, source, text.clone(), true, window, cx);
+            }
+            // The search page was cycled back to a folder scope: the search, and its text, go
+            // back to the pane that asked.
+            ExplorerEvent::LeaveComputerSearch { scope, text } => {
+                self.leave_computer_search(*scope, text.clone(), window, cx);
             }
             ExplorerEvent::BatchRename { items } => {
                 self.open_batch_rename(source, items.clone(), window, cx);
@@ -2604,6 +2613,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Where a folder scope on the search page goes back to.
+        self.computer_origin = Some(source.entity_id());
         if let Some((tab, pane)) = self.computer_search_pane(cx) {
             self.activate_pane(tab, pane, window, cx);
             // A page over the tab steps aside; the tab and what it was searching stay.
@@ -2626,6 +2637,48 @@ impl Workspace {
             source.update(cx, Explorer::reset_filter);
         }
         cx.notify();
+    }
+
+    /// The whole-PC search page was cycled back to a folder scope: the pane that asked for the
+    /// search gets its text and scope back, with the cursor in its box. The search page stays open
+    /// (the next whole-PC request reuses it).
+    fn leave_computer_search(
+        &mut self,
+        scope: crate::explorer::scope::Scope,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let origin = self
+            .computer_origin
+            .and_then(|id| self.pane_of_view(id))
+            .or_else(|| {
+                // The pane that asked is gone: the tab before the search page takes the search.
+                let (tab, _) = self.computer_search_pane(cx)?;
+                let before = tab.checked_sub(1)?;
+                let pane = self.tabs.get(before)?.active_pane;
+                Some((before, pane))
+            });
+        let Some((tab, pane)) = origin else {
+            return;
+        };
+        self.activate_pane(tab, pane, window, cx);
+        // A page over the tab steps aside: the search comes back to the folder's box.
+        self.drop_shown_page();
+        let view = self.tabs[tab].panes[pane].view.clone();
+        view.update(cx, |e, cx| {
+            e.resume_folder_search(text, scope, window, cx);
+        });
+    }
+
+    /// The tab and side showing the pane with this id, if it is still open.
+    fn pane_of_view(&self, id: gpui::EntityId) -> Option<(usize, usize)> {
+        self.tabs.iter().enumerate().find_map(|(tab_ix, tab)| {
+            tab.panes
+                .iter()
+                .position(|pane| pane.view.entity_id() == id)
+                .map(|pane_ix| (tab_ix, pane_ix))
+        })
     }
 
     /// The active tab is pinned and `path` isn't its folder (a pinned tab whose folder failed to

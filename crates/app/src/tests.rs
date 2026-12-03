@@ -7447,9 +7447,9 @@ fn whole_computer_search_includes_chosen_network_locations(cx: &mut TestAppConte
     });
     cx.dispatch_action(FocusFilter);
     cx.simulate_input("report");
-    // Into the search panel, End: the last scope (this PC) opens the computer search tab.
+    // Tab is the scope key: subfolders, then this PC, which opens the computer search tab.
     cx.simulate_keystrokes("tab");
-    cx.simulate_keystrokes("end");
+    cx.simulate_keystrokes("tab");
     cx.run_until_parked();
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     view.update(cx, |v, _| {
@@ -7529,19 +7529,17 @@ fn search_box_scopes_reach_the_whole_computer(cx: &mut TestAppContext) {
     });
     assert!(!global.update(cx, |g, _| g.enabled()), "off by default");
 
-    // This folder, subfolders, whole PC; the query stays.
+    // This folder, subfolders, whole PC: Tab switches and the query stays.
     cx.dispatch_action(FocusFilter);
     cx.simulate_input("quarterly");
     view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Here));
-    // Tab goes into the search panel, onto the selected scope; Right selects the next one.
     cx.simulate_keystrokes("tab");
-    cx.simulate_keystrokes("right");
     wait_until(cx, &view, "nothing found in subfolders", |v| {
         v.scope() == Scope::Subfolders && v.search_results.as_ref().is_some_and(|r| !r.searching)
     });
     view.update(cx, |v, _| assert!(final_hits(v).is_empty()));
-    // Right again: whole PC. That search lives in its own tab, which opens with the text.
-    cx.simulate_keystrokes("right");
+    // Again: whole PC. That search lives in its own tab, which opens with the text.
+    cx.simulate_keystrokes("tab");
     cx.run_until_parked();
     let search = ws.update(cx, |ws, _| ws.active_view().clone());
     search.update(cx, |v, _| {
@@ -7604,9 +7602,11 @@ fn search_box_scopes_reach_the_whole_computer(cx: &mut TestAppContext) {
     );
 }
 
-/// The search panel works from the keyboard: Tab from the box onto the scopes, arrows between
-/// rows, Enter opens a filter's menu and picks, Delete removes the filter, Space switches
-/// Contents (the box takes focus to type), letters go on into the box, Esc closes the panel.
+/// The search panel works from the keyboard: Tab in the box switches the scope (the keyboard
+/// stays there), Alt+Down opens the panel, Tab and Shift+Tab there also switch the scope and
+/// come back to the box, arrows move between rows, Enter opens a filter's menu and picks, Delete
+/// removes the filter, Space switches Contents (the box takes focus to type), letters go on into
+/// the box, Esc closes the panel.
 #[gpui::test]
 fn search_panel_keyboard(cx: &mut TestAppContext) {
     use crate::explorer::scope::{PanelItem, Scope};
@@ -7621,10 +7621,21 @@ fn search_panel_keyboard(cx: &mut TestAppContext) {
         cx.update(|window, cx| view.update(cx, |v, _| v.panel_state_for_test(window)))
     };
 
+    // Tab is the scope key: it switches and the keyboard stays in the box, typing on.
     cx.simulate_keystrokes("tab");
     cx.run_until_parked();
-    assert_eq!(state(cx), (true, PanelItem::Scope(Scope::Here), None));
-    cx.simulate_keystrokes("down");
+    assert_eq!(view.update(cx, |v, _| v.scope()), Scope::Subfolders);
+    assert!(!state(cx).0, "the keyboard stays in the box");
+    // Alt+Down opens the panel on the selected scope; Shift+Tab takes the scope back, out to
+    // the box.
+    cx.simulate_keystrokes("alt-down");
+    assert_eq!(state(cx), (true, PanelItem::Scope(Scope::Subfolders), None));
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(view.update(cx, |v, _| v.scope()), Scope::Here);
+    assert_eq!(state(cx).1, PanelItem::Scope(Scope::Here));
+    assert!(!state(cx).0, "and back to the box");
+    // In the panel, the arrows reach the filters from the scope row.
+    cx.simulate_keystrokes("alt-down down");
     assert_eq!(state(cx), (true, PanelItem::Filter(Facet::Type), None));
     // Enter opens the menu on "Any type"; Images is three rows down.
     cx.simulate_keystrokes("enter");
@@ -7645,8 +7656,9 @@ fn search_panel_keyboard(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("left left left delete");
     assert!(view.update(cx, |v, _| v.query.is_empty()));
 
-    // Tab to Contents, Space: the box takes focus inside the empty quotes.
-    cx.simulate_keystrokes("tab");
+    // Down to Contents (Tab is the scope key, not a row step), Space: the box takes focus
+    // inside the empty quotes.
+    cx.simulate_keystrokes("down");
     assert_eq!(state(cx).1, PanelItem::Contents);
     cx.simulate_keystrokes("space");
     cx.run_until_parked();
@@ -7656,7 +7668,7 @@ fn search_panel_keyboard(cx: &mut TestAppContext) {
     assert_eq!(view.update(cx, |v, _| v.query.clone()), r#"content:"memo""#);
 
     // Letters typed in the panel go on into the box; Esc in the panel closes it.
-    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes("alt-down");
     assert!(state(cx).0);
     cx.simulate_keystrokes("x");
     cx.run_until_parked();
@@ -7665,13 +7677,49 @@ fn search_panel_keyboard(cx: &mut TestAppContext) {
         r#"content:"memo"x"#
     );
     assert!(!state(cx).0);
-    cx.simulate_keystrokes("tab escape");
+    cx.simulate_keystrokes("alt-down escape");
     cx.run_until_parked();
     assert!(!state(cx).0);
     assert!(
         view.update(cx, |v, _| v.panel_dismissed_for_test()),
         "Esc closes the panel"
     );
+}
+
+/// Tab is the scope key and nothing else: in the box it switches and the keyboard stays there,
+/// typing on; in the panel the same keys switch and come back to the box. Arrows still reach the
+/// filters. (The computer search page's round trip is in `tests_computer_search_tab`.)
+#[gpui::test]
+fn search_panel_tab_cycles_the_scopes_only(cx: &mut TestAppContext) {
+    use crate::explorer::scope::{PanelItem, Scope};
+    use arke_core::index_query::Facet;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\cyc", vec![file("a.txt", 1)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\cyc");
+    wait_until(cx, &view, "load", loaded(r"C:\cyc"));
+    cx.dispatch_action(FocusFilter);
+    cx.run_until_parked();
+    let state = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| view.update(cx, |v, _| v.panel_state_for_test(window)))
+    };
+
+    cx.simulate_keystrokes("tab");
+    assert_eq!(view.update(cx, |v, _| v.scope()), Scope::Subfolders);
+    assert!(!state(cx).0, "the keys stay in the box");
+    cx.simulate_keystrokes("alt-down");
+    assert_eq!(state(cx), (true, PanelItem::Scope(Scope::Subfolders), None));
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(view.update(cx, |v, _| v.scope()), Scope::Here);
+    assert_eq!(state(cx).1, PanelItem::Scope(Scope::Here));
+    assert!(!state(cx).0, "and back to the box");
+
+    // From the filters, Tab still switches the scope (and the keyboard returns to the box).
+    cx.simulate_keystrokes("alt-down down");
+    assert_eq!(state(cx).1, PanelItem::Filter(Facet::Type));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(view.update(cx, |v, _| v.scope()), Scope::Subfolders);
+    assert_eq!(state(cx).1, PanelItem::Scope(Scope::Subfolders));
+    assert!(!state(cx).0, "the keys stay in the box");
 }
 
 /// "This PC" puts the copy the user opens first among same-name results, until the history is

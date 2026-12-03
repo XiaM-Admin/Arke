@@ -1,6 +1,7 @@
 //! GPUI tests for the computer search tab ("整機搜尋"): choosing the whole PC in a folder pane
-//! opens one search tab per window, reuses it afterwards and leaves the folder pane alone
-//! (`workspace.rs`, `explorer_scope.rs`, `explorer.rs`).
+//! opens one search tab per window, reuses it afterwards and leaves the folder pane alone;
+//! cycling back to a folder scope returns the search there (`workspace.rs`, `explorer_scope.rs`,
+//! `explorer.rs`).
 
 use super::*;
 use crate::everything::EverythingItem;
@@ -155,6 +156,66 @@ fn choosing_this_pc_opens_the_search_tab_beside_the_folder(cx: &mut TestAppConte
     assert_eq!(fake.queries().len(), 1, "only the search tab asked");
 }
 
+/// Tab is the scope key: each press switches and leaves the keyboard in the box. Onto "this PC"
+/// it opens the search tab exactly like a click, with the typed text; onto "this folder" it
+/// hands the text back to the folder tab.
+#[gpui::test]
+fn tab_cycling_onto_this_pc_opens_the_search_tab(cx: &mut TestAppContext) {
+    let (ws, _, global, cx) =
+        setup_with_everything(cx, r"C:\t", FakeEverything::new(&[V14]).live(V14, true));
+    let source = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_for_state(cx, &global, "Everything ready", |state| {
+        state == EverythingState::Ready
+    });
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("report");
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(
+        source.update(cx, |v, _| v.scope()),
+        Scope::Subfolders,
+        "Tab applied subfolders"
+    );
+    assert_eq!(titles(&ws, cx).len(), 1, "still the folder tab alone");
+    assert!(box_focused(&source, cx), "the box keeps the keys");
+
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(
+        titles(&ws, cx),
+        ["t".to_string(), t!("tab.computer_search").to_string()]
+    );
+    assert_eq!(
+        ws.update(cx, |ws, _| ws.active),
+        1,
+        "the search tab is open"
+    );
+    let search = ws.update(cx, |ws, _| ws.active_view().clone());
+    assert!(search.update(cx, |v, _| v.is_computer_page()));
+    assert_eq!(search.update(cx, |v, _| v.query.clone()), "report");
+    assert!(box_focused(&search, cx), "the search box has the cursor");
+    source.update(cx, |v, _| {
+        assert_eq!(v.scope(), Scope::Here);
+        assert!(v.query.is_empty(), "the text was handed over");
+    });
+
+    // Tab on the page's box: the next scope is "this folder", which hands the text back.
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(
+        ws.update(cx, |ws, _| ws.active),
+        0,
+        "back on the folder tab"
+    );
+    source.update(cx, |v, _| {
+        assert_eq!(v.scope(), Scope::Here);
+        assert_eq!(v.query, "report", "the text came back");
+    });
+    assert!(box_focused(&source, cx), "the box has the cursor");
+}
+
 /// R1: tabs never go among the pinned ones. Asked from a pinned tab, the search tab opens after
 /// the whole pinned group.
 #[gpui::test]
@@ -277,55 +338,95 @@ fn the_search_tab_is_reused_and_keeps_its_query(cx: &mut TestAppContext) {
     );
 }
 
-/// AC3: the search page has no scope row: Tab from the box reaches the first control drawn (here
-/// the filters, Everything answering leaves no index controls) and the keys move on from there.
+/// The search page has the scope row too: its folder scopes hand the search back to the pane
+/// that asked, with the text, so the cycle reaches all three scopes and the page again.
 #[gpui::test]
-fn the_scope_row_is_not_in_the_search_panel(cx: &mut TestAppContext) {
+fn the_scope_row_cycles_back_to_the_folder_that_asked(cx: &mut TestAppContext) {
     let (ws, _, global, cx) =
         setup_with_everything(cx, r"C:\t", FakeEverything::new(&[V14]).live(V14, true));
     wait_for_state(cx, &global, "Everything ready", |state| {
         state == EverythingState::Ready
     });
+    let source = ws.update(cx, |ws, _| ws.active_view().clone());
     cx.dispatch_action(FocusFilter);
     cx.simulate_keystrokes("ctrl-k");
     cx.run_until_parked();
     let search = ws.update(cx, |ws, _| ws.active_view().clone());
     assert!(search.update(cx, |v, _| v.is_computer_page()));
+    assert_ne!(
+        source.entity_id(),
+        search.entity_id(),
+        "the folder tab isn't the search tab"
+    );
 
     let rows = search.update(cx, |v, cx| v.panel_rows(cx));
+    assert_eq!(rows[0].len(), 3, "the three scopes: {rows:?}");
     assert!(
-        !rows
-            .iter()
-            .flatten()
-            .any(|i| matches!(i, PanelItem::Scope(_))),
-        "no scope row: {rows:?}"
+        rows[0].iter().all(|i| matches!(i, PanelItem::Scope(_))),
+        "the scope row comes first: {rows:?}"
     );
     assert!(
-        matches!(rows[0].first(), Some(PanelItem::Filter(Facet::Type))),
-        "the filters come first: {rows:?}"
+        matches!(rows[1].first(), Some(PanelItem::Filter(Facet::Type))),
+        "the filters come next: {rows:?}"
     );
-    assert!(rows[0].iter().all(|i| matches!(i, PanelItem::Filter(_))));
     // Everything answers, so the panel offers no index controls above them.
     assert_eq!(
         search.update(cx, |_, cx| Explorer::index_controls_for_test(cx)),
         0
     );
 
-    cx.simulate_keystrokes("tab");
+    // Alt+Down opens the panel; the arrows reach the filters from the scope row.
+    cx.simulate_keystrokes("alt-down");
     cx.run_until_parked();
     let (panel, at, menu) =
         cx.update(|window, cx| search.update(cx, |v, _| v.panel_state_for_test(window)));
     assert!(panel, "the keys are in the panel");
+    assert_eq!(at, PanelItem::Scope(Scope::Computer), "the selected scope");
+    assert_eq!(menu, None);
+    cx.simulate_keystrokes("down");
+    let (_, at, _) =
+        cx.update(|window, cx| search.update(cx, |v, _| v.panel_state_for_test(window)));
     assert_eq!(
         at,
-        PanelItem::Filter(Facet::Type),
-        "the first control drawn"
+        PanelItem::Filter(Facet::Date),
+        "filters keep the column"
     );
-    assert_eq!(menu, None);
-    cx.simulate_keystrokes("right");
+    cx.simulate_keystrokes("left");
     let (_, at, _) =
         cx.update(|window, cx| search.update(cx, |v, _| v.panel_state_for_test(window)));
     assert_eq!(at, PanelItem::Filter(Facet::Size), "filters are reachable");
+
+    // Shift+Tab is the scope key: back a scope (subfolders), searched in the folder tab that
+    // asked.
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    assert_eq!(
+        ws.update(cx, |ws, _| ws.active),
+        0,
+        "back on the folder tab"
+    );
+    source.update(cx, |v, _| {
+        assert_eq!(v.scope(), Scope::Subfolders);
+        assert!(v.query.is_empty(), "the box it asked from was empty");
+    });
+    assert!(box_focused(&source, cx), "the box has the cursor");
+
+    // Tab from the box: subfolders -> this PC brings the same page forward.
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(ws.update(cx, |ws, _| ws.active), 1, "the page is reused");
+    let again = ws.update(cx, |ws, _| ws.active_view().clone());
+    assert_eq!(
+        again.entity_id(),
+        search.entity_id(),
+        "the same search page"
+    );
+    // And Tab on the page's box: this PC -> this folder, handing the search back.
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(ws.update(cx, |ws, _| ws.active), 0, "and back again");
+    source.update(cx, |v, _| assert_eq!(v.scope(), Scope::Here));
+    assert_eq!(titles(&ws, cx).len(), 2, "no extra tabs");
 }
 
 /// AC4: Esc clears the box and the results in place, the prompt showing with the backend ready,
