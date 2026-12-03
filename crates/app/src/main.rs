@@ -1140,14 +1140,15 @@ async fn open_unchecked(
     cx.update(|cx| open_taken_over(cx, services, request))
 }
 
-/// Opens a window showing what an Explorer window showed. Answers whether Arke has a window.
+/// Opens a window showing what an Explorer window showed, or brings forward the one already
+/// showing it. Answers whether Arke has a window.
 ///
 /// The early path (#285) ends File Explorer's launcher before it opens a window, and the tab it
-/// opens here is marked (`Workspace::mark_early`). If that launcher had handed the folder over
-/// already, the window comes anyway and arrives here from the watcher like any other: while the
-/// marked tab still shows that folder, it comes forward with the window's selection instead of a
-/// second tab or window. The same happens for any other window on it then; nothing is closed
-/// without Arke showing it.
+/// opens or brings forward here is marked (`Workspace::mark_early`). If that launcher had handed
+/// the folder over already, the window comes anyway and arrives here from the watcher like any
+/// other: while the marked tab still shows that folder, it comes forward with the window's
+/// selection instead of a second tab or window. The same happens for any other window on it then;
+/// nothing is closed without Arke showing it.
 fn open_taken_over(cx: &mut App, services: &Services, request: &win_takeover::OpenRequest) -> bool {
     let explorer_thread = Some(request.explorer_thread);
     if !request.early && merge_into_early_tab(cx, &request.target, &request.select, explorer_thread)
@@ -1174,9 +1175,8 @@ fn open_taken_over(cx: &mut App, services: &Services, request: &win_takeover::Op
 
 /// A File Explorer window on `target` while a tab the early path opened still shows it (see
 /// [`open_taken_over`]): that tab comes forward, in whichever window it is, with `select` selected,
-/// and its mark is used up. With several, the newest mark wins: two quick launches of the same
-/// folder each get their own tab, and the window the second couldn't keep away goes to the
-/// second's. False when there is no such tab (closed, gone elsewhere, or used already).
+/// and its mark is used up. With several, the newest mark wins. False when there is no such tab
+/// (closed, gone elsewhere, or used already).
 fn merge_into_early_tab(
     cx: &mut App,
     target: &Target,
@@ -1210,8 +1210,9 @@ fn merge_into_early_tab(
     true
 }
 
-/// Shows a folder, Home or the Recycle Bin (with `select` selected) and brings it to the front: in
-/// single window mode as a tab in the window used last (`tab_host`), otherwise in a new window.
+/// Shows a folder, Home or the Recycle Bin (with `select` selected) and brings it to the front: a
+/// folder a window shows already comes forward there ([`focus_folder_showing`]), else in single
+/// window mode as a tab in the window used last (`tab_host`), otherwise in a new window.
 /// `explorer_thread` is the thread of the Explorer window being replaced, if any.
 fn open_target(
     cx: &mut App,
@@ -1236,7 +1237,8 @@ fn open_target_timed(
     open_target_in(cx, services, target, select, explorer_thread, received).is_some()
 }
 
-/// [`open_target_timed`], giving the window `target` now shows in (its active tab).
+/// [`open_target_timed`], giving the window `target` now shows in (its active tab). A folder a
+/// window here shows already comes forward there and nothing opens ([`focus_folder_showing`]).
 fn open_target_in(
     cx: &mut App,
     services: &Services,
@@ -1245,6 +1247,11 @@ fn open_target_in(
     explorer_thread: Option<u32>,
     received: Option<Instant>,
 ) -> Option<gpui::WindowHandle<Workspace>> {
+    if let Target::Folder(path) = &target
+        && let Some(window) = focus_folder_showing(cx, path, select, explorer_thread)
+    {
+        return Some(window);
+    }
     let select: Vec<Arc<str>> = select.iter().map(|n| Arc::from(n.as_str())).collect();
     if let Some(host) = tab_host(cx)
         && show_in_tab(cx, host, target.clone(), select.clone(), explorer_thread)
@@ -1263,6 +1270,52 @@ fn open_target_in(
         cx.activate(true);
     }
     shown.is_ok().then_some(window)
+}
+
+/// A folder another program asked for that a window here shows already: that window comes to
+/// the front on the folder's tab, and nothing opens. The window used last wins when several
+/// show it, else the newest.
+fn focus_folder_showing(
+    cx: &mut App,
+    path: &Path,
+    select: &[String],
+    explorer_thread: Option<u32>,
+) -> Option<gpui::WindowHandle<Workspace>> {
+    let names: Vec<Arc<str>> = select.iter().map(|n| Arc::from(n.as_str())).collect();
+    let windows: Vec<gpui::WindowHandle<Workspace>> = cx
+        .windows()
+        .into_iter()
+        .filter_map(|w| w.downcast::<Workspace>())
+        .collect();
+    let last = cx
+        .try_global::<workspace::LastActiveWindow>()
+        .and_then(|l| l.0)
+        .and_then(|w| w.downcast::<Workspace>())
+        .filter(|l| windows.contains(l));
+    // The window used last first, then the others newest-first: what a request would otherwise
+    // have opened in comes first.
+    let mut order: Vec<gpui::WindowHandle<Workspace>> = Vec::new();
+    order.extend(last);
+    order.extend(windows.iter().rev().copied().filter(|w| Some(*w) != last));
+    for handle in order {
+        let focused = handle.update(cx, |workspace, window, cx| {
+            workspace.focus_external(path, names.clone(), window, cx)
+        });
+        if !matches!(focused, Ok(true)) {
+            continue;
+        }
+        let _ = handle.update(cx, |_, window, _| {
+            window.activate_window();
+            bring_to_front(window, explorer_thread);
+        });
+        cx.activate(true);
+        log::info!(
+            "folder already shown: window brought forward for {}",
+            path.display()
+        );
+        return Some(handle);
+    }
+    None
 }
 
 /// The window a folder from another program, Win+E or Arke started again open in as a tab: the

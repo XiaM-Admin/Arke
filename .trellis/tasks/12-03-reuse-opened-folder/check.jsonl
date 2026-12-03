@@ -1,0 +1,3 @@
+{"file": ".trellis/tasks/12-03-reuse-opened-folder/research/current-flow.md", "reason": "Verify the implementation matches the documented funnel: dedupe before tab_host/new-window routing, flash only when window+tab are in front, explicit requests (--new-window/--bench/API) bypass, takeover marks still merge once."}
+{"file": ".trellis/spec/arke-app/backend/startup-relaunch.md", "reason": "Check the resident pipe contract and hand-off reply semantics are untouched by the focus path (synchronous, replies handled=true, no relaunch changes)."}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Confirm no duplicated tab-reuse or activation logic was added; the new method must delegate to existing helpers."}

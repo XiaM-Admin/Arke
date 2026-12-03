@@ -1890,6 +1890,32 @@ impl Workspace {
         }
     }
 
+    /// A folder from outside that this window already shows (another `arke.exe`, the shell): the
+    /// tab and side showing it come forward, selecting `select` there. In front already, the tab
+    /// flashes instead: the repeated request would otherwise look ignored.
+    pub(crate) fn focus_external(
+        &mut self,
+        path: &Path,
+        select: Vec<Arc<str>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((tab, pane)) = self.tab_showing(path, cx) else {
+            return false;
+        };
+        let in_front =
+            self.active == tab && self.tabs[tab].active_pane == pane && window.is_window_active();
+        self.activate_pane(tab, pane, window, cx);
+        if !select.is_empty() {
+            self.active_view()
+                .update(cx, |e, cx| e.select_in_folder(path, select, cx));
+        }
+        if in_front {
+            self.flash_tab(tab, cx);
+        }
+        true
+    }
+
     /// "Open folders in Arke" just showed `target` here after ending File Explorer's launcher
     /// (#285; [`Self::open_external`] or [`Self::show_taken_over`]): marks the side of the active
     /// tab showing it, or the Recycle Bin page. The mark lives with that tab: it goes when the tab

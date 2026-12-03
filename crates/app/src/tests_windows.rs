@@ -128,6 +128,14 @@ fn last_active(cx: &mut TestAppContext) -> Option<gpui::AnyWindowHandle> {
     })
 }
 
+/// Makes `window` the one used last, as Windows does when the user goes to it.
+fn activate(window: gpui::WindowHandle<Workspace>, cx: &mut TestAppContext) {
+    window
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+}
+
 /// "Last tabs" and a last session of two windows: one on `C:\a` and `C:\b` (used last), one on
 /// `C:\c`.
 fn two_saved_windows(cx: &mut TestAppContext, single_window: bool) {
@@ -232,6 +240,150 @@ fn with_single_window_off_each_folder_gets_a_window(cx: &mut TestAppContext) {
     assert_eq!(tabs_of(windows[1], cx), [Some(p(r"C:\b"))]);
 }
 
+/// A folder a window shows already, asked for from outside in single window mode: nothing opens
+/// there, whether that window is the one used last or another one (the window used last gains no
+/// duplicate tab of it). The window showing it comes to the front on the folder's tab.
+#[gpui::test]
+fn opening_a_folder_shown_in_another_window_focuses_it(cx: &mut TestAppContext) {
+    let fs = fake_fs();
+    let (ws, vcx) = setup_workspace(cx, Arc::clone(&fs), r"C:\a");
+    let first = ws.update(vcx, |ws, _| ws.active_view().clone());
+    wait_until(vcx, &first, "a", loaded(r"C:\a"));
+    let cx = &mut vcx.cx;
+    let services = services(&fs);
+    let shown = workspaces(cx)[0];
+    activate(shown, cx);
+
+    // The window used last shows it already: no second tab.
+    assert!(cx.update(|cx| {
+        crate::handle_open(cx, &services, request(Some(r"C:\a"), false), Instant::now())
+    }));
+    cx.run_until_parked();
+    assert_eq!(workspaces(cx).len(), 1, "no second window");
+    assert_eq!(tabs_of(shown, cx), [Some(p(r"C:\a"))], "no second tab");
+    assert_eq!(last_active(cx), Some(shown.into()), "that window");
+    assert_eq!(active_tab(shown, cx), Some(p(r"C:\a")));
+
+    // The window used last is on another folder: the one showing the folder comes forward, and
+    // the last one gets no tab of it.
+    let before = window_ids(cx);
+    let other = opened_window(cx, &before, |cx| {
+        cx.update(|cx| {
+            crate::handle_open(cx, &services, request(Some(r"C:\b"), true), Instant::now())
+        })
+    });
+    assert_eq!(tabs_of(other, cx), [Some(p(r"C:\b"))]);
+    activate(other, cx);
+    assert!(cx.update(|cx| {
+        crate::handle_open(cx, &services, request(Some(r"C:\a"), false), Instant::now())
+    }));
+    cx.run_until_parked();
+    assert_eq!(workspaces(cx).len(), 2, "no third window");
+    assert_eq!(tabs_of(shown, cx), [Some(p(r"C:\a"))], "no second tab");
+    assert_eq!(
+        tabs_of(other, cx),
+        [Some(p(r"C:\b"))],
+        "no tab there either"
+    );
+    assert_eq!(last_active(cx), Some(shown.into()), "the window showing it");
+    assert_eq!(active_tab(shown, cx), Some(p(r"C:\a")));
+}
+
+/// Single window mode off: a folder a window shows already does not get a second window; the one
+/// showing it comes to the front, the window used last left as it was.
+#[gpui::test]
+fn opening_a_folder_shown_already_with_single_window_off_focuses_it(cx: &mut TestAppContext) {
+    let fs = fake_fs();
+    let (ws, vcx) = setup_workspace(cx, Arc::clone(&fs), r"C:\a");
+    let first = ws.update(vcx, |ws, _| ws.active_view().clone());
+    wait_until(vcx, &first, "a", loaded(r"C:\a"));
+    let cx = &mut vcx.cx;
+    settings(cx, |s| s.single_window = false);
+    let services = services(&fs);
+    let before = window_ids(cx);
+    let shown = opened_window(cx, &before, |cx| {
+        cx.update(|cx| {
+            crate::handle_open(cx, &services, request(Some(r"C:\b"), false), Instant::now())
+        })
+    });
+    assert_eq!(workspaces(cx).len(), 2, "a window of its own");
+
+    // Asked for again while the other window is the one used last.
+    let other = window_on(cx, r"C:\a");
+    activate(other, cx);
+    assert!(cx.update(|cx| {
+        crate::handle_open(cx, &services, request(Some(r"C:\b"), false), Instant::now())
+    }));
+    cx.run_until_parked();
+    assert_eq!(workspaces(cx).len(), 2, "no third window");
+    assert_eq!(tabs_of(shown, cx), [Some(p(r"C:\b"))], "no second tab");
+    assert_eq!(
+        tabs_of(other, cx),
+        [Some(p(r"C:\a"))],
+        "no tab there either"
+    );
+    assert_eq!(last_active(cx), Some(shown.into()), "the window showing it");
+    assert_eq!(active_tab(shown, cx), Some(p(r"C:\b")));
+}
+
+/// Asked for again while the window and its tab are in front: the tab flashes, the only sign the
+/// repeated request arrived. A request that brings a background tab forward does not flash: that
+/// switch shows on its own.
+#[gpui::test]
+fn asking_again_in_front_flashes_the_tab(cx: &mut TestAppContext) {
+    let fs = fake_fs();
+    let (ws, vcx) = setup_workspace(cx, Arc::clone(&fs), r"C:\b");
+    let first = ws.update(vcx, |ws, _| ws.active_view().clone());
+    wait_until(vcx, &first, "b", loaded(r"C:\b"));
+    let cx = &mut vcx.cx;
+    let services = services(&fs);
+    let in_front = workspaces(cx)[0];
+    activate(in_front, cx);
+
+    assert!(cx.update(|cx| {
+        crate::handle_open(cx, &services, request(Some(r"C:\b"), false), Instant::now())
+    }));
+    cx.run_until_parked();
+    assert_eq!(workspaces(cx).len(), 1, "no window");
+    assert_eq!(tabs_of(in_front, cx), [Some(p(r"C:\b"))], "no tab");
+    assert!(
+        cx.update(|cx| in_front.read(cx).unwrap().tab_flash_for_test(0))
+            .is_some(),
+        "the tab flashes"
+    );
+
+    // Two tabs with the folder's one behind: it comes forward, and nothing flashes.
+    let before = window_ids(cx);
+    let window = opened_window(cx, &before, |cx| {
+        cx.update(|cx| {
+            crate::handle_open(cx, &services, request(Some(r"C:\a"), true), Instant::now())
+        })
+    });
+    window
+        .update(cx, |ws, window, cx| {
+            ws.open_tab(p(r"C:\b"), 1, false, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    activate(window, cx);
+    assert!(cx.update(|cx| {
+        crate::handle_open(cx, &services, request(Some(r"C:\b"), false), Instant::now())
+    }));
+    cx.run_until_parked();
+    assert_eq!(workspaces(cx).len(), 2, "no window");
+    assert_eq!(
+        tabs_of(window, cx),
+        [Some(p(r"C:\a")), Some(p(r"C:\b"))],
+        "no tab"
+    );
+    assert_eq!(active_tab(window, cx), Some(p(r"C:\b")), "it comes forward");
+    assert_eq!(
+        cx.update(|cx| window.read(cx).unwrap().tab_flash_for_test(1)),
+        None,
+        "switching is visible on its own"
+    );
+}
+
 /// What "Open folders in Arke" asks for: from the early path (File Explorer's launcher ended) or
 /// from the watcher (a File Explorer window).
 fn taken_over(path: &str, select: &[&str], early: bool) -> crate::win_takeover::OpenRequest {
@@ -294,8 +446,9 @@ fn selection(cx: &mut TestAppContext, view: &Entity<Explorer>) -> Vec<String> {
 
 /// #285, single window mode off: the folder the early path opened gets a window. A File Explorer
 /// window on it that comes anyway (its launcher had handed it over already) shows in that tab with
-/// its selection instead of in a window of its own, once: the next one opens as any other. A tab
-/// that went elsewhere keeps no mark, even once it is back.
+/// its selection instead of in a window of its own, once: the next one comes forward in that
+/// window instead of opening another. A tab that went elsewhere keeps no mark, even once it is
+/// back: the folder it shows is brought forward all the same.
 #[gpui::test]
 fn a_late_explorer_window_uses_the_early_tab_once(cx: &mut TestAppContext) {
     let fs = fake_fs();
@@ -321,10 +474,12 @@ fn a_late_explorer_window_uses_the_early_tab_once(cx: &mut TestAppContext) {
     until(cx, "the window's selection", |cx| {
         cx.update(|cx| selected_names(view.read(cx)) == ["file_000000.txt"])
     });
-    // The mark is used up: the next window on it opens as usual.
+    // The mark is used up: the next window comes forward there instead of opening one.
     assert!(open(cx, taken_over(r"C:\b", &[], false)));
     cx.run_until_parked();
-    assert_eq!(workspaces(cx).len(), 3, "a window as usual");
+    assert_eq!(workspaces(cx).len(), 2, "the window showing it comes first");
+    assert_eq!(tabs_of(early, cx), [Some(p(r"C:\b"))], "no second tab");
+    assert_eq!(last_active(cx), Some(early.into()), "it is in front");
 
     // A tab that goes elsewhere loses its mark, even once it is back.
     let before = window_ids(cx);
@@ -344,14 +499,20 @@ fn a_late_explorer_window_uses_the_early_tab_once(cx: &mut TestAppContext) {
     let _ = loaded_view(cx, early, r"C:\c");
     assert!(open(cx, taken_over(r"C:\c", &[], false)));
     cx.run_until_parked();
-    assert_eq!(workspaces(cx).len(), 5, "not marked any more");
+    assert_eq!(
+        workspaces(cx).len(),
+        3,
+        "the window showing it, not one of its own"
+    );
+    assert_eq!(tabs_of(early, cx), [Some(p(r"C:\c"))], "no second tab");
 }
 
-/// #285: two quick `explorer.exe C:\b`, both launchers ended, the second just too late, so its
-/// window comes anyway. Each launch has a window, and the late window goes to the second's (the
-/// newest mark), not the first's: no duplicate. Each mark is used once.
+/// #285: two quick `explorer.exe C:\b`, both launchers ended, the second just too late. The first
+/// launch's window on the folder comes to the front for the second instead of a duplicate window
+/// opening: one window on it, the late window's selection merged there once, and the one after the
+/// mark is used up arrives in that same window too.
 #[gpui::test]
-fn two_quick_launches_each_get_their_own_merge(cx: &mut TestAppContext) {
+fn two_quick_launches_focus_the_first_window(cx: &mut TestAppContext) {
     let fs = fake_fs();
     let (ws, vcx) = setup_workspace(cx, Arc::clone(&fs), r"C:\a");
     let first = ws.update(vcx, |ws, _| ws.active_view().clone());
@@ -364,39 +525,37 @@ fn two_quick_launches_each_get_their_own_merge(cx: &mut TestAppContext) {
     };
 
     let before = window_ids(cx);
-    let one = opened_window(cx, &before, |cx| open(cx, taken_over(r"C:\b", &[], true)));
-    let before = window_ids(cx);
-    let two = opened_window(cx, &before, |cx| open(cx, taken_over(r"C:\b", &[], true)));
-    let one_view = loaded_view(cx, one, r"C:\b");
-    let two_view = loaded_view(cx, two, r"C:\b");
-    assert_eq!(workspaces(cx).len(), 3);
+    let shown = opened_window(cx, &before, |cx| open(cx, taken_over(r"C:\b", &[], true)));
+    let view = loaded_view(cx, shown, r"C:\b");
 
-    // The second launch's window, with its item selected: the newest mark.
-    assert!(open(cx, taken_over(r"C:\b", &["file_000000.txt"], false)));
+    // The second launch finds the first one's window: it comes forward, no window of its own.
+    assert!(open(cx, taken_over(r"C:\b", &[], true)));
     cx.run_until_parked();
-    assert_eq!(workspaces(cx).len(), 3, "no duplicate");
-    until(cx, "the second tab's selection", |cx| {
-        cx.update(|cx| selected_names(two_view.read(cx)) == ["file_000000.txt"])
-    });
-    assert!(
-        selection(cx, &one_view).is_empty(),
-        "the first tab untouched"
-    );
-
-    // One more on it goes to the first launch's tab, whose mark is left; then none are.
-    assert!(open(cx, taken_over(r"C:\b", &["file_000000.txt"], false)));
-    cx.run_until_parked();
-    assert_eq!(workspaces(cx).len(), 3);
-    until(cx, "the first tab's selection", |cx| {
-        cx.update(|cx| selected_names(one_view.read(cx)) == ["file_000000.txt"])
-    });
-    assert!(open(cx, taken_over(r"C:\b", &[], false)));
-    cx.run_until_parked();
+    assert_eq!(workspaces(cx).len(), 2, "no window of its own");
+    assert_eq!(tabs_of(shown, cx), [Some(p(r"C:\b"))], "no second tab");
     assert_eq!(
-        workspaces(cx).len(),
-        4,
-        "every mark used: a window as usual"
+        last_active(cx),
+        Some(shown.into()),
+        "the window is in front"
     );
+
+    // The window comes anyway, with its item selected: the one mark is used up there.
+    assert!(open(cx, taken_over(r"C:\b", &["file_000000.txt"], false)));
+    cx.run_until_parked();
+    assert_eq!(workspaces(cx).len(), 2, "no duplicate");
+    until(cx, "the window's selection", |cx| {
+        selection(cx, &view) == ["file_000000.txt"]
+    });
+
+    // Every mark used: one more on it comes forward in that window, still no duplicate.
+    assert!(open(cx, taken_over(r"C:\b", &["file_000000.txt"], false)));
+    cx.run_until_parked();
+    assert_eq!(workspaces(cx).len(), 2, "still one window on it");
+    assert_eq!(tabs_of(shown, cx), [Some(p(r"C:\b"))], "no second tab");
+    assert_eq!(last_active(cx), Some(shown.into()), "that window again");
+    until(cx, "the window's selection again", |cx| {
+        selection(cx, &view) == ["file_000000.txt"]
+    });
 }
 
 /// A network folder the early path took without looking (#285), with the receiver of its answer.
