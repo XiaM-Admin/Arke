@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 4
-- **Last Active**: 2026-12-02
+- **Total Sessions**: 5
+- **Last Active**: 2026-12-03
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~101 | Active |
+| `journal-1.md` | ~125 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 5 | 2026-12-03 | Custom terminal program for Open in Terminal | `8aad13f`, `f366280` | `main` |
 | 4 | 2026-12-02 | 整机搜索标签页（computer search tab） | `6cc5a8b`, `1a410b0` | `main` |
 | 3 | 2026-12-02 | Prefer Everything for PC-wide search (0.16.0) | `fba6895`, `c8df998` | `main` |
 | 2 | 2026-12-01 | Customizable empty-space double-click action | `ce1cb5d` | `main` |

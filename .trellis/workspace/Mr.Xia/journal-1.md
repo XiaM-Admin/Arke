@@ -99,3 +99,27 @@ Whole-PC scope now opens a dedicated, reusable 整机搜索 tab (search icon, ty
 ### Status
 
 [OK] **Completed**
+
+
+## Session 5: Custom terminal program for Open in Terminal
+<!-- trellis-session: v=2 fp=5eeaed06f85bb5c6 -->
+
+**Date**: 2026-12-03
+**Task**: Custom terminal program for Open in Terminal
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+Open in Terminal (empty-space double-click action, explorer menu, sidebar menu) can launch a terminal program named in Settings > Files (terminal_program, {dir} placeholder), reusing the external.rs command-template machinery (Use::Terminal, Piece::Dir, open_terminal_at); empty keeps the Windows Terminal -> PowerShell default, remote paths keep the shell's refusal, an unusable setting shows error.terminal_failed with no silent fallback. Verified real Pebrel behavior locally (pebrel.exe <dir> opens a new window at the directory). Settings field + 7 locales; external 19 / settings 33 / terminal 11 tests green (new UI + integration tests), locale/theme guards green; full suite 1751 passed with the 12 known env-only failures; clippy clean except the pre-existing tests_tabs.rs too_many_lines. Released 0.18.0 (changeset, changelogs x3), installer built via Inno Setup 7 local (dist/arke-0.18.0-setup.exe), tag v0.18.0 pushed.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `8aad13f` | feat: Open in Terminal can use a terminal program named in Settings |
+| `f366280` | chore(release): 0.18.0 |
+
+### Status
+
+[OK] **Completed**
