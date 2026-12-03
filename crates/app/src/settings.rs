@@ -592,6 +592,9 @@ pub(crate) struct Settings {
     /// Arke's Quick Look (`external.rs`). Empty: off. Before 0.10 `space_quicklook` (see
     /// [`Settings::migrate_external_tools`]).
     pub(crate) external_preview: String,
+    /// "Open in Terminal" program: a command line with `{dir}` (`external.rs`). Empty: the
+    /// shell's default — Windows Terminal, then PowerShell.
+    pub(crate) terminal_program: String,
     /// Ctrl+T searches the whole PC. Needs an index, off by default.
     pub(crate) global_search: bool,
     /// "This PC" search asks voidtools Everything for its results when it is installed and
@@ -858,6 +861,7 @@ impl Default for Settings {
             density: Density::default(),
             preview_pane: false,
             external_preview: String::new(),
+            terminal_program: String::new(),
             global_search: false,
             search_use_everything: true,
             search_network: Vec::new(),
@@ -2114,6 +2118,27 @@ mod tests {
         let s = parse_settings_with(both, path, found).unwrap();
         assert_eq!(s.external_copy, "");
         assert_eq!(s.external_preview, "v.exe {file}");
+    }
+
+    /// The terminal program is a plain string: empty by default, kept through a save and through
+    /// an export/import. Old files without the key get the empty default.
+    #[test]
+    fn the_terminal_program_round_trips() {
+        let line = r#""C:\Tools\term.exe" /start {dir}"#;
+        assert!(Settings::default().terminal_program.is_empty());
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let path = tmp_dir.path().join("settings.json");
+        let s = Settings {
+            terminal_program: line.to_owned(),
+            ..Settings::default()
+        };
+        save(&path, &s).unwrap();
+        assert_eq!(load(&path).unwrap().terminal_program, line);
+        let exported = export_json(&s).unwrap();
+        assert_eq!(parse_export(&exported).unwrap().terminal_program, line);
+        // A file from before the key: empty, which is the built-in terminal.
+        std::fs::write(&path, br#"{"pinned":[]}"#).unwrap();
+        assert!(load(&path).unwrap().terminal_program.is_empty());
     }
 
     /// Changed shortcuts are written to the file and read back; files from before have none.

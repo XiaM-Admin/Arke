@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "Package spec index for crates/app; routes to settings, quality and error-handling conventions this task touches"}
+{"file": ".trellis/spec/arke-app/backend/settings-json.md", "reason": "Adding a Settings field and keeping settings.json/export compatibility"}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "Code standards and forbidden patterns for the diff"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "The terminal template must reuse external.rs Command/quote/placeholder machinery instead of a parallel implementation"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Change spans settings JSON -> Settings UI -> Explorer/Sidebar dispatch -> external.rs launcher -> locales; follow cross-layer data flow"}

@@ -2910,6 +2910,64 @@ fn accent_hex_field_applies_complete_codes(cx: &mut TestAppContext) {
     assert_eq!(input.update(cx, |i, _| i.text().to_string()), "#C2410C");
 }
 
+/// The Files page's terminal program field shows the setting, and what is typed into it is saved
+/// live: "Open in Terminal" then starts that program (`tests_external.rs`).
+#[gpui::test]
+fn terminal_program_field_saves_what_is_typed(cx: &mut TestAppContext) {
+    use crate::settings::SettingsStore;
+    use gpui::Focusable;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::new(FakeShell::default()), r"C:\o");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\o"));
+    let set = |cx: &mut VisualTestContext, line: &str| {
+        let line = line.to_owned();
+        cx.update(|_, cx| {
+            SettingsStore::global(cx).update(cx, |s, cx| {
+                s.update(|st| st.terminal_program = line.clone(), cx);
+            });
+        });
+        cx.run_until_parked();
+    };
+    let saved = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            SettingsStore::global(cx)
+                .read(cx)
+                .settings
+                .terminal_program
+                .clone()
+        })
+    };
+
+    let current = r#""C:\Tools\term.exe" /start {dir}"#;
+    set(cx, current);
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    let input = ws
+        .update(cx, |ws, _| ws.terminal_input_for_test())
+        .expect("settings page should have a terminal program field");
+    assert_eq!(
+        input.update(cx, |i, _| i.text().to_string()),
+        current,
+        "pre-filled with the setting"
+    );
+    // The field is on the Files page: show it before typing into it.
+    ws.update(cx, |ws, cx| {
+        ws.settings_category_for_test(&t!("settings.files"), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let handle = input.focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    cx.simulate_keystrokes("ctrl-a");
+    let typed = r#""C:\Tools\other.exe" {dir}"#;
+    cx.simulate_input(typed);
+    cx.run_until_parked();
+    assert_eq!(saved(cx), typed);
+}
+
 /// Map network drive: Arke's dialog collects folder, letter and credentials and connects in the
 /// background. Failures show in the dialog for editing; it closes only on success. The password
 /// never appears in debug output.

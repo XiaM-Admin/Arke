@@ -123,6 +123,9 @@ pub(super) struct SettingsPage {
     _copy_input: Subscription,
     preview_input: Entity<TextInput>,
     _preview_input: Subscription,
+    /// The "Open in Terminal" program's command line (`external.rs`).
+    terminal_input: Entity<TextInput>,
+    _terminal_input: Subscription,
     /// Keyboard shortcuts: search and the key being recorded.
     pub(super) shortcuts: super::shortcuts::Page,
     pub(super) backup: Option<super::backup::BackupNote>,
@@ -384,11 +387,12 @@ impl Workspace {
             input
         });
         let route_sub = cx.subscribe_in(&route_input, window, Self::on_route_input);
-        let (copy_line, preview_line) = {
+        let (copy_line, preview_line, terminal_line) = {
             let settings = &SettingsStore::global(cx).read(cx).settings;
             (
                 settings.external_copy.clone(),
                 settings.external_preview.clone(),
+                settings.terminal_program.clone(),
             )
         };
         let copy_input = cx.new(|cx| {
@@ -407,6 +411,15 @@ impl Workspace {
         let preview_sub =
             cx.subscribe_in(&preview_input, window, |this, input, event, window, cx| {
                 this.on_command_input(input, event, |s| &mut s.external_preview, window, cx);
+            });
+        let terminal_input = cx.new(|cx| {
+            let mut input = TextInput::new(TERMINAL_PLACEHOLDER.to_owned(), cx).key_stop();
+            input.set_text(terminal_line, cx);
+            input
+        });
+        let terminal_sub =
+            cx.subscribe_in(&terminal_input, window, |this, input, event, window, cx| {
+                this.on_command_input(input, event, |s| &mut s.terminal_program, window, cx);
             });
         let shortcuts = super::shortcuts::Page::new(window, cx);
         let search = search::Search::new(window, cx);
@@ -459,6 +472,8 @@ impl Workspace {
             _copy_input: copy_sub,
             preview_input,
             _preview_input: preview_sub,
+            terminal_input,
+            _terminal_input: terminal_sub,
             shortcuts,
             backup: None,
             dropdown: None,
@@ -622,6 +637,13 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn accent_input_for_test(&self) -> Option<Entity<TextInput>> {
         self.settings_panel.as_ref().map(|p| p.accent_input.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn terminal_input_for_test(&self) -> Option<Entity<TextInput>> {
+        self.settings_panel
+            .as_ref()
+            .map(|p| p.terminal_input.clone())
     }
 
     /// Shows a category by its title.
@@ -1621,6 +1643,15 @@ impl Workspace {
                     ui,
                 ),
             ),
+            card(
+                Icon::Terminal,
+                t!("settings.terminal_program"),
+                Some(t!("settings.terminal_program_desc")),
+                command_field((
+                    &page.terminal_input,
+                    page.terminal_input.focus_handle(cx).is_focused(window),
+                )),
+            ),
             preview_card(
                 s,
                 (
@@ -1983,7 +2014,8 @@ impl Workspace {
                 (Some(t!("settings.group_show")), &[0, 2, 1, 5, 6, 7, 8]),
                 (
                     Some(t!("settings.group_behavior")),
-                    &[4, 3, 11, 12, 13, 14, 15],
+                    // The terminal program follows the empty-space double-click action that uses it.
+                    &[4, 3, 11, 12, 13, 14, 15, 16],
                 ),
                 (Some(t!("settings.group_confirm")), &[9, 10]),
             ],
@@ -2232,6 +2264,8 @@ fn tabs_card(s: &Settings, ui: &Ui) -> AnyElement {
 const COPY_PLACEHOLDER: &str = "program.exe {op} {sources} {dest}";
 /// The same for the external preview program.
 const PREVIEW_PLACEHOLDER: &str = "program.exe {file}";
+/// And for the "Open in Terminal" program.
+const TERMINAL_PLACEHOLDER: &str = "program.exe {dir}";
 
 /// The preview pane switch, and under it the external preview program for Space: a line of the
 /// same card, so the field doesn't squeeze the description beside the switch.

@@ -2,7 +2,8 @@
 
 > Executable conventions for evolving `settings.json` (`crates/app/src/settings.rs`):
 > adding a field, retyping one, or retiring an old key. Learned from the
-> empty-double-click-action task (`.trellis/tasks/12-01-empty-double-click-action/`).
+> empty-double-click-action task (`.trellis/tasks/12-01-empty-double-click-action/`) and the
+> custom-terminal-program task (`.trellis/tasks/12-02-custom-terminal-program/`).
 
 ## Scenario: Adding or migrating a setting
 
@@ -57,6 +58,12 @@ impl Settings {
   import. `parse_export` strips the BOM before passing bytes to serde and to migrations.
 - **Unknown enum value** loads as the `None`/default variant; broken JSON still fails the file
   (`parse_export` → `BackupError::Broken`).
+- **External command settings are use-time validated**: `external_copy`, `external_preview` and
+  `terminal_program` are plain `String`s; parse them with `external::Command::parse` only when the
+  action runs, never at load. An unusable value must load and export unchanged (fixing it is the
+  user's job), and the failure policy is per setting: copy falls back to Arke's own copy, preview
+  falls back to Quick Look, terminal deliberately falls back to NOTHING and shows
+  `error.terminal_failed` (the user replaced the default on purpose).
 
 ### 4. Validation & Error Matrix
 
@@ -66,6 +73,7 @@ impl Settings {
 | `"empty_double_click": "paste"` + `"double_click_up": true` | `Paste` (new key wins) |
 | `"double_click_up": true` only | `GoUp` (migration, both parse paths) |
 | `"double_click_up": false` or absent | `None` |
+| `"terminal_program": "term.exe {bogus}"` | loads and exports unchanged; the error appears only when Open in Terminal runs |
 | malformed JSON | `parse_settings` → defaults; `parse_export` → `BackupError::Broken` |
 
 ### 5. Good / Base / Bad Cases
@@ -82,7 +90,9 @@ In `settings::tests`: default value; full round-trip of every enum variant (seri
 deserialize); unknown string → default variant; legacy key → new value through BOTH
 `parse_settings` and `parse_export`; new key wins over legacy; re-serialized JSON contains the old
 key nowhere. UI-facing additions also need the locale test (`ui_text_comes_from_locales`) and a
-Settings-control test only when the control's wiring is non-obvious.
+Settings-control test only when the control's wiring is non-obvious. External command settings
+additionally need a use-time test: an unusable template loads/round-trips unchanged and fails only
+when its action runs (`external.rs` unit tests + the GPUI tests in `tests_external.rs`).
 
 ### 7. Wrong vs Correct
 

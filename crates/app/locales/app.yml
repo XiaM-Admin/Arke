@@ -3100,6 +3100,22 @@ settings.external_preview_desc:
   es: 'O una canalización: pipe:\\.\pipe\name mensaje {file} || comando de inicio'
   pt-BR: 'Ou um pipe: pipe:\\.\pipe\name mensagem {file} || comando para iniciar'
   ja: 'またはパイプ：pipe:\\.\pipe\name メッセージ {file} || 起動コマンド'
+settings.terminal_program:
+  en: Terminal program
+  zh-TW: 終端機程式
+  zh-CN: 终端程序
+  de: Terminalprogramm
+  es: Programa de terminal
+  pt-BR: Programa de terminal
+  ja: ターミナル プログラム
+settings.terminal_program_desc:
+  en: 'For “Open in Terminal”; blank uses Windows Terminal, then PowerShell. {dir} is the folder'
+  zh-TW: '供「在終端機中開啟」使用；留空則用 Windows Terminal，其次 PowerShell。{dir} 是資料夾'
+  zh-CN: '供“在终端中打开”使用；留空则用 Windows 终端，其次 PowerShell。{dir} 是文件夹'
+  de: 'Für „Im Terminal öffnen“; leer nutzt Windows Terminal, dann PowerShell. {dir} ist der Ordner'
+  es: 'Para «Abrir en el terminal»; vacío usa Windows Terminal y luego PowerShell. {dir} es la carpeta'
+  pt-BR: 'Para “Abrir no Terminal”; vazio usa o Windows Terminal e depois o PowerShell. {dir} é a pasta'
+  ja: '「ターミナルで開く」で使います。空欄なら Windows ターミナル、次に PowerShell を使います。{dir} はフォルダー'
 settings.startup:
   en: Startup
   zh-TW: 啟動

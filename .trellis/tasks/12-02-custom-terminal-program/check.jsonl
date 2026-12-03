@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "Package spec index; verify the diff against listed backend contracts"}
+{"file": ".trellis/spec/arke-app/backend/settings-json.md", "reason": "Verify new setting defaults/round-trip follow the JSON evolution contracts"}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "Code standards and forbidden patterns to check in the diff"}
+{"file": ".trellis/spec/guides/index.md", "reason": "Cross-layer verification triggers for a new settings field flowing into dispatch and UI"}

@@ -1,6 +1,7 @@
-//! "External copy program" and "External preview program": copies and moves, or Space, handed to
-//! a program the user names, through one generic command line. There is no code for any one
-//! program; `legacy_tools.rs` only converts the TeraCopy and QuickLook switches of older versions.
+//! "External copy program", "External preview program" and "Terminal program": copies and moves,
+//! Space, or Open in Terminal, handed to a program the user names, through one generic command
+//! line. There is no code for any one program; `legacy_tools.rs` only converts the TeraCopy and
+//! QuickLook switches of older versions.
 //!
 //! A setting is a command line: the program, then its argument template, for example
 //! `"C:\Program Files\TeraCopy\TeraCopy.exe" {op} *{list} {dest}`. The program is the quoted text
@@ -16,11 +17,17 @@
 //! - `{dest}` (copy): the destination folder.
 //! - `{op}` (copy): `Copy` or `Move`. Moves go to the program only when the template has `{op}`,
 //!   since it couldn't tell them from copies otherwise; without it Arke moves by itself.
-//! - `{sid}` (both): the current user's SID as text, for programs that name things after it.
+//! - `{dir}` (terminal): the folder to open. Local folders only: a remote one (SFTP, WebDAV) goes
+//!   to the shell's own terminal, as the program couldn't read it.
+//! - `{sid}` (all): the current user's SID as text, for programs that name things after it.
 //! - `{{` and `}}`: a literal `{` or `}`.
 //!
 //! A template without any path placeholder gets them at the end: `{file}` for preview,
-//! `{sources} {dest}` for copy. Any other text is passed as written.
+//! `{sources} {dest}` for copy, `{dir}` for the terminal. Any other text is passed as written.
+//!
+//! The terminal setting has no fallback: an empty one is the shell's default (Windows Terminal,
+//! then PowerShell), but one that can't be used is an error the user sees, not a reason to open
+//! the default instead — they replaced it on purpose.
 //!
 //! Every path is quoted so that any Windows command-line parser reads it back the same: in double
 //! quotes, except a drive root (`D:\`), which goes bare because `\"` reads as an escaped quote to
@@ -70,6 +77,8 @@ pub(crate) enum Use {
     Copy,
     /// Space: `{file}`.
     Preview,
+    /// Open in Terminal: `{dir}`.
+    Terminal,
 }
 
 /// One part of an argument template.
@@ -81,13 +90,17 @@ enum Piece {
     List,
     Dest,
     File,
+    Dir,
     Sid,
 }
 
 impl Piece {
     /// Whether this stands for one or more paths.
     const fn is_path(&self) -> bool {
-        matches!(self, Self::Sources | Self::List | Self::Dest | Self::File)
+        matches!(
+            self,
+            Self::Sources | Self::List | Self::Dest | Self::File | Self::Dir
+        )
     }
 }
 
@@ -124,9 +137,9 @@ pub(crate) enum TemplateError {
     /// A path that can't be written as UTF-8 text.
     #[error("a path that isn't valid Unicode: {0}")]
     NotUnicode(String),
-    /// The pipe form in the external copy program.
+    /// The pipe form in a setting other than the preview program.
     #[error("a named pipe is only for the preview program")]
-    PipeForCopy,
+    PipeNotPreview,
 }
 
 impl From<TemplateError> for ShellError {
@@ -151,6 +164,7 @@ struct Paths<'a> {
     list: Option<&'a Path>,
     dest: Option<&'a Path>,
     file: Option<&'a Path>,
+    dir: Option<&'a Path>,
     sid: Option<&'a str>,
 }
 
@@ -162,8 +176,8 @@ impl Command {
     }
 
     fn parse_line(line: &str, usage: Use) -> Result<Self, TemplateError> {
-        if usage == Use::Copy && starts_with_pipe(line) {
-            return Err(TemplateError::PipeForCopy);
+        if usage != Use::Preview && starts_with_pipe(line) {
+            return Err(TemplateError::PipeNotPreview);
         }
         let (program, args) = split_program(line);
         let program = program.trim();
@@ -179,6 +193,7 @@ impl Command {
             match usage {
                 Use::Preview => pieces.push(Piece::File),
                 Use::Copy => pieces.extend([Piece::Sources, space(), Piece::Dest]),
+                Use::Terminal => pieces.push(Piece::Dir),
             }
         }
         Ok(Self {
@@ -216,6 +231,21 @@ impl Command {
         shell.run_program(&self.program, &args)
     }
 
+    /// The arguments that open `dir` in the terminal.
+    pub(crate) fn terminal_args(&self, dir: &Path) -> Result<OsString, TemplateError> {
+        self.expand(&Paths {
+            dir: Some(dir),
+            sid: self.sid(),
+            ..Paths::default()
+        })
+    }
+
+    /// Starts the program for `dir`. Background thread.
+    fn start_terminal(&self, shell: &dyn Shell, dir: &Path) -> Result<(), ShellError> {
+        let args = self.terminal_args(dir)?;
+        shell.run_program(&self.program, &args)
+    }
+
     /// The user's SID, when the template has `{sid}`.
     fn sid(&self) -> Option<&'static str> {
         self.pieces
@@ -245,6 +275,7 @@ impl Command {
             list,
             dest: Some(dest),
             file: None,
+            dir: None,
             sid: self.sid(),
         }))
     }
@@ -266,6 +297,7 @@ impl Command {
                 Piece::List => push_quoted(&mut out, paths.list)?,
                 Piece::Dest => push_quoted(&mut out, paths.dest)?,
                 Piece::File => push_quoted(&mut out, paths.file)?,
+                Piece::Dir => push_quoted(&mut out, paths.dir)?,
                 Piece::Sid => out.push(paths.sid.ok_or(TemplateError::NoSid)?),
             }
         }
@@ -288,6 +320,23 @@ impl Command {
             .copy_args(op, list.as_deref())
             .ok_or(ShellError::Unsupported)??;
         shell.run_program(&self.program, &args)
+    }
+}
+
+/// Opens `dir` in the user's terminal: the `terminal_program` setting when it is set (local
+/// folders only), otherwise the shell's own default (Windows Terminal, then PowerShell). An
+/// unusable setting is an error, with no fallback to the default. Background thread.
+pub(crate) fn open_terminal_at(
+    shell: &dyn Shell,
+    setting: &str,
+    dir: &Path,
+) -> Result<(), ShellError> {
+    match Command::parse(setting, Use::Terminal) {
+        Some(Err(err)) => Err(err.into()),
+        Some(Ok(cmd)) if !arke_core::remote::is_remote(dir) => cmd.start_terminal(shell, dir),
+        // Off, or a folder on a server (SFTP, WebDAV), which Arke's own terminal refuses as
+        // today.
+        _ => shell.open_terminal(dir),
     }
 }
 
@@ -349,8 +398,8 @@ fn plain(pieces: &[Piece], paths: &Paths<'_>) -> Result<String, TemplateError> {
                     .ok_or_else(|| TemplateError::NotUnicode(file.display().to_string()))?;
                 out.push_str(text);
             }
-            // The preview setting has none of the copy placeholders.
-            Piece::Op | Piece::Sources | Piece::List | Piece::Dest => {}
+            // The preview setting has none of the copy or terminal placeholders.
+            Piece::Op | Piece::Sources | Piece::List | Piece::Dest | Piece::Dir => {}
         }
     }
     Ok(out)
@@ -548,6 +597,7 @@ fn placeholder(name: &str, usage: Use) -> Option<Piece> {
     Some(match (usage, name) {
         (_, "sid") => Piece::Sid,
         (Use::Preview, "file") => Piece::File,
+        (Use::Terminal, "dir") => Piece::Dir,
         (Use::Copy, "op") => Piece::Op,
         (Use::Copy, "sources") => Piece::Sources,
         (Use::Copy, "list") => Piece::List,
@@ -655,6 +705,12 @@ mod tests {
 
     fn preview(line: &str) -> Command {
         Command::parse(line, Use::Preview)
+            .expect("not empty")
+            .expect("valid")
+    }
+
+    fn terminal(line: &str) -> Command {
+        Command::parse(line, Use::Terminal)
             .expect("not empty")
             .expect("valid")
     }
@@ -1007,10 +1063,84 @@ mod tests {
     }
 
     #[test]
-    fn the_copy_program_has_no_pipe_form() {
+    fn only_the_preview_program_has_the_pipe_form() {
+        for usage in [Use::Copy, Use::Terminal] {
+            assert_eq!(
+                Command::parse(r"pipe:\\.\pipe\x {sources}", usage),
+                Some(Err(TemplateError::PipeNotPreview)),
+                "{usage:?} has no pipe form"
+            );
+        }
+    }
+
+    #[test]
+    fn the_terminal_dir_is_filled_and_quoted_like_other_paths() {
+        let cmd = terminal(r#""C:\Tools\term.exe" /start {dir}"#);
         assert_eq!(
-            Command::parse(r"pipe:\\.\pipe\x {sources}", Use::Copy),
-            Some(Err(TemplateError::PipeForCopy))
+            cmd.terminal_args(Path::new(r"C:\a b")).unwrap(),
+            OsString::from(r#"/start "C:\a b""#)
+        );
+        // A drive root goes bare; a folder loses its trailing backslash. Both as for the other
+        // settings, so a program's parser reads the path back the same.
+        assert_eq!(
+            cmd.terminal_args(Path::new(r"D:\")).unwrap(),
+            OsString::from(r"/start D:\")
+        );
+        assert_eq!(
+            cmd.terminal_args(Path::new(r"C:\a folder\")).unwrap(),
+            OsString::from(r#"/start "C:\a folder""#)
+        );
+        assert_eq!(
+            cmd.terminal_args(Path::new(r"C:\a & b %PATH%")).unwrap(),
+            OsString::from(r#"/start "C:\a & b %PATH%""#),
+            "nothing runs through a shell"
+        );
+        assert_eq!(
+            terminal("term.exe {dir}").terminal_args(Path::new(r#"C:\a"b"#)),
+            Err(TemplateError::Quote(r#"C:\a"b"#.to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_terminal_template_without_a_path_gets_the_dir_at_the_end() {
+        assert_eq!(
+            terminal(r"C:\Tools\term.exe")
+                .terminal_args(Path::new(r"C:\a b"))
+                .unwrap(),
+            OsString::from(r#""C:\a b""#)
+        );
+        assert_eq!(
+            terminal(r"C:\Tools\term.exe /start")
+                .terminal_args(Path::new(r"C:\a"))
+                .unwrap(),
+            OsString::from(r#"/start "C:\a""#)
+        );
+    }
+
+    #[test]
+    fn the_terminal_setting_has_only_its_own_placeholders() {
+        assert_eq!(
+            terminal("term.exe {{x}} {dir}")
+                .terminal_args(Path::new(r"C:\a"))
+                .unwrap(),
+            OsString::from(r#"{x} "C:\a""#)
+        );
+        let parse = |line: &str| Command::parse(line, Use::Terminal).expect("not empty");
+        assert_eq!(
+            parse("term.exe {file}"),
+            Err(TemplateError::Unknown("file".into())),
+            "each setting has its own placeholders"
+        );
+        assert_eq!(
+            parse("term.exe {dest}"),
+            Err(TemplateError::Unknown("dest".into()))
+        );
+        assert_eq!(parse("term.exe {dir"), Err(TemplateError::Unclosed));
+        assert_eq!(parse("term.exe dir}"), Err(TemplateError::Unopened));
+        assert_eq!(
+            Command::parse("   ", Use::Terminal),
+            None,
+            "an empty setting is off"
         );
     }
 }

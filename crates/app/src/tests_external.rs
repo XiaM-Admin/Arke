@@ -24,6 +24,17 @@ fn runs(shell: &FakeShell) -> Vec<(PathBuf, String)> {
     shell.program_runs.lock().clone()
 }
 
+/// Sets the "Open in Terminal" program (`external.rs`); empty is the built-in terminal.
+fn set_terminal_program(cx: &mut VisualTestContext, line: &str) {
+    let line = line.to_owned();
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.terminal_program = line, cx);
+        });
+    });
+    cx.run_until_parked();
+}
+
 /// Waits until the fake shell has started `n` programs.
 fn wait_runs(cx: &mut VisualTestContext, shell: &FakeShell, n: usize) {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -175,6 +186,55 @@ fn space_falls_back_to_quick_look_when_the_preview_program_fails(cx: &mut TestAp
     assert!(view.update(cx, |v, _| v.quick_look));
     cx.run_until_parked();
     assert_eq!(runs(&shell).len(), 1);
+}
+
+/// The "Open in Terminal" action (empty-space double-click here) starts the terminal program the
+/// setting names, with the folder as `{dir}`, and never the shell's own terminal. Empty keeps the
+/// shell's default, and a setting that can't be read starts nothing and shows the error, with no
+/// silent fallback to the default.
+#[gpui::test]
+fn open_in_terminal_uses_the_named_program_when_set(cx: &mut TestAppContext) {
+    use crate::settings::EmptyDoubleClickAction;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\q", vec![]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\q");
+    wait_until(cx, &view, "load", loaded(r"C:\q"));
+    set_empty_double_click(cx, EmptyDoubleClickAction::OpenTerminal);
+
+    set_terminal_program(cx, r#""C:\Tools\term.exe" /start {dir}"#);
+    double_click_empty(&view, cx);
+    wait_runs(cx, &shell, 1);
+    assert_eq!(
+        runs(&shell),
+        [(
+            PathBuf::from(r"C:\Tools\term.exe"),
+            r#"/start "C:\q""#.to_owned()
+        )],
+        "the folder, quoted, fills the dir placeholder"
+    );
+    assert!(shell.terminals.lock().is_empty(), "not the shell's own");
+
+    // Empty: the shell's default terminal, and no program.
+    set_terminal_program(cx, "");
+    double_click_empty(&view, cx);
+    wait_shell_in(cx, "the default terminal", || {
+        !shell.terminals.lock().is_empty()
+    });
+    assert_eq!(shell.terminals.lock().clone(), [PathBuf::from(r"C:\q")]);
+    assert_eq!(runs(&shell).len(), 1);
+
+    // A placeholder the setting doesn't have: neither runs, and the error shows.
+    set_terminal_program(cx, r"C:\Tools\term.exe {bogus}");
+    double_click_empty(&view, cx);
+    wait_until(cx, &view, "the error shows", |v| v.error.is_some());
+    cx.run_until_parked();
+    assert_eq!(runs(&shell).len(), 1, "nothing started");
+    assert_eq!(
+        shell.terminals.lock().len(),
+        1,
+        "no silent fallback to the default"
+    );
 }
 
 /// Waits until the fake shell has had `n` lines written to named pipes.

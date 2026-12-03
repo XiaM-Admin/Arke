@@ -2675,7 +2675,7 @@ impl Explorer {
                     }
                 });
             }
-            C::OpenTerminal => self.open_terminal(&targets),
+            C::OpenTerminal => self.open_terminal(&targets, cx),
             C::Compress => self.start_compress(&targets, cx),
             C::MoveToNewFolder => self.move_into_new_folder(cx),
             C::BatchRename => {
@@ -3154,8 +3154,10 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Opens a terminal in the selected folder, or the current one if nothing is selected.
-    pub(super) fn open_terminal(&self, targets: &[(PathBuf, bool)]) {
+    /// Opens a terminal in the selected folder, or the current one if nothing is selected: the
+    /// user's own terminal program when that setting is set (`external.rs`), otherwise the
+    /// shell's default (Windows Terminal, then PowerShell).
+    pub(super) fn open_terminal(&self, targets: &[(PathBuf, bool)], cx: &mut Context<Self>) {
         let dir = match targets.first() {
             Some((p, true)) => p.clone(),
             Some((_, false)) => return,
@@ -3164,10 +3166,16 @@ impl Explorer {
                 None => return,
             },
         };
+        // Read now, on the UI thread: the setting may change before the program starts.
+        let program = SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .terminal_program
+            .clone();
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         spawn_thread("terminal", move || {
-            if let Err(e) = shell.open_terminal(&dir) {
+            if let Err(e) = crate::external::open_terminal_at(&*shell, &program, &dir) {
                 let _ = tx.send(AppEvent::Notice(Err(t!(
                     "error.terminal_failed",
                     error = e

@@ -2107,7 +2107,7 @@ impl Explorer {
                     && !self.search_global
                     && !lists_shares(self.current_path()) =>
             {
-                self.open_terminal(&[]);
+                self.open_terminal(&[], cx);
             }
             EmptyDoubleClickAction::SelectAll if !self.search_global => {
                 self.select_all(&SelectAll, window, cx);

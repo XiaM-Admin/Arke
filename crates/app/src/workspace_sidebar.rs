@@ -3924,9 +3924,14 @@ impl Workspace {
                     .update(cx, |e, cx| e.open_properties(vec![(path, folder)], cx));
             }
             SidebarAction::OpenTerminal(path) => {
+                let program = SettingsStore::global(cx)
+                    .read(cx)
+                    .settings
+                    .terminal_program
+                    .clone();
                 let shell = Arc::clone(&self.services.shell);
                 crate::explorer::spawn_thread("terminal", move || {
-                    if let Err(e) = shell.open_terminal(&path) {
+                    if let Err(e) = crate::external::open_terminal_at(&*shell, &program, &path) {
                         log::info!("terminal at {}: {e}", path.display());
                     }
                 });
