@@ -51,6 +51,10 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 - **Host process**: `arke.exe --video-host` (`video_host::run`). Parent↔child speak JSON lines on
   stdin/stdout (`Command`/`Event`, serde default field names, snake_case fields). First command is
   `Open` carrying the shared-memory section name; a second `Open` is ignored.
+- **File URL**: `video_host::file_url` keeps non-ASCII characters raw (a BSTR is UTF-16); only the
+  ASCII characters that break a URL (`%`, `#`, `?`, space, controls) are percent-encoded. Media
+  Foundation decodes percent-escapes in the system ANSI code page, so UTF-8 escapes garble a CJK
+  path and the open fails with `the video could not be played`.
 - **Shared frames**: `MappedFrames` = header (`write_seq: AtomicU64`, `active_slot: AtomicU32`,
   width/height/stride/pts) + 2 slots. Writer: write slot, then `active_slot.store(Release)`,
   then `write_seq.fetch_add(1, Release)`. Reader: read seq (Acquire) → slot → copy → re-read seq;
@@ -106,6 +110,7 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | `a_damaged_video_falls_back_to_its_icon` / `a_player_that_cannot_start_is_not_retried` | `Unsupported`/icon fallback; no second open |
 | `video_host::tests::a_host_plays_a_file` / `a_crashing_host_is_reported` / `a_host_that_never_opens_is_given_up_on` | end-to-end protocol, EOF classification, watchdog timing (player handle kept alive!) |
 | `video_host::tests::a_frame_read_while_it_is_replaced_is_never_half_written` | ring seq guard: never a torn frame |
+| `video_host::tests::a_windows_path_becomes_a_file_url` | CJK path stays raw in the URL (no UTF-8 percent escapes); `%`/`#`/space still escaped |
 
 ### 7. Wrong vs Correct
 

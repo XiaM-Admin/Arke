@@ -11,6 +11,7 @@
 //! - A host that doesn't answer within [`OPEN_TIMEOUT`] ([`OPEN_TIMEOUT_NETWORK`] on a share), or
 //!   that exits before the file is open (a crash), counts as unable to play the file.
 
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -104,29 +105,13 @@ pub(crate) enum Event {
     Error { reason: String },
 }
 
-/// Characters a file URL keeps as they are: unreserved and sub-delims, `:`, `@` and `/` (RFC 3986).
-const URL_KEEP: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~')
-    .remove(b'!')
-    .remove(b'$')
-    .remove(b'&')
-    .remove(b'\'')
-    .remove(b'(')
-    .remove(b')')
-    .remove(b'*')
-    .remove(b'+')
-    .remove(b',')
-    .remove(b';')
-    .remove(b'=')
-    .remove(b':')
-    .remove(b'@')
-    .remove(b'/');
-
 /// The URL Media Foundation opens for a Windows path: `C:\a b\c.mp4` becomes
 /// `file:///C:/a%20b/c.mp4` and `\\nas\share\c.mp4` becomes `file://nas/share/c.mp4`.
+///
+/// Only the characters that would break the URL are percent-encoded, and only ASCII ones
+/// (`%`, `#`, `?`, space, controls). Everything else, non-ASCII included, stays as it is:
+/// Media Foundation decodes percent-escapes in the system ANSI code page, so UTF-8 escapes
+/// turn a CJK path into mojibake and the file "cannot be played".
 pub(crate) fn file_url(path: &Path) -> String {
     let text = path.as_os_str().to_string_lossy().replace('\\', "/");
     let mut url = String::from("file://");
@@ -136,7 +121,20 @@ pub(crate) fn file_url(path: &Path) -> String {
         url.push('/');
         url.push_str(text.trim_start_matches('/'));
     }
-    percent_encoding::utf8_percent_encode(&url, URL_KEEP).to_string()
+    let mut escaped = String::with_capacity(url.len());
+    for c in url.chars() {
+        let escape =
+            c.is_ascii() && (c == '%' || c == '#' || c == '?' || c == ' ' || c.is_ascii_control());
+        if !escape {
+            escaped.push(c);
+            continue;
+        }
+        let mut buf = [0u8; 4];
+        for b in c.encode_utf8(&mut buf).as_bytes() {
+            let _ = write!(escaped, "%{b:02X}");
+        }
+    }
+    escaped
 }
 
 /// The frame size for a `width` x `height` video fitted inside `max_w` x `max_h`: its own size when
@@ -925,10 +923,8 @@ pub(crate) mod tests {
             "file:///C:/my%20clips/a%231%20100%25.mp4"
         );
         assert_eq!(url(r"\\nas\share\a b.mp4"), "file://nas/share/a%20b.mp4");
-        assert_eq!(
-            url("C:\\视频\\一.mp4"),
-            "file:///C:/%E8%A7%86%E9%A2%91/%E4%B8%80.mp4"
-        );
+        // Non-ASCII stays raw: MF decodes percent-escapes as ANSI, which would garble this.
+        assert_eq!(url("C:\\视频\\一.mp4"), "file:///C:/视频/一.mp4");
     }
 
     #[test]
