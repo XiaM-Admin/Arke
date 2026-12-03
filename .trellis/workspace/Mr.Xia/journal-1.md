@@ -123,3 +123,26 @@ Open in Terminal (empty-space double-click action, explorer menu, sidebar menu) 
 ### Status
 
 [OK] **Completed**
+
+
+## Session 6: Reuse the window already showing an opened folder
+<!-- trellis-session: v=2 fp=257bc6647fad59ed -->
+
+**Date**: 2026-12-03
+**Task**: Reuse the window already showing an opened folder
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+Outside folder opens now dedupe globally in open_target_in (focus_folder_showing + Workspace::focus_external): a folder any window shows comes forward with its tab/side (restored when minimized), flashing when already in front; takeover marks still merge once, --new-window/--bench/API/in-app actions bypass. New folder-open-routing spec; 3 new + 2 updated tests_windows tests; minor changeset.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `9d9ad75` | feat: an opened folder comes forward instead of opening again |
+
+### Status
+
+[OK] **Completed**
