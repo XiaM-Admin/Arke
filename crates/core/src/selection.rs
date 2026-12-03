@@ -171,11 +171,28 @@ impl Selection {
         self.cursor = Some(Arc::clone(&entry.name));
     }
 
-    /// Ctrl+A. A few ms for 100k items (only Arc clones and hashing).
+    /// Ctrl+A. A few ms for 100k items (only Arc clones and hashing). When nothing in the list
+    /// was focused, the first item gets the cursor and anchor, as in File Explorer, so keyboard
+    /// actions that need a focused item (F2, Ctrl+Space) still have one.
     pub fn select_all(&mut self, entries: &[Entry]) {
         self.names.clear();
         self.names
             .extend(entries.iter().map(|e| Arc::clone(&e.name)));
+        let Some(first) = entries.first() else { return };
+        if self
+            .cursor
+            .as_deref()
+            .is_none_or(|c| !self.names.contains(c))
+        {
+            self.cursor = Some(Arc::clone(&first.name));
+        }
+        if self
+            .anchor
+            .as_deref()
+            .is_none_or(|a| !self.names.contains(a))
+        {
+            self.anchor = Some(Arc::clone(&first.name));
+        }
     }
 
     /// After a full content replacement, drops names that no longer exist.
@@ -310,5 +327,25 @@ mod tests {
         let mut fresh = Selection::default();
         fresh.extend_to(&list, 2, false);
         assert_eq!(selected(&fresh, &list), ["c"]);
+    }
+
+    #[test]
+    fn select_all_focuses_the_first_item_when_nothing_was_focused() {
+        let list = entries(&["a", "b", "c"]);
+        let mut sel = Selection::default();
+        sel.select_all(&list);
+        assert_eq!(sel.cursor().map(|c| &**c), Some("a"));
+        // Shift now extends from the first item, as after Ctrl+A in File Explorer.
+        sel.extend_to(&list, 1, false);
+        assert_eq!(selected(&sel, &list), ["a", "b"]);
+
+        // A focus item the user already had stays.
+        sel.select_only(&list, 2);
+        sel.select_all(&list);
+        assert_eq!(sel.cursor().map(|c| &**c), Some("c"));
+
+        // An empty list leaves the cursor as it was.
+        sel.select_all(&[]);
+        assert_eq!(sel.cursor().map(|c| &**c), Some("c"));
     }
 }

@@ -3893,6 +3893,9 @@ impl Explorer {
         if let Some(view) = self.view() {
             self.selection.select_all(&view);
             self.drop_hidden_selection();
+            // The selection focuses the first item when nothing was focused (`select_all`), so
+            // pick the index cursor up now: F2 needs it before the next refresh.
+            self.cursor = self.selection.cursor_index(&view, self.cursor);
             cx.notify();
         }
     }

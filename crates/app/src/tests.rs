@@ -8692,6 +8692,41 @@ fn renaming_several_files_of_one_type_keeps_the_extension(cx: &mut TestAppContex
     );
 }
 
+/// Nothing focused yet, Ctrl+A, F2: the select-all focuses the first item, as in Explorer, so
+/// the rename box opens on it and committing renames every selected item (it used to do
+/// nothing without a file picked first).
+#[gpui::test]
+fn select_all_with_nothing_focused_still_renames_on_f2(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let dir_path = Path::new(r"C:sel");
+    fs.insert_dir(dir_path, vec![file("a.txt", 1), file("b.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    apply_to_fake_fs(&fs, &shell);
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:sel");
+    wait_until(cx, &view, "load", loaded(r"C:sel"));
+    wait_watcher(&fs, dir_path);
+
+    cx.simulate_keystrokes("ctrl-a f2");
+    let renaming = |v: &Explorer| v.renaming.as_ref().map(|r| r.name.to_string());
+    assert_eq!(
+        view.update(cx, |v, _| renaming(v)).as_deref(),
+        Some("a.txt")
+    );
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("enter");
+    wait_shell("batch rename", || !shell.ops().is_empty());
+    let b = PathBuf::from(r"C:sel");
+    assert_eq!(
+        shell.ops(),
+        [FileOp::RenameMany {
+            items: vec![
+                (b.join("a.txt"), "x(1).txt".into()),
+                (b.join("b.txt"), "x(2).txt".into()),
+            ],
+        }]
+    );
+}
+
 /// Home and settings are tabs: they survive switching away and back. Settings opens in a new tab
 /// that closes with it.
 #[gpui::test]

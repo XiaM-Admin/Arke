@@ -143,6 +143,8 @@ impl Explorer {
                         } else {
                             this.selection.select_all(&view);
                             this.drop_hidden_selection();
+                            // F2 needs the index cursor before the next refresh.
+                            this.cursor = this.selection.cursor_index(&view, this.cursor);
                         }
                         cx.notify();
                     }
