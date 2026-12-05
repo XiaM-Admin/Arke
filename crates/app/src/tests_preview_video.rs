@@ -425,6 +425,131 @@ fn closing_quick_look_stops_the_player_at_once(cx: &mut TestAppContext) {
     assert_eq!(shell.stopped_videos(), 2);
 }
 
+/// The user switches to another window: Arke's was in front, and now isn't.
+fn switch_away(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.deactivate_window();
+}
+
+/// The user comes back to Arke.
+fn switch_back(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+}
+
+/// Switching to another window leaves Quick Look open while its video plays or starts, and the
+/// player is left alone. Back in Arke it is still there, and closes as usual.
+#[gpui::test]
+fn switching_to_another_window_keeps_a_playing_video_open(cx: &mut TestAppContext) {
+    let (view, cx, shell) = playing("clip.mp4", cx);
+
+    // The player is still opening the file: Quick Look stays too, or its first moments would
+    // depend on how fast the host is.
+    switch_away(cx);
+    assert!(
+        view.update(cx, |v, _| v.quick_look),
+        "Quick Look on a video that is starting stays open"
+    );
+    assert_eq!(shell.stopped_videos(), 0, "the player is left alone");
+
+    switch_back(cx);
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    switch_away(cx);
+    assert!(
+        view.update(cx, |v, _| v.quick_look),
+        "Quick Look on a video that is playing stays open"
+    );
+    assert_eq!(shell.stopped_videos(), 0, "the player is left alone");
+    let asked = shell.video_commands();
+    assert!(asked.is_empty(), "the player isn't paused: {asked:?}");
+
+    // Windows' frame of the file isn't in yet, and the player is starting behind it: Quick Look
+    // stays from the moment Space opened it.
+    switch_back(cx);
+    view.update(cx, |v, cx| {
+        v.show_loading_for_test(
+            PathBuf::from(r"C:\clips\clip.mp4"),
+            file("clip.mp4", 4096),
+            Instant::now(),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(
+        view.update(cx, |v, _| {
+            matches!(
+                v.preview.as_ref().map(|p| &p.body),
+                Some(PreviewBody::Loading(_))
+            ) && v.video_session.is_some()
+        }),
+        "the video waits for its frame with its player running"
+    );
+    switch_away(cx);
+    assert!(
+        view.update(cx, |v, _| v.quick_look),
+        "Quick Look on a video waiting for its frame stays open"
+    );
+    assert_eq!(shell.stopped_videos(), 0, "the player is left alone");
+
+    // Back in Arke it is still there; Space closes it as usual.
+    switch_back(cx);
+    assert!(view.update(cx, |v, _| v.quick_look));
+    cx.simulate_keystrokes("space");
+    assert!(!view.update(cx, |v, _| v.quick_look));
+    assert_eq!(shell.stopped_videos(), 1, "closing stops the player");
+}
+
+/// A video that isn't playing (paused, or at its end): switching to another window closes its
+/// Quick Look and stops the player, like any other Quick Look.
+#[gpui::test]
+fn switching_to_another_window_closes_a_video_that_is_not_playing(cx: &mut TestAppContext) {
+    let (view, cx, shell) = playing("clip.mp4", cx);
+
+    // Paused.
+    shell.send_video(VideoEvent::State {
+        playing: false,
+        ended: false,
+        position_ms: 4_000,
+    });
+    wait_until(cx, &view, "paused", |v| {
+        video_state(v) == Some(VideoUiState::Paused)
+    });
+    switch_away(cx);
+    assert!(
+        !view.update(cx, |v, _| v.quick_look),
+        "Quick Look on a paused video closes"
+    );
+    assert_eq!(shell.stopped_videos(), 1, "its player is stopped");
+
+    // At its end.
+    switch_back(cx);
+    cx.simulate_keystrokes("space");
+    wait_until(
+        cx,
+        &view,
+        "the player again",
+        Explorer::video_player_ready_for_test,
+    );
+    shell.send_video(VideoEvent::State {
+        playing: false,
+        ended: true,
+        position_ms: 90_000,
+    });
+    wait_until(cx, &view, "ended", |v| {
+        video_state(v) == Some(VideoUiState::Ended)
+    });
+    switch_away(cx);
+    assert!(
+        !view.update(cx, |v, _| v.quick_look),
+        "Quick Look on a video that ended closes"
+    );
+    assert_eq!(shell.stopped_videos(), 2, "its player is stopped");
+}
+
 /// Moving to the next item stops the video that was playing and starts the next one; Quick Look
 /// stays open.
 #[gpui::test]

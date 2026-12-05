@@ -1547,6 +1547,21 @@ impl Explorer {
             )
     }
 
+    /// Quick Look is on a video that is playing, or about to: its player is running, though it may
+    /// still be opening the file or waiting for Windows' frame of it. Switching to another window
+    /// leaves that Quick Look open, and playback goes on.
+    pub(super) fn quick_look_is_playing_video(&self) -> bool {
+        self.video_session.is_some()
+            && match self.preview.as_ref().map(|p| &p.body) {
+                // Windows' frame of the file isn't in yet: the player is starting behind it.
+                Some(PreviewBody::Loading(_)) => true,
+                Some(PreviewBody::Video(view)) => {
+                    matches!(view.state, VideoUiState::Starting | VideoUiState::Playing)
+                }
+                _ => false,
+            }
+    }
+
     /// Playback stopped for good: the picture stays under a notice that the format can't be played
     /// here, or, with no picture at all, the item falls back to its icon and details.
     fn video_failed(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -1840,7 +1855,8 @@ impl Explorer {
         }
     }
 
-    /// Closes Quick Look if it's open (navigation, window deactivation, nothing left to show).
+    /// Closes Quick Look if it's open (navigation, window deactivation while no video plays,
+    /// nothing left to show).
     pub(super) fn close_quick_look(&mut self, cx: &mut Context<Self>) {
         if self.quick_look {
             self.toggle_quick_look(cx);

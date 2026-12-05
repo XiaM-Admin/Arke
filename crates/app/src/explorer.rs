@@ -1343,9 +1343,10 @@ impl Explorer {
             ),
             cx.on_focus(&input_focus, window, |this, _, _| this.cancel_typeahead()),
             // Quick Look is a transient overlay: switching to another window closes it, so it's
-            // never found still open (and taking over clicks) on return.
+            // never found still open (and taking over clicks) on return. A video that's playing
+            // goes on playing in the background, and its Quick Look stays for it.
             cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() {
+                if !window.is_window_active() && !this.quick_look_is_playing_video() {
                     this.close_quick_look(cx);
                 }
             }),
