@@ -149,10 +149,13 @@ icons![
     OpenWith => "open-with",
     Zip => "zip",
     EyeOff => "eye-off",
-    // Quick Look's video controls (replay reuses `Refresh`)
+    // Quick Look's video controls (replay reuses `Refresh`); the speaker's waves follow the
+    // volume, and none means silence without a mute
     Play => "play",
     Pause => "pause",
     Volume => "volume",
+    VolumeLow => "volume-low",
+    VolumeOff => "volume-off",
     VolumeMute => "volume-mute",
     FileExt => "file-ext",
     Image => "image",

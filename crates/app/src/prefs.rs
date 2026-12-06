@@ -5,7 +5,7 @@
 //! App-wide like theme and accent: changes are stored here and all windows redraw (`theme::look`
 //! bumps). Rows read from here while drawing, so tabs don't each keep a copy.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use gpui::{Pixels, px};
 use parking_lot::RwLock;
@@ -31,8 +31,12 @@ static PREVIEW_W: AtomicU32 = AtomicU32::new(0);
 static PREVIEW_SPLIT: AtomicU32 = AtomicU32::new(0);
 /// Volume of the internal video player (f32 bits, 0 to 1).
 static VIDEO_VOLUME: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+/// The last volume that could be heard (f32 bits): what unmuting restores.
+static VIDEO_LAST_NONZERO: AtomicU32 = AtomicU32::new(0.5f32.to_bits());
 /// Whether the internal video player is muted.
 static VIDEO_MUTED: AtomicBool = AtomicBool::new(false);
+/// Playback speed of the internal video player (f64 bits).
+static VIDEO_RATE: AtomicU64 = AtomicU64::new(1.0f64.to_bits());
 /// Column view widths (px, 0 = default), in [`ViewColumn`] order.
 static VIEW_COLUMN_W: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 /// The columns after Name, left to right.
@@ -285,15 +289,42 @@ pub(crate) fn stored_preview_width() -> Option<u16> {
         .filter(|&w| w != 0)
 }
 
+/// One wheel notch on the volume control, and the quietest volume unmuting restores.
+pub(crate) const VOLUME_STEP: f32 = 0.05;
+
 /// Volume the internal video player plays at (0 to 1).
 pub(crate) fn video_volume() -> f32 {
     f32::from_bits(VIDEO_VOLUME.load(Ordering::Relaxed)).clamp(0., 1.)
 }
 
-/// Sets the player's volume (0 to 1), kept for the next video too. Callers redraw.
+/// Sets the player's volume (0 to 1), kept for the next video too. Callers redraw. Rounding
+/// noise at either end snaps to 0 or 1, and a volume that can be heard is remembered for
+/// unmuting.
 pub(crate) fn set_video_volume(volume: f32) {
     if volume.is_finite() {
-        VIDEO_VOLUME.store(volume.clamp(0., 1.).to_bits(), Ordering::Relaxed);
+        let volume = if volume < 0.001 {
+            0.
+        } else if volume > 0.999 {
+            1.
+        } else {
+            volume
+        };
+        VIDEO_VOLUME.store(volume.to_bits(), Ordering::Relaxed);
+        if volume >= VOLUME_STEP {
+            set_video_last_nonzero(volume);
+        }
+    }
+}
+
+/// What unmuting restores: the last volume that could be heard, or 50% when none was set.
+pub(crate) fn video_last_nonzero() -> f32 {
+    f32::from_bits(VIDEO_LAST_NONZERO.load(Ordering::Relaxed)).clamp(VOLUME_STEP, 1.)
+}
+
+/// Remembers `volume` as the last one that could be heard.
+pub(crate) fn set_video_last_nonzero(volume: f32) {
+    if volume.is_finite() && volume > 0. {
+        VIDEO_LAST_NONZERO.store(volume.clamp(0., 1.).to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -305,6 +336,30 @@ pub(crate) fn video_muted() -> bool {
 /// Sets whether the player is muted, kept for the next video too. Callers redraw.
 pub(crate) fn set_video_muted(muted: bool) {
     VIDEO_MUTED.store(muted, Ordering::Relaxed);
+}
+
+/// The speeds the player may run at.
+pub(crate) const VIDEO_RATE_RANGE: (f64, f64) = (0.25, 4.0);
+
+/// Speed the internal video player runs at, as a multiple of normal (1 is normal).
+pub(crate) fn video_rate() -> f64 {
+    let rate = f64::from_bits(VIDEO_RATE.load(Ordering::Relaxed));
+    if rate.is_finite() {
+        rate.clamp(VIDEO_RATE_RANGE.0, VIDEO_RATE_RANGE.1)
+    } else {
+        1.
+    }
+}
+
+/// Sets the player's speed, kept for the next video too (this session only, like the volume: it
+/// has no place in the settings file). Callers redraw.
+pub(crate) fn set_video_rate(rate: f64) {
+    if rate.is_finite() {
+        VIDEO_RATE.store(
+            rate.clamp(VIDEO_RATE_RANGE.0, VIDEO_RATE_RANGE.1).to_bits(),
+            Ordering::Relaxed,
+        );
+    }
 }
 
 /// The column view's resizable columns (the third one, the preview, takes what they leave).

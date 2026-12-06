@@ -35,8 +35,12 @@ pub(crate) enum VideoEvent {
     Ready(VideoMeta),
     State { playing: bool, ended: bool, position_ms: u64 },
     Frame { image: Arc<gpui::RenderImage>, position_ms: u64 },
+    /// The speed the engine settled on: the only source the controls show.
+    Rate(f64),
     Error(String),
 }
+
+// VideoCommand also has `SetRate(f64)`; VideoOpenOptions also has `rate: f64`.
 
 // crates/app/src/slider.rs
 pub(crate) type OnRelease = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -97,9 +101,41 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   `Ready` clamps the remembered spot against the real `duration_ms` too (the file may have shrunk).
 - **Generation guard**: `AppEvent::VideoStarted { generation, path, player }`; a stale generation
   or path closes the new player immediately and drops frames with `drop_image_later`.
-- **Prefs**: `crate::prefs::video_volume` (`AtomicU32` f32 bits, default 1.0) and `video_muted`
-  (`AtomicBool`, default false) are session-scoped (no settings.json persistence); they are read
-  at open time and applied live via `VideoCommand::{SetVolume,SetMuted}`.
+- **Prefs**: `crate::prefs::video_volume` (`AtomicU32` f32 bits, default 1.0), `video_muted`
+  (`AtomicBool`, default false), `video_last_nonzero` (`AtomicU32` f32 bits, default 0.5) and
+  `video_rate` (`AtomicU64` f64 bits, default 1.0, clamped to `VIDEO_RATE_RANGE` 0.25–4.0) are
+  session-scoped (no settings.json persistence); they are read at open time and applied live via
+  `VideoCommand::{SetVolume,SetMuted,SetRate}`. `set_video_volume` snaps below 0.1% to 0 and above
+  99.9% to 1, and every volume at or above `VOLUME_STEP` (5%, one wheel notch) is remembered as
+  `video_last_nonzero`: unmuting (`toggle_video_mute`, the M key and the speaker) restores it,
+  whether the silence came from a mute or from a drag to 0. A volume of 0 without a mute is not
+  the mute icon: it shows the speaker with no waves and restores the same way.
+- **Playback speed**: the host applies `Command::Open.rate` right after `Load` (a speed set
+  before the load is reset to 1× by it; opened still, it still lands before the first `Play`; a
+  speed the engine refuses logs and leaves the engine's own — never fatal). Media Foundation
+  reports 1× as the session starts when a pending speed meets `Play` while playing at the speed
+  asked for, and never corrects the report: on `PLAYING` the host re-asks for the remembered
+  speed unless `GetPlaybackRate()` already agrees, which yields the true `Rate` echo. The engine
+  is the only truth for the controls: `MF_MEDIA_ENGINE_EVENT_RATECHANGE` (and one report right
+  after `Ready`) is mapped to `Event::Rate`/`VideoEvent::Rate`, and `VideoView.rate` (seeded from
+  the prefs at `VideoView::new`) moves only on that event — the chip and the menu check never
+  show an optimistic value. A speed chosen while the host is still opening (`VideoSession.rate`
+  differs from `prefs::video_rate()`) is re-sent at `Ready`, before `Seek`/`Play`, so the first
+  frame never plays at the old speed. Not promised: pitch-preserving time-stretch; Media
+  Foundation's own audio behavior at rates other than 1.0 applies.
+- **Speed menu**: right-clicking the picture (`ql-video` stage's `on_mouse_down(Right)`, after
+  the `Unsupported` early return) or clicking the `ql-video-rate-chip` opens a `RateMenu`
+  (`ControlsState.menu`) at the click: a `popup::Single` window (like the text boxes' edit menu)
+  with six rows `RATE_PRESETS` (0.5/0.75/1/1.25/1.5/2, labelled by `format_rate`, `×` = U+00D7)
+  found by `debug_selector ql-video-rate-<number>`, checked against `VideoView.rate` within
+  `RATE_EPS`. A full-window scrim (priority `RATE_MENU_PRIORITY = 10`, over Quick Look's veil)
+  closes it on a left or right press; `Explorer::escape` closes the menu first and leaves Quick
+  Look open. While the menu is open `controls_are_busy()` is true, so the bar does not fade;
+  closing restarts the linger countdown when the pointer is off the card. `stop_video_session`
+  and `set_preview` close the menu with the player. The chip always shows the current speed
+  (1× included) and `video_controls_size()` includes its `scaled_px(56.)` width plus an `s_2`
+  gap — enough for its widest label (`0.75×`, `1.25×`), since the bar's width is fixed before
+  it is laid out.
 - **Deferred seek**: the seek slider scrubs UI state while dragging; the seek command is sent
   only from `slider_with_release`'s release callback (`flush_video_seek`). Keep `slider()` for
   sliders that act on every tick.
@@ -124,6 +160,25 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   (`pill_on`), letting a little of the picture through; the other pills keep `pill()`.
   **Portrait cards opt out**: the bar sits in the strip under the picture, always drawn, not
   draggable.
+- **Volume panel**: the bar has no volume slider (it cost 72 px of width); `ql-video-volume`
+  wraps the speaker (`ghost_button` `ql-video-mute`) and, while open or fading, an absolutely
+  placed panel (`ql-video-volume-panel`, `scaled_px(28.)` wide) `s_6` above it — or `s_6` below
+  it when the bar's top is within `volume_panel_room()` of the stage's top, since the card clips
+  overflow; a portrait strip always opens upward. The panel holds a percentage line
+  (`ql-video-volume-pct`, shown only while the slider is held) and the vertical
+  `slider::volume_slider` (`ql-video-volume-slider`: 0 at the bottom, 1 at the top, press to
+  jump, 3 px track, thumb 10 px → 12 px while held). `ControlsState.volume` is a `VolumePanel`:
+  hovering the speaker opens it after `VOLUME_OPEN_DELAY` (120 ms); leaving both parts starts
+  `VOLUME_CLOSE_DELAY` (250 ms), cancelled by `video_volume_drag` or by coming back over either
+  part; the close is `motion::leave` (an inert ghost for `EXIT`, then `closing` false), the open
+  is `motion::appear`, both nudged toward or away from the speaker. Reopening during the ghost,
+  `begin_hiding_controls` and `stop_video_session` reset the state (dropping the tasks cancels
+  them). The wheel over either part is `VOLUME_STEP` per notch (pixel wheels accumulate in
+  `VolumePanel.wheel`) and stops propagation. The icon's waves follow the volume (`Volume` at
+  ≥50%, `VolumeLow` below it, `VolumeOff` at 0, `VolumeMute` while muted); a click follows
+  `toggle_video_mute`: audible → remember the volume and `SetMuted(true)`; muted or 0 →
+  `SetVolume(video_last_nonzero)`, then `SetMuted(false)` only if it was muted. No keyboard
+  volume keys: Up/Down stay with the list, and M keeps its global meaning.
 
 ### 4. Validation & Error Matrix
 
@@ -143,6 +198,11 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | pointer off the card while paused / dragging | controls stay                                           |
 | bar dragged past the stage's edge         | clamped to the room (`s_8` inside the stage)                  |
 | double click on the bar's empty space     | back to bottom center, `video_controls_pos = None`            |
+| volume dragged to 0                       | volume 0, unmuted, `VolumeOff`; the speaker restores `video_last_nonzero` |
+| pointer off the speaker and the panel 250 ms | the panel closes; a held slider or a mute click never closes it |
+| bar near the stage's top                  | the volume panel opens below the speaker instead              |
+| `SetPlaybackRate` refused or corrected    | plays at the engine's speed; the `Rate` report shows it       |
+| speed menu open + Esc                     | the menu closes; Quick Look stays (a second Esc closes it)    |
 
 ### 5. Good/Base/Bad Cases
 
@@ -162,7 +222,7 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | `tests_preview_video::quick_look_starts_a_player_for_the_video` | one open recorded, `autoplay == false` (opened still), prefs carried, FakeShell on background thread |
 | `tests_preview_video::a_video_resumes_where_it_stopped` / `a_finished_video_starts_over` / `a_barely_started_video_starts_over` / `stepping_away_records_the_position` / `a_spot_past_the_end_of_a_shorter_file_is_ignored` | `Ready` answered `[Seek(60_000), Play]` vs `[Play]`; 95%/3 s rules; a step away records; the real duration clamps the spot |
 | `video_positions::tests::*` | key folding + remote refusal; 3 s / 95% / `ended` forget (and drop a stale entry); 500-item LRU; round-trip, BOM, bad JSON, foreign `version`, save→load |
-| `p_and_k_play_and_pause_the_video` / `m_toggles_the_mute...` | `VideoCommand::Play/Pause/SetMuted` order; case-insensitive keys |
+| `p_and_k_play_and_pause_the_video` / `m_toggles_the_mute...` | `VideoCommand::Play/Pause` order; M mutes with `SetMuted(true)` and restores with `SetVolume(last)`, then `SetMuted(false)`; case-insensitive keys |
 | `arrow_keys_seek_within_the_video` | `Seek` clamped to `[0, duration]`; cursor unchanged |
 | `closing_quick_look_stops_the_player_at_once` / `switching_items_stops_the_played_video` | `close` observed once; stale frames dropped later |
 | `a_damaged_video_falls_back_to_its_icon` / `a_player_that_cannot_start_is_not_retried` | `Unsupported`/icon fallback; no second open |
@@ -174,7 +234,19 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | `tests_preview_video::the_controls_fade_when_the_pointer_leaves` / `paused_video_keeps_its_controls` / `dragging_the_seek_bar_keeps_the_controls` / `a_key_brings_the_controls_back` | linger then gone; pause / a real hold on the seek bar / a key keep or bring them back |
 | `video_host::tests::a_windows_path_becomes_a_file_url` | CJK path stays raw in the URL (no UTF-8 percent escapes); `%`/`#`/space still escaped |
 | `tests_preview_video::the_controls_can_be_dragged_out_of_the_way` / `a_dragged_bar_stays_inside_the_stage` / `a_dragged_bar_stays_where_it_was_put` / `a_double_click_puts_the_bar_back` / `a_portrait_video_keeps_its_controls` | the fixed size is the drawn size; the handle drags, clamps to the room, is remembered across close/open, resets on a double click; portrait never fades |
+| `tests_preview_video::hovering_the_speaker_opens_the_volume_panel_above_it` / `dragging_the_volume_slider_keeps_the_panel_open` / `the_volume_panel_drops_below_a_bar_at_the_stages_top` | 120 ms hover opens a 28 px panel 6 px from the speaker (centered, above it), leaving closes after 250 ms + fade, a held slider survives the linger, a bar at the stage's top makes the panel drop below |
+| `tests_preview_video::clicking_the_speaker_mutes_and_restores_the_volume` / `dragging_to_zero_and_clicking_brings_the_volume_back` / `wheel_on_the_speaker_turns_the_volume_by_five_percent` | `SetMuted(true)` then `SetVolume(last)` + `SetMuted(false)`; 0 is silence without a mute and the speaker restores the last audible volume; one wheel notch is 5% |
 | `settings::tests::video_controls_pos_round_trips` | `Some([500, 1000])` through save/load and export; a file from before has `None` |
+| `video_host::tests::set_rate_round_trips` | `Command::SetRate` / `Event::Rate` / `Open.rate` serde round-trip |
+| `tests_preview_video::right_click_shows_the_speed_menu` | six rows, current speed checked, right-click on the picture opens a popup window of its own |
+| `tests_preview_video::choosing_a_speed_sends_it_and_is_kept` | `SetRate` sent, prefs kept, menu closed, chip moves only on `VideoEvent::Rate`, next open carries `options.rate` |
+| `tests_preview_video::changing_speed_while_starting` | speed chosen before `Ready` precedes `Play` (at `Ready`, before Seek/Play) |
+| `tests_preview_video::rate_event_moves_check_and_chip` | the engine's report moves the chip and the menu check; prefs untouched |
+| `tests_preview_video::escape_closes_the_menu_first` | Esc closes the menu only; Quick Look and its player stay |
+| `tests_preview_video::a_press_beside_the_menu_closes_it` | the scrim (priority 10) takes the press over Quick Look's veil: the menu closes, the card stays, nothing plays or pauses |
+| `tests_preview_video::unsupported_video_has_no_speed_menu` | no popup, no rows over the notice |
+| `tests_preview_video::a_portrait_video_takes_a_speed` / `the_chip_opens_the_menu` | portrait picture right-click works, the chip sits in the strip and opens the menu without playing/pausing |
+| `explorer_preview::rate_tests::*` | `format_rate` labels 0.5×–2×, engine-tweaked floats read as the chosen speed |
 
 ### 7. Wrong vs Correct
 

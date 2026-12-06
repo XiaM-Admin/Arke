@@ -9432,6 +9432,14 @@ preview.video_unsupported:
   es: Este formato de vídeo no se puede reproducir internamente
   pt-BR: Este formato de vídeo não pode ser reproduzido internamente
   ja: この動画形式は内部で再生できません
+preview.video_speed:
+  en: Playback speed
+  zh-TW: 播放速度
+  zh-CN: 播放速度
+  de: Wiedergabegeschwindigkeit
+  es: Velocidad de reproducción
+  pt-BR: Velocidade de reprodução
+  ja: 再生速度
 preview.zoom_fit:
   en: Fit
   zh-TW: 符合視窗

@@ -824,6 +824,9 @@ pub(crate) struct VideoOpenOptions {
     /// 0 to 1, from the last time the user set it.
     pub(crate) volume: f32,
     pub(crate) muted: bool,
+    /// Speed to play at (1 is normal), from the last time the user set it: a new video opens at
+    /// the speed the one before was left at.
+    pub(crate) rate: f64,
 }
 
 /// What the user asked a running player to do.
@@ -836,6 +839,9 @@ pub(crate) enum VideoCommand {
     /// 0 to 1.
     SetVolume(f32),
     SetMuted(bool),
+    /// Play at `rate` times normal speed. The engine may correct it, and reports what it settled
+    /// on with [`VideoEvent::Rate`].
+    SetRate(f64),
 }
 
 /// What a running player reports.
@@ -853,6 +859,9 @@ pub(crate) enum VideoEvent {
         image: Arc<gpui::RenderImage>,
         position_ms: u64,
     },
+    /// The speed the engine is playing at now: the one it settled on, which may differ a little
+    /// from the one asked for. The only source of the speed the controls show.
+    Rate(f64),
     /// Playback stopped for good; `reason` says why.
     Error(String),
 }

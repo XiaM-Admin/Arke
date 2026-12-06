@@ -28,10 +28,10 @@ use windows::Win32::Media::MediaFoundation::{
     IMFMediaEngineClassFactory, IMFMediaEngineNotify, MF_MEDIA_ENGINE_CALLBACK,
     MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT, MF_MEDIA_ENGINE_EVENT_DURATIONCHANGE,
     MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR, MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA,
-    MF_MEDIA_ENGINE_EVENT_PAUSE, MF_MEDIA_ENGINE_EVENT_PLAYING, MF_MEDIA_ENGINE_EVENT_SEEKED,
-    MF_MEDIA_ENGINE_EVENT_TIMEUPDATE, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION,
-    MFCreateAttributes, MFCreateDXGIDeviceManager, MFSTARTUP_FULL, MFShutdown, MFStartup,
-    MFVideoFormat_ARGB32,
+    MF_MEDIA_ENGINE_EVENT_PAUSE, MF_MEDIA_ENGINE_EVENT_PLAYING, MF_MEDIA_ENGINE_EVENT_RATECHANGE,
+    MF_MEDIA_ENGINE_EVENT_SEEKED, MF_MEDIA_ENGINE_EVENT_TIMEUPDATE,
+    MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION, MFCreateAttributes, MFCreateDXGIDeviceManager,
+    MFSTARTUP_FULL, MFShutdown, MFStartup, MFVideoFormat_ARGB32,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -44,6 +44,8 @@ use crate::video_host::{Command, Event, MappedFrames, file_url, fit_size};
 const FRAME: Duration = Duration::from_millis(33);
 /// How often the position goes to the UI while playing, for the progress bar.
 const STATE: Duration = Duration::from_millis(250);
+/// Two speeds closer than this are the same one (the engine reports floats).
+const RATE_EPS: f64 = 0.001;
 
 /// COM and Media Foundation for the thread that plays.
 struct Com {
@@ -133,6 +135,8 @@ pub(crate) struct Player {
     ready: bool,
     playing: bool,
     ended: bool,
+    /// The speed last asked for (the open options, a `SetRate`): playback keeps the engine at it.
+    requested: f64,
     last_publish: Option<Instant>,
     last_state: Instant,
     /// Released last: the engine and the device go first (field order).
@@ -144,6 +148,7 @@ impl Player {
         path: &Path,
         max_w: u32,
         max_h: u32,
+        rate: f64,
         volume: f32,
         muted: bool,
         frames: MappedFrames,
@@ -191,6 +196,13 @@ impl Player {
             let url = windows::core::BSTR::from(file_url(path));
             engine.SetSource(&url).map_err(|e| format!("source: {e}"))?;
             engine.Load().map_err(|e| format!("load: {e}"))?;
+            // After Load: the load resets a speed set before it back to 1×. Opening still means
+            // this lands before the first Play, so playback never starts at normal speed and
+            // jumps. A speed the engine won't take leaves it at its own, which the Rate report
+            // after Ready makes plain.
+            if let Err(err) = engine.SetPlaybackRate(rate) {
+                log::info!("the video plays at the engine's own speed: {err}");
+            }
             Ok(Self {
                 engine,
                 _manager: manager,
@@ -206,6 +218,7 @@ impl Player {
                 ready: false,
                 playing: false,
                 ended: false,
+                requested: rate,
                 last_publish: None,
                 last_state: Instant::now(),
                 _com: com,
@@ -233,6 +246,10 @@ impl Player {
                 }
                 Command::SetMuted { muted } => {
                     let _ = self.engine.SetMuted(muted);
+                }
+                Command::SetRate { rate } => {
+                    self.requested = rate;
+                    let _ = self.engine.SetPlaybackRate(rate);
                 }
             }
         }
@@ -265,6 +282,18 @@ impl Player {
         } else if event == MF_MEDIA_ENGINE_EVENT_PLAYING {
             self.playing = true;
             self.ended = false;
+            // Media Foundation reports 1× as the session starts when a speed set while loading
+            // meets Play: it plays at the speed asked for, but the report stays at 1× and a
+            // second Rate event never comes. Ask again so the engine's own number — the one the
+            // controls show — tells the truth. A speed the engine refuses keeps failing here,
+            // harmlessly, and the report keeps saying what it really plays at.
+            // SAFETY: the engine is alive for as long as the player.
+            unsafe {
+                let rate = self.engine.GetPlaybackRate();
+                if (rate - self.requested).abs() > RATE_EPS {
+                    let _ = self.engine.SetPlaybackRate(self.requested);
+                }
+            }
             self.emit_state(emit);
         } else if event == MF_MEDIA_ENGINE_EVENT_PAUSE {
             self.playing = false;
@@ -280,6 +309,12 @@ impl Player {
         } else if event == MF_MEDIA_ENGINE_EVENT_SEEKED || event == MF_MEDIA_ENGINE_EVENT_TIMEUPDATE
         {
             self.emit_state(emit);
+        } else if event == MF_MEDIA_ENGINE_EVENT_RATECHANGE {
+            // What the engine settled on, which is what the controls show: a speed it refused or
+            // corrected never reaches the UI as the one asked for.
+            // SAFETY: the engine is alive for as long as the player.
+            let rate = unsafe { self.engine.GetPlaybackRate() };
+            emit(Event::Rate { rate });
         }
     }
 
@@ -329,6 +364,11 @@ impl Player {
             height,
             has_audio,
         });
+        // The speed the file opened at, so the controls show the engine's own from the start (a
+        // speed set before the load takes effect only now).
+        // SAFETY: the engine is alive for as long as the player.
+        let rate = unsafe { self.engine.GetPlaybackRate() };
+        emit(Event::Rate { rate });
     }
 
     fn create_texture(

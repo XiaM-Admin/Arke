@@ -5,7 +5,8 @@ use super::*;
 use crate::explorer::{PreviewBody, VideoUiState};
 use crate::shell::{VideoCommand, VideoEvent, VideoMeta};
 use gpui::{
-    Bounds, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, RenderImage, point, px,
+    Bounds, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, RenderImage, ScrollDelta,
+    ScrollEvent, point, px,
 };
 
 /// The video volume and mute are shared by the whole process (tests run side by side): the tests
@@ -335,29 +336,39 @@ fn p_and_k_play_and_pause_the_video(cx: &mut TestAppContext) {
     );
 }
 
-/// M mutes and unmutes, the player is told, and the choice is kept for the videos after.
+/// M mutes, remembering the volume; pressing it again brings that volume back unmuted, and the
+/// choice is kept for the videos after.
 #[gpui::test]
 fn m_toggles_the_mute_the_next_video_inherits(cx: &mut TestAppContext) {
     let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_volume(0.7);
+    crate::prefs::set_video_muted(false);
     let (view, cx, shell) = playing_with_typeahead_decoys(cx);
-    let before = crate::prefs::video_muted();
     cx.simulate_keystrokes("m");
-    assert_eq!(crate::prefs::video_muted(), !before);
-    assert_eq!(shell.video_commands(), [VideoCommand::SetMuted(!before)]);
+    assert!(crate::prefs::video_muted());
+    assert_eq!(shell.video_commands(), [VideoCommand::SetMuted(true)]);
     assert_eq!(
         view.update(cx, |v, _| selected_name(v)),
         Some(String::from("clip.mp4")),
         "the key is not typeahead"
     );
     cx.simulate_keystrokes("M");
-    assert_eq!(crate::prefs::video_muted(), before);
+    assert!(!crate::prefs::video_muted());
+    assert!(
+        (crate::prefs::video_volume() - 0.7).abs() < 1e-6,
+        "the volume it was muted at comes back"
+    );
     assert_eq!(
         shell.video_commands(),
         [
-            VideoCommand::SetMuted(!before),
-            VideoCommand::SetMuted(before),
+            VideoCommand::SetMuted(true),
+            VideoCommand::SetVolume(0.7),
+            VideoCommand::SetMuted(false),
         ]
     );
+    // Back to what the other tests expect.
+    crate::prefs::set_video_volume(1.0);
+    crate::prefs::set_video_muted(false);
 }
 
 /// ← and → seek five seconds at a time within the video, stopping at its ends, and never move the
@@ -1450,5 +1461,633 @@ fn a_portrait_video_keeps_its_controls(cx: &mut TestAppContext) {
     assert!(
         cx.debug_bounds("ql-video-controls").is_some(),
         "and the controls in it"
+    );
+}
+
+// ───────────────────────── Speed ─────────────────────────
+
+/// The speeds the menu lists, in order, and the name each row is found by.
+const SPEEDS: [(f64, &str); 6] = [
+    (0.5, "0.5"),
+    (0.75, "0.75"),
+    (1.0, "1"),
+    (1.25, "1.25"),
+    (1.5, "1.5"),
+    (2.0, "2"),
+];
+
+/// A speed as the chip and the menu show it ("1.5×").
+fn speed_text(rate: f64) -> String {
+    format!("{rate}\u{d7}")
+}
+
+/// A right-click on Quick Look's picture: a portrait card's own picture box, else the stage.
+fn right_click_picture(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let picture = cx
+        .debug_bounds("ql-video-picture")
+        .or_else(|| cx.debug_bounds("ql-video"))
+        .expect("the picture");
+    let at = picture.center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// The speed menu's window, drawn: it is a window of its own, as the text boxes' menus are.
+fn speed_menu(cx: &mut VisualTestContext) -> VisualTestContext {
+    let popups = cx.update(|_, cx| crate::popup::open_popups(cx));
+    assert_eq!(popups.len(), 1, "the speed menu is a window of its own");
+    let mut menu = VisualTestContext::from_window(popups[0].into(), &cx.cx);
+    menu.update(|window, _| window.refresh());
+    menu.run_until_parked();
+    menu
+}
+
+/// Where the menu draws the row of the speed named `label` (`0.5`, `1`, `1.5` …).
+fn speed_row(menu: &mut VisualTestContext, label: &str) -> Bounds<Pixels> {
+    let selector: &'static str = Box::leak(format!("ql-video-rate-{label}").into_boxed_str());
+    menu.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("no row for speed {label}"))
+}
+
+/// Picks the speed named `label` from the open menu.
+fn choose_speed(label: &str, cx: &mut VisualTestContext) {
+    let mut menu = speed_menu(cx);
+    let row = speed_row(&mut menu, label);
+    menu.simulate_click(row.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// A right-click on the picture opens the speed menu: every speed, the one playing checked, each
+/// row drawn in a window of its own.
+#[gpui::test]
+fn right_click_shows_the_speed_menu(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_rate(1.0);
+    let (view, cx, shell) = playing("clip.mp4", cx);
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+
+    right_click_picture(cx);
+    let rows = view
+        .update(cx, |v, _| v.video_rate_menu_rows_for_test())
+        .expect("the speed menu is open");
+    let expected: Vec<(f64, bool)> = SPEEDS
+        .iter()
+        .map(|(speed, _)| (*speed, (*speed - 1.0).abs() < 0.005))
+        .collect();
+    assert_eq!(rows, expected, "six speeds, the one playing checked");
+    let mut menu = speed_menu(cx);
+    for (_, label) in SPEEDS {
+        speed_row(&mut menu, label);
+    }
+    crate::prefs::set_video_rate(1.0);
+}
+
+/// Choosing a speed sends it to the player and keeps it for the next video; the chip shows what
+/// the player reports, not what was asked for.
+#[gpui::test]
+fn choosing_a_speed_sends_it_and_is_kept(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_rate(1.0);
+    let (view, cx, shell) = folder(vec![file("a.mp4", 4096), file("b.mp4", 4096)], cx);
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "the player", |v| {
+        v.video_player_ready_for_test() && video_state(v).is_some()
+    });
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    assert_eq!(
+        view.update(cx, |v, _| v.video_rate_chip_text_for_test()),
+        speed_text(1.0),
+        "the chip shows the speed it opened at"
+    );
+    shell.clear_video_commands();
+
+    right_click_picture(cx);
+    choose_speed("1.5", cx);
+    assert_eq!(shell.video_commands(), [VideoCommand::SetRate(1.5)]);
+    assert!(
+        (crate::prefs::video_rate() - 1.5).abs() < 0.005,
+        "kept for the next video"
+    );
+    assert!(
+        view.update(cx, |v, _| v.video_rate_menu_rows_for_test())
+            .is_none(),
+        "choosing closes the menu"
+    );
+    assert!(
+        cx.update(|_, cx| crate::popup::open_popups(cx)).is_empty(),
+        "and takes its window with it"
+    );
+
+    // Only the player's own report moves the chip.
+    assert_eq!(
+        view.update(cx, |v, _| v.video_rate_chip_text_for_test()),
+        speed_text(1.0),
+        "still the speed it reported"
+    );
+    shell.send_video(VideoEvent::Rate(1.5));
+    wait_until(cx, &view, "the speed the player reports", |v| {
+        v.video_rate_chip_text_for_test() == speed_text(1.5)
+    });
+
+    // The next video opens at the speed this one was left at.
+    cx.simulate_keystrokes("down");
+    wait_until(cx, &view, "the next player", |_| {
+        shell.video_opens.lock().len() == 2
+    });
+    let (_, options) = shell.video_opens.lock()[1].clone();
+    assert!(
+        (options.rate - 1.5).abs() < 0.005,
+        "opened at the speed last chosen: {options:?}"
+    );
+    crate::prefs::set_video_rate(1.0);
+}
+
+/// A speed chosen before the player is ready goes first: the video never plays a moment at the
+/// speed it was opened at.
+#[gpui::test]
+fn changing_speed_while_starting(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_rate(1.0);
+    let (view, cx, shell) = playing("clip.mp4", cx);
+    assert_eq!(
+        view.update(cx, |v, _| video_state(v)),
+        Some(VideoUiState::Starting),
+        "nothing reported yet"
+    );
+
+    right_click_picture(cx);
+    choose_speed("2", cx);
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::SetRate(2.0)],
+        "sent at once, before the file is ready"
+    );
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::SetRate(2.0), VideoCommand::Play],
+        "the speed is set before playback starts"
+    );
+    crate::prefs::set_video_rate(1.0);
+}
+
+/// The engine is the only source of the speed on screen: its report moves the chip and the menu's
+/// check, whatever was asked for.
+#[gpui::test]
+fn rate_event_moves_check_and_chip(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_rate(1.0);
+    let (view, cx, shell) = playing("clip.mp4", cx);
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    shell.send_video(VideoEvent::Rate(0.75));
+    wait_until(cx, &view, "the speed the player reports", |v| {
+        v.video_rate_chip_text_for_test() == speed_text(0.75)
+    });
+    assert!(
+        (crate::prefs::video_rate() - 1.0).abs() < 0.005,
+        "no speed was chosen: the report alone moved it"
+    );
+    // The bar's width is fixed before it is laid out, so the chip's widest label must fit it.
+    let bar = controls_bounds(cx).expect("the controls");
+    let chip = cx.debug_bounds("ql-video-rate-chip").expect("the chip");
+    assert!(
+        chip.right() <= bar.right(),
+        "0.75× fits the fixed bar: {chip:?} in {bar:?}"
+    );
+
+    right_click_picture(cx);
+    let rows = view
+        .update(cx, |v, _| v.video_rate_menu_rows_for_test())
+        .expect("the speed menu is open");
+    let checked: Vec<f64> = rows.iter().filter(|(_, on)| *on).map(|(r, _)| *r).collect();
+    assert_eq!(checked, [0.75], "the speed playing is the one checked");
+    crate::prefs::set_video_rate(1.0);
+}
+
+/// A press beside the menu closes it and nothing else: the scrim is over Quick Look's veil, so the
+/// card stays and the picture is neither played nor paused.
+#[gpui::test]
+fn a_press_beside_the_menu_closes_it(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_rate(1.0);
+    let (view, cx, shell) = playing("clip.mp4", cx);
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    right_click_picture(cx);
+    assert!(
+        view.update(cx, |v, _| v.video_rate_menu_rows_for_test())
+            .is_some(),
+        "the menu is open"
+    );
+    shell.clear_video_commands();
+
+    // A corner of the window: over the scrim, well outside the menu's own window.
+    cx.simulate_click(point(px(8.), px(8.)), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        view.update(cx, |v, _| v.video_rate_menu_rows_for_test())
+            .is_none(),
+        "a press outside closes the menu"
+    );
+    assert!(
+        view.update(cx, |v, _| v.quick_look),
+        "Quick Look stays, even though the press went over its veil"
+    );
+    assert!(
+        shell.video_commands().is_empty(),
+        "no play or pause: {:?}",
+        shell.video_commands()
+    );
+    crate::prefs::set_video_rate(1.0);
+}
+
+/// Esc closes the menu and leaves Quick Look open; the next Esc closes Quick Look.
+#[gpui::test]
+fn escape_closes_the_menu_first(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_rate(1.0);
+    let (view, cx, shell) = playing("clip.mp4", cx);
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    right_click_picture(cx);
+    assert!(
+        view.update(cx, |v, _| v.video_rate_menu_rows_for_test())
+            .is_some(),
+        "the menu is open"
+    );
+
+    cx.simulate_keystrokes("escape");
+    assert!(
+        view.update(cx, |v, _| v.video_rate_menu_rows_for_test())
+            .is_none(),
+        "Esc closes the menu"
+    );
+    assert!(view.update(cx, |v, _| v.quick_look), "Quick Look stays");
+    assert!(
+        view.update(cx, |v, _| v.video_session.is_some()),
+        "and its player too"
+    );
+
+    cx.simulate_keystrokes("escape");
+    assert!(
+        !view.update(cx, |v, _| v.quick_look),
+        "the next Esc closes Quick Look"
+    );
+    crate::prefs::set_video_rate(1.0);
+}
+
+/// A video that can't be played has no speeds to choose: the picture and its notice, no menu.
+#[gpui::test]
+fn unsupported_video_has_no_speed_menu(cx: &mut TestAppContext) {
+    let (view, cx, shell) = playing("clip.mp4", cx);
+    wait_until(cx, &view, "Windows' frame", |v| {
+        video_frames(v).is_some_and(|frames| frames.poster.is_some())
+    });
+    shell.send_video(VideoEvent::Error(String::from("no decoder")));
+    wait_until(cx, &view, "the notice", |v| {
+        video_state(v) == Some(VideoUiState::Unsupported)
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ql-video-unsupported").is_some(),
+        "the notice is over the picture"
+    );
+
+    right_click_picture(cx);
+    assert!(
+        cx.update(|_, cx| crate::popup::open_popups(cx)).is_empty(),
+        "no menu over a video that can't be played"
+    );
+    assert!(
+        view.update(cx, |v, _| v.video_rate_menu_rows_for_test())
+            .is_none()
+    );
+}
+
+/// A portrait video takes a speed too: its picture is the right-click target, and the chip sits
+/// in the strip under it.
+#[gpui::test]
+fn a_portrait_video_takes_a_speed(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_rate(1.0);
+    let (view, cx, shell) = playing("clip.mp4", cx);
+    shell.send_video(VideoEvent::Ready(portrait_meta(90_000)));
+    wait_until(cx, &view, "the portrait card", |v| {
+        video_meta(v).is_some_and(|m| m.height > m.width)
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ql-video-rate-chip").is_some(),
+        "the chip is in the strip's bar"
+    );
+
+    right_click_picture(cx);
+    assert!(
+        view.update(cx, |v, _| v.video_rate_menu_rows_for_test())
+            .is_some(),
+        "the menu opens over the tall card"
+    );
+    crate::prefs::set_video_rate(1.0);
+}
+
+/// The speed chip opens the same menu where it was clicked, and its press never reaches the
+/// picture: no play, no pause, no drag of the bar.
+#[gpui::test]
+fn the_chip_opens_the_menu(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_rate(1.0);
+    let (view, cx, shell) = playing("clip.mp4", cx);
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    shell.clear_video_commands();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let chip = cx
+        .debug_bounds("ql-video-rate-chip")
+        .expect("the speed chip");
+    let at = chip.center();
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(
+        view.update(cx, |v, _| v.video_rate_menu_rows_for_test())
+            .is_some(),
+        "the chip opens the menu"
+    );
+    assert!(
+        shell.video_commands().is_empty(),
+        "not a play or pause: {:?}",
+        shell.video_commands()
+    );
+    crate::prefs::set_video_rate(1.0);
+}
+
+// ───────────────────────── Volume ─────────────────────────
+
+/// The speaker's box on the drawn controls.
+fn speaker_bounds(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    cx.debug_bounds("ql-video-mute").expect("the speaker")
+}
+
+/// The volume panel's box, if it is drawn.
+fn volume_panel_bounds(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    cx.debug_bounds("ql-video-volume-panel")
+}
+
+/// The pointer onto the speaker and the wait for the panel to open.
+fn open_volume_panel(cx: &mut VisualTestContext) {
+    let at = speaker_bounds(cx).center();
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.executor()
+        .advance_clock(Duration::from_millis(120) + Duration::from_millis(40));
+    cx.run_until_parked();
+    assert!(volume_panel_bounds(cx).is_some(), "the panel opened");
+}
+
+/// Past the close delay and the fade.
+fn after_volume_close_delay(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(
+        Duration::from_millis(250) + crate::motion::EXIT + Duration::from_millis(60),
+    );
+    cx.run_until_parked();
+}
+
+/// Resting on the speaker opens a narrow panel right above it after a moment; off both, it
+/// lingers and goes, while the bar itself stays.
+#[gpui::test]
+fn hovering_the_speaker_opens_the_volume_panel_above_it(cx: &mut TestAppContext) {
+    let (_view, cx, _shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    let at = speaker_bounds(cx).center();
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    assert!(
+        volume_panel_bounds(cx).is_none(),
+        "not before the delay has passed"
+    );
+    cx.executor()
+        .advance_clock(Duration::from_millis(120) + Duration::from_millis(40));
+    cx.run_until_parked();
+    let panel = volume_panel_bounds(cx).expect("the panel after the delay");
+    let speaker = speaker_bounds(cx);
+    assert!(
+        (panel.center().x - speaker.center().x).abs() <= px(1.),
+        "centered on the speaker: {panel:?} over {speaker:?}"
+    );
+    let gap = speaker.top() - panel.bottom();
+    assert!(
+        (gap - crate::theme::s_6()).abs() <= px(1.),
+        "a small gap above the speaker: {gap:?}"
+    );
+    assert!(
+        panel.size.width >= crate::theme::scaled_px(24.)
+            && panel.size.width <= crate::theme::scaled_px(32.),
+        "a narrow hit area: {:?}",
+        panel.size
+    );
+
+    // Off the speaker and the panel: it lingers, then goes; the bar itself stays.
+    pointer_onto_card(cx);
+    assert!(volume_panel_bounds(cx).is_some(), "not at once: it lingers");
+    after_volume_close_delay(cx);
+    assert!(
+        volume_panel_bounds(cx).is_none(),
+        "gone after the delay, nothing over the picture"
+    );
+    assert!(controls_bounds(cx).is_some(), "the bar is still there");
+}
+
+/// A hold on the volume slider keeps the panel open even with the pointer carried off the card;
+/// let go and away, it closes.
+#[gpui::test]
+fn dragging_the_volume_slider_keeps_the_panel_open(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_volume(0.5);
+    crate::prefs::set_video_muted(false);
+    let (_view, cx, _shell) = controls_shown(cx);
+    open_volume_panel(cx);
+    let slider = cx
+        .debug_bounds("ql-video-volume-slider")
+        .expect("the volume slider");
+    let at = slider.center();
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let stage = cx.debug_bounds("ql-stage").expect("the stage");
+    let off = point(stage.origin.x - px(40.), stage.origin.y);
+    cx.simulate_mouse_move(off, Some(MouseButton::Left), Modifiers::none());
+    after_linger(cx);
+    assert!(
+        volume_panel_bounds(cx).is_some(),
+        "a hold on the volume slider keeps the panel"
+    );
+    cx.simulate_mouse_up(off, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    after_volume_close_delay(cx);
+    assert!(
+        volume_panel_bounds(cx).is_none(),
+        "let go and away: it closes"
+    );
+    crate::prefs::set_video_volume(1.0);
+}
+
+/// A click on the speaker mutes and keeps the volume for coming back; the next click brings that
+/// volume back unmuted.
+#[gpui::test]
+fn clicking_the_speaker_mutes_and_restores_the_volume(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_volume(0.7);
+    crate::prefs::set_video_muted(false);
+    let (_view, cx, shell) = controls_shown(cx);
+    shell.clear_video_commands();
+    let at = speaker_bounds(cx).center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    assert!(crate::prefs::video_muted(), "muted by the click");
+    assert!(
+        (crate::prefs::video_volume() - 0.7).abs() < 1e-6,
+        "the volume is kept for coming back"
+    );
+    assert_eq!(shell.video_commands(), [VideoCommand::SetMuted(true)]);
+
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    assert!(!crate::prefs::video_muted(), "unmuted by the next click");
+    assert!((crate::prefs::video_volume() - 0.7).abs() < 1e-6);
+    assert_eq!(
+        shell.video_commands(),
+        [
+            VideoCommand::SetMuted(true),
+            VideoCommand::SetVolume(0.7),
+            VideoCommand::SetMuted(false),
+        ]
+    );
+    crate::prefs::set_video_volume(1.0);
+    crate::prefs::set_video_muted(false);
+}
+
+/// Dragged to 0, the volume is silence but no mute; the speaker then brings the last volume back.
+#[gpui::test]
+fn dragging_to_zero_and_clicking_brings_the_volume_back(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_volume(0.7);
+    crate::prefs::set_video_muted(false);
+    let (_view, cx, shell) = controls_shown(cx);
+    open_volume_panel(cx);
+    let slider = cx
+        .debug_bounds("ql-video-volume-slider")
+        .expect("the volume slider");
+    let bottom = point(slider.center().x, slider.bottom() - px(2.));
+    cx.simulate_mouse_down(bottom, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(bottom, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(crate::prefs::video_volume(), 0., "dragged to silence");
+    assert!(
+        !crate::prefs::video_muted(),
+        "silence by the slider is not a mute"
+    );
+
+    shell.clear_video_commands();
+    let at = speaker_bounds(cx).center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        (crate::prefs::video_volume() - 0.7).abs() < 1e-6,
+        "the speaker brings the last volume back"
+    );
+    assert!(!crate::prefs::video_muted());
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::SetVolume(0.7)],
+        "no mute was on to lift"
+    );
+    crate::prefs::set_video_volume(1.0);
+}
+
+/// The wheel over the speaker turns the volume by one step a notch, up for louder.
+#[gpui::test]
+fn wheel_on_the_speaker_turns_the_volume_by_five_percent(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_volume(0.5);
+    crate::prefs::set_video_muted(false);
+    let (_view, cx, _shell) = controls_shown(cx);
+    let at = speaker_bounds(cx).center();
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let wheel = |cx: &mut VisualTestContext, lines: f32| {
+        cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Lines(point(0., lines)),
+            modifiers: Modifiers::none(),
+            ..ScrollEvent::default()
+        });
+        cx.run_until_parked();
+    };
+    wheel(cx, 1.);
+    assert!(
+        (crate::prefs::video_volume() - 0.55).abs() < 1e-6,
+        "one notch up: {}",
+        crate::prefs::video_volume()
+    );
+    wheel(cx, -1.);
+    assert!(
+        (crate::prefs::video_volume() - 0.5).abs() < 1e-6,
+        "one notch down: {}",
+        crate::prefs::video_volume()
+    );
+    crate::prefs::set_video_volume(1.0);
+}
+
+/// A bar dragged to the stage's top has no room above: the panel drops under the speaker instead.
+#[gpui::test]
+fn the_volume_panel_drops_below_a_bar_at_the_stages_top(cx: &mut TestAppContext) {
+    let (_view, cx, _shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    let before = controls_bounds(cx).expect("the controls");
+    let stage = cx.debug_bounds("ql-stage").expect("the stage");
+    let handle = point(
+        before.origin.x + crate::theme::h_ctl() + crate::theme::s_2() + px(2.),
+        before.origin.y + before.size.height / 2.,
+    );
+    cx.simulate_mouse_down(handle, MouseButton::Left, Modifiers::none());
+    let corner = stage.origin + point(px(1.), px(1.));
+    cx.simulate_mouse_move(corner, Some(MouseButton::Left), Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_up(corner, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    open_volume_panel(cx);
+    let speaker = speaker_bounds(cx);
+    let panel = volume_panel_bounds(cx).expect("the panel");
+    let gap = panel.top() - speaker.bottom();
+    assert!(
+        (gap - crate::theme::s_6()).abs() <= px(1.),
+        "the panel leaves downward: {panel:?} under {speaker:?}"
     );
 }

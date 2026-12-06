@@ -4050,6 +4050,10 @@ impl Explorer {
     /// Esc: clears the filter first, then the selection.
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
         self.cancel_typeahead();
+        // A menu over Quick Look closes first: the card stays, as a press beside a menu leaves it.
+        if self.close_video_rate_menu(cx) {
+            return;
+        }
         if self.close_view_options(cx) || self.close_sort_options(cx) {
             return;
         }

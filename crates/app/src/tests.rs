@@ -364,6 +364,13 @@ impl FakeShell {
     /// start is the host's old autoplay, not what the keys and bar do, so tests of those skip it.
     fn video_commands_after_start(&self) -> Vec<crate::shell::VideoCommand> {
         let mut commands = self.video_commands();
+        // A speed chosen while the host was still opening the file goes first, before the seek.
+        if matches!(
+            commands.first(),
+            Some(crate::shell::VideoCommand::SetRate(_))
+        ) {
+            commands.remove(0);
+        }
         if commands.first() == Some(&crate::shell::VideoCommand::Play) {
             commands.remove(0);
         } else if commands.len() >= 2
@@ -1420,6 +1427,7 @@ fn the_remote_shell_starts_a_local_video_player() {
         autoplay: true,
         volume: 1.,
         muted: false,
+        rate: 1.,
     };
     let local = shell.open_video_player(Path::new(r"C:\Videos\clip.mp4"), options);
     assert!(local.is_ok(), "a local video must reach the Windows shell");

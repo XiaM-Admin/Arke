@@ -72,6 +72,9 @@ pub(crate) enum Command {
         autoplay: bool,
         volume: f32,
         muted: bool,
+        /// Speed to play at (1 is normal), applied as soon as the file is loaded (a load resets a
+        /// speed set before it).
+        rate: f64,
         frames: String,
     },
     Play,
@@ -84,6 +87,9 @@ pub(crate) enum Command {
     },
     SetMuted {
         muted: bool,
+    },
+    SetRate {
+        rate: f64,
     },
     Close,
 }
@@ -106,6 +112,8 @@ pub(crate) enum Event {
     },
     /// A frame is in the shared buffer, published as sequence `seq`.
     Frame { seq: u64, position_ms: u64 },
+    /// The speed the engine plays at now (1 is normal), its own correction included.
+    Rate { rate: f64 },
     /// Playback stopped for good; `reason` says why.
     Error { reason: String },
 }
@@ -386,6 +394,7 @@ pub(crate) fn open(
         autoplay: options.autoplay,
         volume: options.volume,
         muted: options.muted,
+        rate: options.rate,
         frames: name,
     };
     let line = serde_json::to_string(&request)
@@ -447,6 +456,7 @@ impl VideoPlayerHandle for Session {
             VideoCommand::Seek(position_ms) => Command::Seek { position_ms },
             VideoCommand::SetVolume(volume) => Command::SetVolume { volume },
             VideoCommand::SetMuted(muted) => Command::SetMuted { muted },
+            VideoCommand::SetRate(rate) => Command::SetRate { rate },
         });
     }
 
@@ -523,6 +533,7 @@ fn start_reader(
                             None => true,
                         }
                     }
+                    Event::Rate { rate } => tx.send(VideoEvent::Rate(rate)).is_ok(),
                     Event::Error { reason } => tx.send(VideoEvent::Error(reason)).is_ok(),
                 };
                 if !keep_going {
@@ -630,6 +641,7 @@ pub(crate) fn run() {
         autoplay,
         volume,
         muted,
+        rate,
         frames,
     }) = rx.recv()
     else {
@@ -644,7 +656,7 @@ pub(crate) fn run() {
         );
         return;
     };
-    let mut player = match Player::open(&path, max_w, max_h, volume, muted, frames) {
+    let mut player = match Player::open(&path, max_w, max_h, rate, volume, muted, frames) {
         Ok(player) => player,
         Err(reason) => {
             send(&mut out, &Event::Error { reason });
@@ -712,6 +724,7 @@ mod fake {
             path: &Path,
             max_w: u32,
             max_h: u32,
+            _rate: f64,
             _volume: f32,
             _muted: bool,
             frames: MappedFrames,
@@ -755,7 +768,8 @@ mod fake {
                 Command::Open { .. }
                 | Command::Close
                 | Command::SetVolume { .. }
-                | Command::SetMuted { .. } => {}
+                | Command::SetMuted { .. }
+                | Command::SetRate { .. } => {}
                 Command::Play => {
                     if self.ended {
                         self.position_ms = 0;
@@ -865,6 +879,7 @@ pub(crate) mod tests {
             autoplay: true,
             volume: 1.0,
             muted: false,
+            rate: 1.0,
         }
     }
 
@@ -941,6 +956,38 @@ pub(crate) mod tests {
                 seq: 7,
                 position_ms: 210
             })
+        ));
+    }
+
+    /// A speed asked for reaches the host as its own command, and the speed it settled on comes
+    /// back as an event: the UI shows only what the engine reports.
+    #[test]
+    fn set_rate_round_trips() {
+        let line = serde_json::to_string(&Command::SetRate { rate: 1.5 }).expect("encoded");
+        assert!(matches!(
+            serde_json::from_str::<Command>(&line),
+            Ok(Command::SetRate { rate }) if (rate - 1.5).abs() < f64::EPSILON
+        ));
+        let line = serde_json::to_string(&Event::Rate { rate: 0.75 }).expect("encoded");
+        assert!(matches!(
+            serde_json::from_str::<Event>(&line),
+            Ok(Event::Rate { rate }) if (rate - 0.75).abs() < f64::EPSILON
+        ));
+        // The open carries the speed too, so a new video starts at the one last chosen.
+        let line = serde_json::to_string(&Command::Open {
+            path: PathBuf::from(r"C:\clips\holiday.mp4"),
+            max_w: 1920,
+            max_h: 1080,
+            autoplay: false,
+            volume: 1.,
+            muted: false,
+            rate: 2.,
+            frames: "arke-video".into(),
+        })
+        .expect("encoded");
+        assert!(matches!(
+            serde_json::from_str::<Command>(&line),
+            Ok(Command::Open { rate, .. }) if (rate - 2.).abs() < f64::EPSILON
         ));
     }
 

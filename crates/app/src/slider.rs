@@ -1,6 +1,7 @@
 //! Horizontal slider: a thin track, filled in the accent color up to a round knob. Press anywhere on
 //! it to jump there, drag to adjust; the value follows while dragging. Used by the background
-//! opacity setting and the icon size in the view options flyout.
+//! opacity setting and the icon size in the view options flyout. The vertical [`volume_slider`]
+//! is Quick Look's: a thin track growing upward from 0 at the bottom to 1 at the top.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -14,6 +15,12 @@ use crate::theme;
 
 const TRACK_H: f32 = 4.;
 const KNOB: f32 = 18.;
+
+/// The volume slider's track, its ring and the room the ring needs at either end.
+const VOLUME_TRACK_W: f32 = 3.;
+const VOLUME_RING: f32 = 10.;
+const VOLUME_RING_DRAG: f32 = 12.;
+const VOLUME_INSET: f32 = 6.;
 
 /// Called with the new position, 0 (left) to 1 (right), on press and while dragging.
 pub(crate) type OnSlide = Rc<dyn Fn(f32, &mut Window, &mut App)>;
@@ -110,5 +117,104 @@ pub(crate) fn slider_with_release(
         },
     )
     .h(crate::theme::scaled_px(24.))
+    .cursor_pointer()
+}
+
+/// Vertical volume slider: 0 at the bottom, 1 at the top, the accent fill running up from the
+/// bottom to the knob. Press to jump, drag to slide, the ring grows while it is held; `live`
+/// false draws it but ignores the pointer (the panel closing). Same contract as [`slider`]:
+/// `dragging` lives with the owner so a drag survives redraws, and `on_release` runs at the end.
+pub(crate) fn volume_slider(
+    fraction: f32,
+    live: bool,
+    dragging: Rc<Cell<bool>>,
+    on_slide: OnSlide,
+    on_release: OnRelease,
+) -> impl IntoElement + Styled {
+    let fraction = if fraction.is_finite() {
+        fraction.clamp(0., 1.)
+    } else {
+        0.
+    };
+    canvas(
+        |bounds, _, _| bounds,
+        move |_, bounds: Bounds<Pixels>, window, _| {
+            let middle = bounds.center().x;
+            let top = bounds.origin.y + px(VOLUME_INSET);
+            let bottom = bounds.origin.y + bounds.size.height - px(VOLUME_INSET);
+            let travel = (bottom - top).max(px(1.));
+            let track = Bounds::new(
+                point(middle - px(VOLUME_TRACK_W / 2.), top),
+                size(px(VOLUME_TRACK_W), travel),
+            );
+            window.paint_quad(
+                gpui::fill(track, theme::wash_strong()).corner_radii(px(VOLUME_TRACK_W / 2.)),
+            );
+            let knob_y = bottom - travel * fraction;
+            let filled = Bounds::new(
+                point(track.origin.x, knob_y),
+                size(px(VOLUME_TRACK_W), bottom - knob_y),
+            );
+            window.paint_quad(
+                gpui::fill(filled, theme::signal()).corner_radii(px(VOLUME_TRACK_W / 2.)),
+            );
+            let held = dragging.get();
+            let ring = px(if held { VOLUME_RING_DRAG } else { VOLUME_RING });
+            let outer = Bounds::new(
+                point(middle - ring / 2., knob_y - ring / 2.),
+                size(ring, ring),
+            );
+            window.paint_quad(
+                gpui::fill(outer, theme::overlay())
+                    .corner_radii(ring / 2.)
+                    .border_widths(px(1.))
+                    .border_color(theme::line_strong()),
+            );
+            let dot = px(if held { 6. } else { 5. });
+            let center = Bounds::new(point(middle - dot / 2., knob_y - dot / 2.), size(dot, dot));
+            window.paint_quad(gpui::fill(center, theme::signal()).corner_radii(dot / 2.));
+
+            if !live {
+                return;
+            }
+            let at = move |y: Pixels| ((bottom - y) / travel).clamp(0., 1.);
+            let (d, slide) = (Rc::clone(&dragging), Rc::clone(&on_slide));
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble
+                    || e.button != MouseButton::Left
+                    || !bounds.contains(&e.position)
+                {
+                    return;
+                }
+                cx.stop_propagation();
+                d.set(true);
+                slide(at(e.position.y), window, cx);
+                window.refresh();
+            });
+            let (d, slide) = (Rc::clone(&dragging), on_slide);
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || !d.get() {
+                    return;
+                }
+                if e.pressed_button == Some(MouseButton::Left) {
+                    cx.stop_propagation();
+                    slide(at(e.position.y), window, cx);
+                } else {
+                    d.set(false);
+                }
+                window.refresh();
+            });
+            let (d, release) = (dragging, on_release);
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && d.replace(false) {
+                    release(window, cx);
+                    cx.stop_propagation();
+                    window.refresh();
+                }
+            });
+        },
+    )
+    .w_full()
+    .h(crate::theme::scaled_px(88.))
     .cursor_pointer()
 }

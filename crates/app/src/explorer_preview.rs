@@ -50,8 +50,8 @@ use std::rc::Rc;
 use arke_core::exif::PhotoInfo;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, DispatchPhase, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, RenderImage, ScrollEvent, SharedString,
-    Window, anchored, canvas, deferred, div, img, point, prelude::*, px,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent,
+    SharedString, Window, anchored, canvas, deferred, div, img, point, prelude::*, px,
 };
 use rust_i18n::t;
 
@@ -342,18 +342,23 @@ pub(crate) struct VideoView {
     pub(crate) state: VideoUiState,
     /// Where playback is, in milliseconds.
     pub(crate) position_ms: u64,
+    /// The speed the player is running at, as it reported it: the controls and the speed menu show
+    /// this, never the speed asked for.
+    pub(crate) rate: f64,
     /// When the wait for the first frame began (the placeholder stays blank for a moment).
     since: std::time::Instant,
 }
 
 impl VideoView {
-    const fn new(poster: Option<Arc<RenderImage>>, since: std::time::Instant) -> Self {
+    fn new(poster: Option<Arc<RenderImage>>, since: std::time::Instant) -> Self {
         Self {
             poster,
             live: None,
             meta: None,
             state: VideoUiState::Starting,
             position_ms: 0,
+            // What the player was asked to open at; its own report takes over from there.
+            rate: crate::prefs::video_rate(),
             since,
         }
     }
@@ -391,6 +396,9 @@ pub(crate) struct VideoSession {
     path: PathBuf,
     /// `None` while the host is still starting.
     player: Option<Box<dyn VideoPlayerHandle>>,
+    /// The speed the file was opened at: a speed chosen while the host is still starting is sent
+    /// when `Ready` comes, if it differs from this.
+    rate: f64,
 }
 
 /// Whether Quick Look's video controls are on screen. They go over the picture, where subtitles
@@ -422,10 +430,70 @@ pub(crate) struct ControlsState {
     pub(crate) dragged: Option<(f32, f32)>,
     /// Where the bar was last drawn, for the drag to start from.
     placed: Point<Pixels>,
+    /// The speed menu, while it is open.
+    pub(crate) menu: Option<RateMenu>,
+    /// The volume panel above the speaker: open, or fading out.
+    pub(crate) volume: VolumePanel,
+}
+
+/// The volume panel above Quick Look's speaker icon: shown on a hover after a moment, kept by a
+/// drag, gone a moment after the pointer leaves it. Only the panel's presence is state here: the
+/// volume itself lives in `prefs`.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the panel and the pointer"
+)]
+#[derive(Default)]
+pub(crate) struct VolumePanel {
+    /// The panel is drawn and lives.
+    pub(crate) open: bool,
+    /// The panel is fading out; drawn as a ghost ([`crate::motion::leave`]) but inert.
+    pub(crate) closing: bool,
+    /// The pointer is over the speaker.
+    icon_hovered: bool,
+    /// The pointer is over the panel.
+    panel_hovered: bool,
+    /// The delay before the panel opens; the pointer leaving cancels it.
+    open_task: Option<gpui::Task<()>>,
+    /// The delay before the panel closes; coming back over either part cancels it.
+    close_task: Option<gpui::Task<()>>,
+    /// The fade out itself.
+    fade_task: Option<gpui::Task<()>>,
+    /// Wheel notches not yet a whole step (pixel wheels send fractions).
+    wheel: f32,
+}
+
+/// Quick Look's speed menu, opened by a right-click on the picture or by the speed chip. A menu
+/// level in a window of its own, as the text boxes' edit menu is (`popup.rs`).
+pub(crate) struct RateMenu {
+    /// Where it opened (the window's own pixels); turned into screen pixels when it is placed.
+    position: Point<Pixels>,
+    popup: crate::popup::Single,
+}
+
+/// The speeds the menu offers.
+const RATE_PRESETS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+/// Two speeds closer than this are the same one (the engine reports floats).
+const RATE_EPS: f64 = 0.005;
+
+/// A speed as a plain number: `0.5`, `1`, `1.25`. The menu's rows are found by it.
+fn format_speed(rate: f64) -> String {
+    let rate = (rate * 100.).round() / 100.;
+    format!("{rate}")
+}
+
+/// A speed as the menu and the chip show it: `0.5×`, `1×`, `1.25×`. `×` (U+00D7) is a symbol, not
+/// a CJK character, so it is written here as it is.
+fn format_rate(rate: f64) -> String {
+    format!("{}×", format_speed(rate))
 }
 
 /// How long the controls stay after the pointer leaves the card, a key or a slider release.
 const CONTROLS_LINGER: Duration = Duration::from_millis(1500);
+/// How long the pointer rests on the speaker before the volume panel opens.
+const VOLUME_OPEN_DELAY: Duration = Duration::from_millis(120);
+/// How long the pointer may be away from the speaker and the panel before it closes.
+const VOLUME_CLOSE_DELAY: Duration = Duration::from_millis(250);
 
 /// The page a turn leads to, or `None` at the ends (and for single pages).
 pub(crate) const fn turned(page: u32, pages: u32, turn: PageTurn) -> Option<u32> {
@@ -1346,10 +1414,12 @@ impl Explorer {
         self.stop_video_session(cx);
         self.video_gen += 1;
         let generation = self.video_gen;
+        let rate = crate::prefs::video_rate();
         self.video_session = Some(VideoSession {
             generation,
             path: path.clone(),
             player: None,
+            rate,
         });
         let (max_w, max_h) = self.video_frame_size();
         let options = VideoOpenOptions {
@@ -1360,6 +1430,8 @@ impl Explorer {
             autoplay: false,
             volume: crate::prefs::video_volume(),
             muted: crate::prefs::video_muted(),
+            // The speed the last video was left at: a new one opens at it, not at normal speed.
+            rate,
         };
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
@@ -1381,6 +1453,11 @@ impl Explorer {
         // A drag can end without its release when Quick Look closes; the next video starts clean.
         self.video_seek_drag.set(false);
         self.video_seek_target.set(None);
+        self.video_volume_drag.set(false);
+        // The volume panel (and the timers keeping it) belongs to the controls that are going.
+        self.video_controls.volume = VolumePanel::default();
+        // The speed menu is about the player that is going (another item may not be a video).
+        self.video_controls.menu = None;
         if let Some(mut session) = self.video_session.take()
             && let Some(mut player) = session.player.take()
         {
@@ -1538,7 +1615,18 @@ impl Explorer {
                 {
                     view.position_ms = p;
                 }
+                // The speed was changed while the host was still opening the file: send it now,
+                // before playback starts, so the video never runs at the speed it opened at.
+                let wanted = crate::prefs::video_rate();
+                let opened_at = self.video_session.as_ref().map_or(wanted, |s| s.rate);
+                let resend = (wanted - opened_at).abs() > RATE_EPS;
+                if resend && let Some(session) = self.video_session.as_mut() {
+                    session.rate = wanted;
+                }
                 if let Some(player) = self.video_player() {
+                    if resend {
+                        player.control(VideoCommand::SetRate(wanted));
+                    }
                     if let Some(p) = resume {
                         player.control(VideoCommand::Seek(p));
                     }
@@ -1585,6 +1673,11 @@ impl Explorer {
                 self.video_failed(&path, cx);
                 return false;
             }
+            VideoEvent::Rate(rate) => {
+                if let Some(view) = self.video_view(&path) {
+                    view.rate = rate;
+                }
+            }
         }
         cx.notify();
         true
@@ -1616,6 +1709,14 @@ impl Explorer {
         match self.preview.as_ref().map(|p| &p.body) {
             Some(PreviewBody::Video(view)) => Some(view.state),
             _ => None,
+        }
+    }
+
+    /// The speed the player on screen reported, or the one a video about to open will use.
+    fn current_video_rate(&self) -> f64 {
+        match self.preview.as_ref().map(|p| &p.body) {
+            Some(PreviewBody::Video(view)) => view.rate,
+            _ => crate::prefs::video_rate(),
         }
     }
 
@@ -1751,15 +1852,195 @@ impl Explorer {
         cx.notify();
     }
 
-    /// M: mute or unmute, kept for the next video too.
+    /// M, or a click on the speaker: silencing remembers the volume to come back to, and from
+    /// silence (a mute, or a volume dragged to 0) the speaker restores that volume and unmutes.
     pub(super) fn toggle_video_mute(&mut self, cx: &mut Context<Self>) {
-        let muted = !crate::prefs::video_muted();
-        crate::prefs::set_video_muted(muted);
-        if let Some(player) = self.video_player() {
-            player.control(VideoCommand::SetMuted(muted));
+        let muted = crate::prefs::video_muted();
+        let volume = crate::prefs::video_volume();
+        if muted || volume == 0. {
+            self.set_video_volume(crate::prefs::video_last_nonzero(), cx);
+            if muted {
+                crate::prefs::set_video_muted(false);
+                if let Some(player) = self.video_player() {
+                    player.control(VideoCommand::SetMuted(false));
+                }
+            }
+        } else {
+            crate::prefs::set_video_last_nonzero(volume);
+            crate::prefs::set_video_muted(true);
+            if let Some(player) = self.video_player() {
+                player.control(VideoCommand::SetMuted(true));
+            }
         }
         self.touch_controls(cx);
         cx.notify();
+    }
+
+    /// The pointer came onto or left the speaker: a moment on it opens the volume panel above,
+    /// a moment away from both closes it.
+    fn volume_icon_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.video_controls.volume.icon_hovered = hovered;
+        if hovered {
+            self.video_controls.volume.close_task = None;
+            self.video_controls.volume.fade_task = None;
+            if self.video_controls.volume.closing {
+                self.video_controls.volume.closing = false;
+                self.video_controls.volume.open = true;
+                cx.notify();
+            } else if !self.video_controls.volume.open
+                && self.video_controls.volume.open_task.is_none()
+            {
+                self.video_controls.volume.open_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(VOLUME_OPEN_DELAY).await;
+                    let _ = this.update(cx, |this, cx| {
+                        let volume = &mut this.video_controls.volume;
+                        volume.open_task = None;
+                        if volume.icon_hovered && !volume.open {
+                            volume.open = true;
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
+        } else {
+            self.video_controls.volume.open_task = None;
+            self.schedule_volume_close(cx);
+        }
+    }
+
+    /// The pointer came onto or left the panel: on it the close waits, off it the countdown runs.
+    fn volume_panel_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.video_controls.volume.panel_hovered = hovered;
+        if hovered {
+            self.video_controls.volume.close_task = None;
+            if self.video_controls.volume.closing {
+                self.video_controls.volume.closing = false;
+                self.video_controls.volume.open = true;
+                cx.notify();
+            }
+        } else {
+            self.schedule_volume_close(cx);
+        }
+    }
+
+    /// The close countdown starts unless the pointer is on the speaker or the panel, or the
+    /// slider is being held: a drag never closes the panel.
+    fn schedule_volume_close(&mut self, cx: &mut Context<Self>) {
+        let drag = self.video_volume_drag.get();
+        let volume = &mut self.video_controls.volume;
+        if volume.icon_hovered || volume.panel_hovered || drag || !volume.open {
+            return;
+        }
+        volume.close_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(VOLUME_CLOSE_DELAY).await;
+            let _ = this.update(cx, Self::begin_closing_volume_panel);
+        }));
+    }
+
+    /// The countdown ran out and nothing keeps the panel: it fades, or goes at once when motion
+    /// is off. While it fades the panel is a ghost that ignores the pointer.
+    fn begin_closing_volume_panel(&mut self, cx: &mut Context<Self>) {
+        let drag = self.video_volume_drag.get();
+        self.video_controls.volume.close_task = None;
+        if self.video_controls.volume.icon_hovered
+            || self.video_controls.volume.panel_hovered
+            || drag
+            || !self.video_controls.volume.open
+        {
+            return;
+        }
+        self.video_controls.volume.open = false;
+        if !crate::motion::enabled() {
+            self.video_controls.volume.closing = false;
+            cx.notify();
+            return;
+        }
+        self.video_controls.volume.closing = true;
+        cx.notify();
+        self.video_controls.volume.fade_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::motion::EXIT).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.video_controls.volume.closing {
+                    this.video_controls.volume.closing = false;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// The volume slider was let go of: the controls stay a moment, and the panel closes after
+    /// its countdown when the pointer is elsewhere.
+    fn volume_slider_released(&mut self, cx: &mut Context<Self>) {
+        self.touch_controls(cx);
+        self.schedule_volume_close(cx);
+    }
+
+    /// The wheel over the speaker or the panel: one notch is one [`crate::prefs::VOLUME_STEP`],
+    /// up for louder. Pixel wheels send fractions, kept until they make a whole notch.
+    fn volume_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let notches = match event.delta {
+            ScrollDelta::Lines(delta) => delta.y,
+            ScrollDelta::Pixels(delta) => f32::from(delta.y) / 48.,
+        };
+        self.video_controls.volume.wheel += notches;
+        let whole = self.video_controls.volume.wheel.trunc();
+        if whole != 0. {
+            self.video_controls.volume.wheel -= whole;
+            let step = whole.clamp(-20., 20.) * crate::prefs::VOLUME_STEP;
+            let volume = (crate::prefs::video_volume() + step).clamp(0., 1.);
+            self.set_video_volume(volume, cx);
+        }
+        self.touch_controls(cx);
+        cx.stop_propagation();
+    }
+
+    /// The speed menu chose `rate`: kept for the next video and sent to the one playing, which
+    /// reports the speed it settled on back (the chip and the check wait for that).
+    fn set_video_rate(&mut self, rate: f64, cx: &mut Context<Self>) {
+        crate::prefs::set_video_rate(rate);
+        let rate = crate::prefs::video_rate();
+        if let Some(player) = self.video_player() {
+            player.control(VideoCommand::SetRate(rate));
+        }
+        // A speed chosen while the host is still opening the file is sent at `Ready` instead.
+        if let Some(session) = self.video_session.as_mut().filter(|s| s.player.is_some()) {
+            session.rate = rate;
+        }
+        self.close_video_rate_menu(cx);
+        self.touch_controls(cx);
+    }
+
+    /// Opens the speed menu at `position`: a right-click on the picture, or the speed chip.
+    fn open_video_rate_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.quick_look {
+            return;
+        }
+        let Some(PreviewBody::Video(view)) = self.preview.as_ref().map(|p| &p.body) else {
+            return;
+        };
+        // Nothing to play: no speeds to choose either.
+        if view.state == VideoUiState::Unsupported {
+            return;
+        }
+        self.video_controls.menu = Some(RateMenu {
+            position,
+            popup: crate::popup::Single::new(),
+        });
+        self.touch_controls(cx);
+        cx.notify();
+    }
+
+    /// Closes the speed menu; whether it was open. The controls then go a moment after the pointer
+    /// leaves the card, as before the menu kept them.
+    pub(super) fn close_video_rate_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.video_controls.menu.take().is_none() {
+            return false;
+        }
+        if !self.video_controls.hovered {
+            self.start_hide_countdown(cx);
+        }
+        cx.notify();
+        true
     }
 
     /// The seek bar was let go of: send where it was let go. While it is dragged, the picture and
@@ -1840,6 +2121,25 @@ impl Explorer {
     #[cfg(test)]
     pub(crate) fn video_controls_size_for_test() -> gpui::Size<Pixels> {
         video_controls_size()
+    }
+
+    /// Tests: the speed menu's rows (speed, whether checked), or `None` while it is closed.
+    #[cfg(test)]
+    pub(crate) fn video_rate_menu_rows_for_test(&self) -> Option<Vec<(f64, bool)>> {
+        self.video_controls.menu.as_ref()?;
+        let rate = self.current_video_rate();
+        Some(
+            RATE_PRESETS
+                .into_iter()
+                .map(|preset| (preset, (rate - preset).abs() < RATE_EPS))
+                .collect(),
+        )
+    }
+
+    /// Tests: the text the speed chip draws for the video on screen.
+    #[cfg(test)]
+    pub(crate) fn video_rate_chip_text_for_test(&self) -> String {
+        format_rate(self.current_video_rate())
     }
 
     pub(super) fn handle_preview_created(
@@ -3797,8 +4097,139 @@ impl Explorer {
         }
         stage
             .cursor_pointer()
+            // A right-click on the picture offers the speeds; the bar keeps its own presses (it
+            // occludes), so this is the picture, portrait or not.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    this.open_video_rate_menu(e.position, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_video_playback(cx)))
             .into_any_element()
+    }
+
+    /// Draw order of the speed menu's scrim (the menu is one above): over Quick Look's veil, which
+    /// would otherwise close the card under a press meant for the menu.
+    const RATE_MENU_PRIORITY: usize = 10;
+
+    /// The speed menu over Quick Look: a menu in a window of its own (`popup.rs`), a row per speed
+    /// with the one playing checked. What stays here is the scrim that closes it.
+    pub(super) fn render_video_rate_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let menu = self.video_controls.menu.as_mut()?;
+        let at = crate::popup::to_screen(window, menu.position);
+        menu.popup.ensure(
+            || crate::popup::Anchor::At(at.0, at.1),
+            |this: &mut Self| this.video_controls.menu.as_mut().map(|m| &mut m.popup),
+            |this, _, _, cx| {
+                Some(
+                    gpui::AnimationExt::with_animation(
+                        this.video_rate_menu_panel(cx),
+                        "ql-video-rate-menu-appear",
+                        crate::motion::menu_enter(),
+                        crate::motion::fade_in,
+                    )
+                    .into_any_element(),
+                )
+            },
+            |this, _, cx| {
+                this.close_video_rate_menu(cx);
+            },
+            window,
+            cx,
+        );
+        let viewport = window.viewport_size();
+        // A press anywhere else only closes the menu: Quick Look stays as it is.
+        let scrim = deferred(
+            anchored().position(point(px(0.), px(0.))).child(
+                div()
+                    .id("ql-video-rate-menu-scrim")
+                    .w(viewport.width)
+                    .h(viewport.height)
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.close_video_rate_menu(cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.close_video_rate_menu(cx);
+                        }),
+                    ),
+            ),
+        )
+        .with_priority(Self::RATE_MENU_PRIORITY);
+        Some(scrim.into_any_element())
+    }
+
+    /// The rows of the speed menu: `0.5×` to `2×`, the one playing checked.
+    fn video_rate_menu_panel(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let rate = self.current_video_rate();
+        let owner = self
+            .video_controls
+            .menu
+            .as_ref()
+            .and_then(|menu| menu.popup.owner());
+        let mut panel = div()
+            .id("ql-video-rate-menu")
+            .role(gpui::Role::Menu)
+            .occlude()
+            .min_w(crate::theme::scaled_px(160.))
+            .py(theme::s_4())
+            .rounded(theme::r_12())
+            .bg(theme::overlay())
+            .shadow(theme::elev_menu())
+            .ui_font()
+            .text_size(theme::fs_14())
+            .text_color(theme::text());
+        for (ix, preset) in RATE_PRESETS.into_iter().enumerate() {
+            let number = format_speed(preset);
+            let label: SharedString = format_rate(preset).into();
+            let checked = (rate - preset).abs() < RATE_EPS;
+            panel = panel.child(
+                div()
+                    .id(("ql-video-rate", ix))
+                    .debug_selector(move || format!("ql-video-rate-{number}"))
+                    .a11y_menu_item(label.clone(), true, checked, false)
+                    .h(theme::h_ctl_sm() + theme::s_4())
+                    .mx(theme::s_4())
+                    .px(theme::s_8())
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_8())
+                    .rounded(theme::r_8())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::wash()))
+                    .on_click(crate::popup::listener_in(
+                        owner,
+                        cx,
+                        move |this, _: &ClickEvent, _, cx| this.set_video_rate(preset, cx),
+                    ))
+                    .child(
+                        div()
+                            .size(theme::icon())
+                            .flex_none()
+                            .children(checked.then(|| {
+                                gpui::svg()
+                                    .path(crate::assets::Icon::Check.path())
+                                    .size(theme::icon())
+                                    .text_color(theme::text_muted())
+                            })),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(label)),
+            );
+        }
+        panel
     }
 
     // ───────────────────── Video controls: fading and dragging ─────────────────────
@@ -3815,12 +4246,13 @@ impl Explorer {
     }
 
     /// Whether the controls have a reason to stay: a pause (the user likely wants them), a slider
-    /// or the bar itself being dragged.
+    /// or the bar itself being dragged, or the speed menu open.
     fn controls_are_busy(&self) -> bool {
         self.current_video_state() == Some(VideoUiState::Paused)
             || self.video_seek_drag.get()
             || self.video_volume_drag.get()
             || self.video_controls.drag.is_some()
+            || self.video_controls.menu.is_some()
     }
 
     /// The pointer left the card: the controls go [`CONTROLS_LINGER`] from now, unless they have a
@@ -3841,6 +4273,8 @@ impl Explorer {
         if self.video_controls.hovered || self.controls_are_busy() {
             return;
         }
+        // The bar (and the volume panel over it) is about to go: nothing may wait on it.
+        self.video_controls.volume = VolumePanel::default();
         if !crate::motion::enabled() {
             self.video_controls.shown = Shown::Hidden;
             cx.notify();
@@ -3879,9 +4313,9 @@ impl Explorer {
     }
 
     /// The bar over the video: play, pause or replay, where playback is and how long it runs around
-    /// the seek bar, then mute and the volume bar. The seek is sent when the bar is let go of (see
-    /// [`Self::flush_video_seek`]). Floating over the stage's bottom with `float`, else placed by
-    /// the caller (a portrait card's strip).
+    /// the seek bar, then mute, the volume bar and the speed chip. The seek is sent when the bar is
+    /// let go of (see [`Self::flush_video_seek`]). Floating over the stage's bottom with `float`,
+    /// else placed by the caller (a portrait card's strip).
     #[allow(
         clippy::too_many_lines,
         reason = "one short builder call per control in the bar"
@@ -3901,17 +4335,8 @@ impl Explorer {
                 t!("preview.video_play").into_owned(),
             ),
         };
-        let (mute_icon, mute_tip) = if crate::prefs::video_muted() {
-            (
-                crate::assets::Icon::VolumeMute,
-                t!("preview.video_unmute").into_owned(),
-            )
-        } else {
-            (
-                crate::assets::Icon::Volume,
-                t!("preview.video_mute").into_owned(),
-            )
-        };
+        let (mute_icon, mute_tip) = volume_icon();
+        let rate_tip = SharedString::from(t!("preview.video_speed").into_owned());
         let length = view.meta.map(|meta| meta.duration_ms).filter(|ms| *ms > 0);
         let (shown, total) = match length {
             Some(length) => (
@@ -3935,10 +4360,9 @@ impl Explorer {
         let on_seek_release: crate::slider::OnRelease = Rc::new(move |_, cx| {
             let _ = this.update(cx, Self::flush_video_seek);
         });
-        let this = cx.entity().downgrade();
-        let on_volume: crate::slider::OnSlide = Rc::new(move |fraction, _, cx| {
-            let _ = this.update(cx, |this, cx| this.set_video_volume(fraction, cx));
-        });
+        // The panel goes above the speaker, or under it when the bar is too near the stage's top
+        // for it to fit: the card clips what leaves its bounds.
+        let below = float && self.current_controls_origin(cx).y < volume_panel_room();
         let time = |text: String, end: bool| {
             div()
                 .min_w(crate::theme::scaled_px(38.))
@@ -3947,8 +4371,7 @@ impl Explorer {
                 .when(end, gpui::Styled::justify_end)
                 .child(text)
         };
-        let bar =
-            div()
+        let bar = div()
                 .id("ql-video-controls")
                 .debug_selector(|| "ql-video-controls".into())
                 .child(super::ghost_button(
@@ -3973,20 +4396,32 @@ impl Explorer {
                         )),
                 )
                 .child(time(total, false))
-                .child(super::ghost_button(
-                    "ql-video-mute",
-                    mute_icon,
-                    true,
-                    mute_tip,
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_video_mute(cx)),
-                ))
-                .child(div().w(crate::theme::scaled_px(72.)).flex_none().child(
-                    crate::slider::slider(
-                        crate::prefs::video_volume(),
-                        Rc::clone(&self.video_volume_drag),
-                        on_volume,
-                    ),
-                ));
+                .child(self.volume_control(mute_icon, mute_tip, below, cx))
+                // The speed, always shown (1× included): where the feature is found. A click on it
+                // opens the same menu as a right-click on the picture.
+                .child(
+                    div()
+                        .id("ql-video-rate-chip")
+                        .debug_selector(|| "ql-video-rate-chip".into())
+                        .a11y_button(rate_tip.clone())
+                        .h(theme::h_ctl_sm())
+                        .px(theme::s_8())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .rounded(theme::R_FULL)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
+                        .tooltip(super::tooltip(rate_tip))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                                this.open_video_rate_menu(e.position, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(format_rate(view.rate)),
+                );
         // The bar sits over the picture, where subtitles are: a little of it shows through.
         let bar = pill_on(bar, theme::alpha(theme::overlay(), VIDEO_CONTROLS_ALPHA));
         if float {
@@ -3994,6 +4429,121 @@ impl Explorer {
         } else {
             bar.into_any_element()
         }
+    }
+
+    /// The speaker: always in the bar, click to silence or come back, the wheel turning the volume
+    /// up or down, and above it the volume panel once the pointer rests on it (or under it when
+    /// `below`). The panel floats: it takes no room in the bar, which is what the icon was made
+    /// for (the bar is narrower than with the old sideways slider).
+    fn volume_control(
+        &self,
+        icon: crate::assets::Icon,
+        tip: String,
+        below: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let panel = (self.video_controls.volume.open || self.video_controls.volume.closing)
+            .then(|| self.volume_panel(below, cx));
+        div()
+            .id("ql-video-volume")
+            .debug_selector(|| "ql-video-volume".into())
+            .relative()
+            .size(theme::h_ctl())
+            .flex_none()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.volume_icon_hovered(*hovered, cx);
+            }))
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| this.volume_wheel(e, cx)))
+            .child(super::ghost_button(
+                "ql-video-mute",
+                icon,
+                true,
+                tip,
+                cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_video_mute(cx)),
+            ))
+            .children(panel)
+            .into_any_element()
+    }
+
+    /// The volume panel: the percentage while the slider is held, then the vertical slider. It
+    /// rises from the speaker when it opens ([`crate::motion::appear`]) and leaves as a ghost
+    /// that takes no pointer ([`crate::motion::leave`]); `live` is false on that ghost, so the
+    /// slider under it ignores the mouse.
+    fn volume_panel(&self, below: bool, cx: &mut Context<Self>) -> AnyElement {
+        let live = self.video_controls.volume.open;
+        let dragging = self.video_volume_drag.get();
+        let volume = crate::prefs::video_volume();
+        let percent: SharedString = if dragging {
+            format!("{:.0}%", volume * 100.).into()
+        } else {
+            SharedString::default()
+        };
+        let this = cx.entity().downgrade();
+        let on_volume: crate::slider::OnSlide = Rc::new(move |fraction, _, cx| {
+            let _ = this.update(cx, |this, cx| this.set_video_volume(fraction, cx));
+        });
+        let this = cx.entity().downgrade();
+        let on_release: crate::slider::OnRelease = Rc::new(move |_, cx| {
+            let _ = this.update(cx, Self::volume_slider_released);
+        });
+        let width = volume_panel_width();
+        let panel = div()
+            .id("ql-video-volume-panel")
+            .debug_selector(|| "ql-video-volume-panel".into())
+            .w(width)
+            .pt(theme::s_4())
+            .pb(theme::s_6())
+            .flex()
+            .flex_col()
+            .items_center()
+            .rounded(theme::r_8())
+            .border_1()
+            .border_color(theme::line())
+            .bg(theme::alpha(theme::overlay(), 0.94))
+            .shadow(theme::elev_2())
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.volume_panel_hovered(*hovered, cx);
+            }))
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| this.volume_wheel(e, cx)))
+            .child(
+                div()
+                    .debug_selector(|| "ql-video-volume-pct".into())
+                    .h(theme::scaled_px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(theme::fs_11())
+                    .text_color(theme::text_muted())
+                    .child(percent),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "ql-video-volume-slider".into())
+                    .w_full()
+                    .child(crate::slider::volume_slider(
+                        volume,
+                        live,
+                        Rc::clone(&self.video_volume_drag),
+                        on_volume,
+                        on_release,
+                    )),
+            );
+        // Toward the speaker when leaving, away from it when arriving.
+        let nudge = crate::motion::NUDGE;
+        let nudge = if below { -nudge } else { nudge };
+        let panel = if live {
+            crate::motion::appear(panel, "ql-video-volume-panel-appear", 0., nudge)
+        } else {
+            crate::motion::leave(panel, "ql-video-volume-panel-leave", 0., nudge)
+        };
+        div()
+            .absolute()
+            .when(below, |d| d.top(theme::h_ctl() + theme::s_6()))
+            .when(!below, |d| d.bottom(theme::h_ctl() + theme::s_6()))
+            .left((theme::h_ctl() - width) * 0.5)
+            .w(width)
+            .child(panel)
+            .into_any_element()
     }
 
     /// The controls bar over a landscape picture, placed where they were last put (the settings, a
@@ -4004,22 +4554,8 @@ impl Explorer {
         bar: gpui::Stateful<gpui::Div>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let stage = self.look_area();
         let size = video_controls_size();
-        let at = self
-            .video_controls
-            .dragged
-            .or_else(|| {
-                crate::settings::SettingsStore::try_global(cx).and_then(|store| {
-                    let store = store.read(cx);
-                    store
-                        .settings
-                        .video_controls_pos
-                        .map(|[x, y]| (f32::from(x) / 1000., f32::from(y) / 1000.))
-                })
-            })
-            .unwrap_or((0.5, 1.));
-        let origin = controls_placement(stage, size, at);
+        let origin = self.current_controls_origin(cx);
         let dragging = self.video_controls.drag.is_some();
         div()
             .absolute()
@@ -4047,6 +4583,25 @@ impl Explorer {
                 ),
             )
             .into_any_element()
+    }
+
+    /// Where the floating bar's top-left goes: where it was dragged to, else the settings' spot,
+    /// else bottom center.
+    fn current_controls_origin(&self, cx: &mut Context<Self>) -> Point<Pixels> {
+        let at = self
+            .video_controls
+            .dragged
+            .or_else(|| {
+                crate::settings::SettingsStore::try_global(cx).and_then(|store| {
+                    let store = store.read(cx);
+                    store
+                        .settings
+                        .video_controls_pos
+                        .map(|[x, y]| (f32::from(x) / 1000., f32::from(y) / 1000.))
+                })
+            })
+            .unwrap_or((0.5, 1.));
+        controls_placement(self.look_area(), video_controls_size(), at)
     }
 
     /// The drag of the controls bar, followed on the stage: the bar is small and the pointer
@@ -4796,16 +5351,52 @@ fn video_bar_room() -> gpui::Pixels {
 /// How much of the video controls' background is opaque: they sit over the picture, subtitles
 /// included, so a little of it shows through.
 const VIDEO_CONTROLS_ALPHA: f32 = 0.92;
-/// The controls bar's size: play, time, seek, time, mute, volume, with the pill's padding. Fixed,
-/// so the bar can be placed and dragged before it is measured.
+/// The controls bar's size: play, time, seek, time, the speaker, speed, with the pill's padding.
+/// Fixed, so the bar can be placed and dragged before it is measured. The speed's share fits its
+/// widest label (`0.75×`, `1.25×`) beside the chip's padding; the volume is a panel over the
+/// speaker, not a slider in the bar.
 fn video_controls_size() -> gpui::Size<Pixels> {
     gpui::size(
         theme::s_2() * 2.
             + theme::h_ctl() * 2.
-            + crate::theme::scaled_px(38. + 200. + 38. + 72.)
+            + crate::theme::scaled_px(38. + 200. + 38. + 56.)
             + theme::s_2() * 5.,
         theme::h_ctl() + theme::s_4(),
     )
+}
+/// The speaker's icon and tip for the volume now: waves for how loud it is, none for silence,
+/// crossed when muted. From either silence the click brings the last volume back.
+fn volume_icon() -> (crate::assets::Icon, String) {
+    let muted = crate::prefs::video_muted();
+    let volume = crate::prefs::video_volume();
+    let icon = if muted {
+        crate::assets::Icon::VolumeMute
+    } else if volume <= 0. {
+        crate::assets::Icon::VolumeOff
+    } else if volume < 0.5 {
+        crate::assets::Icon::VolumeLow
+    } else {
+        crate::assets::Icon::Volume
+    };
+    let tip = if muted || volume <= 0. {
+        t!("preview.video_unmute").into_owned()
+    } else {
+        t!("preview.video_mute").into_owned()
+    };
+    (icon, tip)
+}
+/// The volume panel's width; the slider's hit area on the speaker's line.
+fn volume_panel_width() -> Pixels {
+    crate::theme::scaled_px(28.)
+}
+/// How much room the volume panel needs above the speaker: its padding, the percentage line, the
+/// slider (its own height lives in `slider::volume_slider`), and the gap to the speaker.
+fn volume_panel_room() -> Pixels {
+    theme::s_4()
+        + crate::theme::scaled_px(18.)
+        + crate::theme::scaled_px(88.)
+        + theme::s_6()
+        + theme::s_6()
 }
 /// The room the bar has on the stage: the stage minus the bar, less a margin all round.
 fn controls_room(stage: gpui::Size<Pixels>, bar: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
@@ -6045,6 +6636,39 @@ mod zoom_tests {
             look_card_for(small, Some((1080, 1920))),
             plain_small,
             "the plain card is already too narrow to shrink"
+        );
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::{RATE_PRESETS, format_rate};
+
+    #[test]
+    fn speeds_are_shown_as_the_menu_lists_them() {
+        assert_eq!(format_rate(0.5), "0.5\u{d7}");
+        assert_eq!(format_rate(0.75), "0.75\u{d7}");
+        assert_eq!(format_rate(1.0), "1\u{d7}");
+        assert_eq!(format_rate(1.25), "1.25\u{d7}");
+        assert_eq!(format_rate(1.5), "1.5\u{d7}");
+        assert_eq!(format_rate(2.0), "2\u{d7}");
+    }
+
+    /// The engine reports floats: a speed a hair off the one asked for still reads as it.
+    #[test]
+    fn a_speed_the_engine_tweaked_reads_as_the_one_chosen() {
+        assert_eq!(format_rate(0.999_999_9), "1\u{d7}");
+        assert_eq!(format_rate(1.500_000_1), "1.5\u{d7}");
+        assert_eq!(
+            RATE_PRESETS.map(format_rate),
+            [
+                "0.5\u{d7}",
+                "0.75\u{d7}",
+                "1\u{d7}",
+                "1.25\u{d7}",
+                "1.5\u{d7}",
+                "2\u{d7}",
+            ]
         );
     }
 }
