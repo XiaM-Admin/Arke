@@ -958,7 +958,8 @@ fn p() -> &'static Palette {
     if is_dark() { dark_palette() } else { &LIGHT }
 }
 
-const fn alpha(c: Rgba, a: f32) -> Rgba {
+/// `c` at opacity `a` in place of its own: for a surface over a picture.
+pub(crate) const fn alpha(c: Rgba, a: f32) -> Rgba {
     Rgba { a, ..c }
 }
 

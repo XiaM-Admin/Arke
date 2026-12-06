@@ -1134,6 +1134,8 @@ pub(crate) struct Explorer {
     pub(crate) video_seek_target: std::rc::Rc<std::cell::Cell<Option<u64>>>,
     /// The volume bar is dragged.
     pub(crate) video_volume_drag: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Quick Look's video controls: shown or fading, and where they were dragged to.
+    pub(crate) video_controls: preview::ControlsState,
     preview_task: Option<Task<()>>,
     /// Quick Look actual-size mode.
     pub(crate) zoom: preview::Zoom,
@@ -1535,6 +1537,7 @@ impl Explorer {
             video_seek_drag: std::rc::Rc::default(),
             video_seek_target: std::rc::Rc::default(),
             video_volume_drag: std::rc::Rc::default(),
+            video_controls: preview::ControlsState::default(),
             zoom: preview::Zoom::default(),
             pdf_cache: preview::PdfCache,
             screen: (

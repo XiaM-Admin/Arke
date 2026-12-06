@@ -751,6 +751,9 @@ pub(crate) struct Settings {
     /// Share of the preview pane's height the dragged preview content takes above its details, in
     /// thousandths (`None`: automatic, from the content's shape).
     pub(crate) preview_split: Option<u16>,
+    /// Where Quick Look's video controls were dragged to: the bar's top-left as a share of the room
+    /// it has to move in (the stage minus the bar), in thousandths, `[x, y]`. `None`: bottom center.
+    pub(crate) video_controls_pos: Option<[u16; 2]>,
     /// Column view: the parent and current folder columns' widths.
     pub(crate) column_view_widths: ColumnViewWidths,
     pub(crate) show_type: bool,
@@ -928,6 +931,7 @@ impl Default for Settings {
             column_widths: ColumnWidths::default(),
             preview_width: None,
             preview_split: None,
+            video_controls_pos: None,
             column_view_widths: ColumnViewWidths::default(),
             show_type: true,
             show_size: true,
@@ -2139,6 +2143,28 @@ mod tests {
         // A file from before the key: empty, which is the built-in terminal.
         std::fs::write(&path, br#"{"pinned":[]}"#).unwrap();
         assert!(load(&path).unwrap().terminal_program.is_empty());
+    }
+
+    /// Where the video controls were dragged to is written to the file and read back; a file from
+    /// before the key has them at the default.
+    #[test]
+    fn video_controls_pos_round_trips() {
+        assert_eq!(Settings::default().video_controls_pos, None);
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let path = tmp_dir.path().join("settings.json");
+        let s = Settings {
+            video_controls_pos: Some([500, 1000]),
+            ..Settings::default()
+        };
+        save(&path, &s).unwrap();
+        assert_eq!(load(&path).unwrap().video_controls_pos, Some([500, 1000]));
+        let exported = export_json(&s).unwrap();
+        assert_eq!(
+            parse_export(&exported).unwrap().video_controls_pos,
+            Some([500, 1000])
+        );
+        std::fs::write(&path, br#"{"pinned":[]}"#).unwrap();
+        assert_eq!(load(&path).unwrap().video_controls_pos, None);
     }
 
     /// Changed shortcuts are written to the file and read back; files from before have none.

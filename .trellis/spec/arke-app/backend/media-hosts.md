@@ -103,6 +103,27 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 - **Deferred seek**: the seek slider scrubs UI state while dragging; the seek command is sent
   only from `slider_with_release`'s release callback (`flush_video_seek`). Keep `slider()` for
   sliders that act on every tick.
+- **Controls overlay (`ControlsState`)**: in a landscape card the bar is placed absolutely by
+  `controls_placement(stage, video_controls_size(), at)`, where `at` is a share `(x, y)` of the
+  room the bar has (stage minus bar, less `s_8` all round); `(0.5, 1.)` is bottom center. `at`
+  comes from `ControlsState.dragged` (this session) or `Settings.video_controls_pos` (permille,
+  `None` = default), and a drag saves it there. The bar's size is the fixed
+  `video_controls_size()`, not a measurement, so placement and clamping need no layout pass.
+  **Fading**: `Shown { Visible, Hiding, Hidden }`. The card's `on_hover(false)` starts a
+  `CONTROLS_LINGER` (1.5 s) task unless `controls_are_busy()` (paused, a slider or the bar being
+  dragged); the task goes to `Hiding` (a `motion::FAST` fade, or straight to `Hidden` when
+  motion is off) and `on_hover(true)` or `touch_controls()` (any video key, a slider release)
+  brings it back at once and restarts the linger if the pointer is off the card. `Hidden` draws
+  nothing, so the click that plays or pauses reaches the picture. **Dragging**: the bar's own
+  `on_mouse_down` only fires on its empty space (the sliders and buttons `stop_propagation` on
+  theirs, children bubbling first); the move and release are tracked on the **stage**, because the
+  pointer leaves the small bar at once and an element's `on_mouse_move` only fires while hovered
+  on it. `drag` records `(pointer, bar origin)` at the press; a move adds the delta and writes
+  `dragged` via `controls_share`, which clamps to the room. A press with `click_count == 2` resets
+  to the default and clears the setting. The pill's background is `alpha(overlay(), 0.92)`
+  (`pill_on`), letting a little of the picture through; the other pills keep `pill()`.
+  **Portrait cards opt out**: the bar sits in the strip under the picture, always drawn, not
+  draggable.
 
 ### 4. Validation & Error Matrix
 
@@ -118,6 +139,10 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | audio-only stream                           | plays; `Ready` reported; no `0 × 0` dimensions row             |
 | `video_positions.json` missing / broken / another `version` | empty table (warn for broken); next save replaces it |
 | remembered spot ≥ new `duration_ms − 3 s`  | ignored, starts from 0                                       |
+| pointer off the card 1.5 s while playing | controls fade to `Hidden`; a click on the picture plays/pauses and shows them |
+| pointer off the card while paused / dragging | controls stay                                           |
+| bar dragged past the stage's edge         | clamped to the room (`s_8` inside the stage)                  |
+| double click on the bar's empty space     | back to bottom center, `video_controls_pos = None`            |
 
 ### 5. Good/Base/Bad Cases
 
@@ -146,7 +171,10 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | `video_host::tests::frames_fit_the_stage_without_upscaling` / `a_portrait_frame_keeps_its_height` / `fit_size_never_exceeds_the_slot` | `fit_size` never upscales, keeps 9:16, and the result always `fits` (exhaustive grid) |
 | `video_host::tests::a_portrait_frame_fits_a_slot` | a 1080 × 1920 frame writes and reads back; one over the area is refused without disturbing the last frame |
 | `tests_preview_video::a_portrait_video_gets_a_tall_card` / `a_landscape_video_keeps_the_wide_card` / `stepping_between_portrait_and_landscape_resizes_the_card` | `max_w == max_h` (the long side); the card is tall only after `Ready` with a portrait size, the controls sit in a strip under the picture; landscape and pictures keep the plain card |
+| `tests_preview_video::the_controls_fade_when_the_pointer_leaves` / `paused_video_keeps_its_controls` / `dragging_the_seek_bar_keeps_the_controls` / `a_key_brings_the_controls_back` | linger then gone; pause / a real hold on the seek bar / a key keep or bring them back |
 | `video_host::tests::a_windows_path_becomes_a_file_url` | CJK path stays raw in the URL (no UTF-8 percent escapes); `%`/`#`/space still escaped |
+| `tests_preview_video::the_controls_can_be_dragged_out_of_the_way` / `a_dragged_bar_stays_inside_the_stage` / `a_dragged_bar_stays_where_it_was_put` / `a_double_click_puts_the_bar_back` / `a_portrait_video_keeps_its_controls` | the fixed size is the drawn size; the handle drags, clamps to the room, is remembered across close/open, resets on a double click; portrait never fades |
+| `settings::tests::video_controls_pos_round_trips` | `Some([500, 1000])` through save/load and export; a file from before has `None` |
 
 ### 7. Wrong vs Correct
 
@@ -196,7 +224,8 @@ let (_player, events) = open(&path, &options)?;
   `flex_1`) over a strip of `video_bar_room()` holding the controls (`ql-video-bar`); the plain
   card keeps `floating()`. `video_bar_room()` is the one number both the card width and the
   stage layout use — change it in one place. Pills share their style through `pill()`; `floating()`
-  is `pill()` plus absolute placement at the stage's bottom.
+  is `pill()` plus absolute placement at the stage's bottom. The video controls in a plain card
+  are the exception: placed and draggable (`Controls overlay` above), not `floating()`.
 - **Windows interop lints**: workspace lints deny `undocumented_unsafe_blocks`; use `&raw mut` /
   `&raw const` for out-pointers, `.cast_signed()` for `u32 → i32` FFI casts, and keep
   `#[allow(.., reason = "..")]` attributes justified.

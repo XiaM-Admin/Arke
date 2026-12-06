@@ -4,7 +4,9 @@
 use super::*;
 use crate::explorer::{PreviewBody, VideoUiState};
 use crate::shell::{VideoCommand, VideoEvent, VideoMeta};
-use gpui::{Bounds, Pixels, RenderImage, px};
+use gpui::{
+    Bounds, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, RenderImage, point, px,
+};
 
 /// The video volume and mute are shared by the whole process (tests run side by side): the tests
 /// that set or read them take turns, as the thumb host tests do for their host.
@@ -1081,5 +1083,372 @@ fn a_spot_past_the_end_of_a_shorter_file_is_ignored(cx: &mut TestAppContext) {
         shell.video_commands(),
         [VideoCommand::Play],
         "the remembered spot is inside what the file used to be, not what it is"
+    );
+}
+
+// ───────────────────── Controls: fading and dragging ─────────────────────
+
+/// Quick Look open on a landscape video, playing, with the controls drawn; the pointer is put
+/// somewhere first so hover changes are registered from there.
+fn controls_shown(
+    cx: &mut TestAppContext,
+) -> (Entity<Explorer>, &mut VisualTestContext, Arc<FakeShell>) {
+    let (view, cx, shell) = playing("clip.mp4", cx);
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    shell.send_video(VideoEvent::State {
+        playing: true,
+        ended: false,
+        position_ms: 10_000,
+    });
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing) && video_position(v) == Some(10_000)
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    (view, cx, shell)
+}
+
+/// The pointer onto the card, over the picture's middle (not over the controls).
+fn pointer_onto_card(cx: &mut VisualTestContext) {
+    let stage = cx.debug_bounds("ql-stage").expect("the stage");
+    let mid = point(
+        stage.origin.x + stage.size.width / 2.,
+        stage.origin.y + stage.size.height / 2.,
+    );
+    cx.simulate_mouse_move(mid, None, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// The pointer off the card, into the list behind it.
+fn pointer_off_card(cx: &mut VisualTestContext) {
+    // A fixed point in the sidebar on the left (the card keeps a margin there): the stage may be
+    // gone, as after Quick Look closed.
+    cx.simulate_mouse_move(point(px(4.), px(4.)), None, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Past the linger and the fade.
+fn after_linger(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(
+        Duration::from_millis(1500) + crate::motion::FAST + Duration::from_millis(60),
+    );
+    cx.run_until_parked();
+}
+
+fn controls_bounds(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    cx.debug_bounds("ql-video-controls")
+}
+
+/// Playing, with the pointer away from the card for a moment, the controls fade and go: nothing
+/// covers the subtitles. The pointer back on the card brings them at once.
+#[gpui::test]
+fn the_controls_fade_when_the_pointer_leaves(cx: &mut TestAppContext) {
+    let (_view, cx, _shell) = controls_shown(cx);
+    let before = controls_bounds(cx).expect("the controls are drawn");
+    pointer_onto_card(cx);
+    assert!(controls_bounds(cx).is_some(), "on the card: shown");
+    pointer_off_card(cx);
+    assert!(controls_bounds(cx).is_some(), "not at once: they linger");
+    after_linger(cx);
+    assert!(
+        controls_bounds(cx).is_none(),
+        "past the linger: gone, nothing over the picture"
+    );
+    pointer_onto_card(cx);
+    let back = controls_bounds(cx).expect("back on the card: shown at once");
+    assert_eq!(back, before, "where they were");
+}
+
+/// A pause keeps the controls: whoever paused likely wants them.
+#[gpui::test]
+fn paused_video_keeps_its_controls(cx: &mut TestAppContext) {
+    let (view, cx, shell) = controls_shown(cx);
+    shell.send_video(VideoEvent::State {
+        playing: false,
+        ended: false,
+        position_ms: 10_000,
+    });
+    wait_until(cx, &view, "paused", |v| {
+        video_state(v) == Some(VideoUiState::Paused)
+    });
+    pointer_onto_card(cx);
+    pointer_off_card(cx);
+    after_linger(cx);
+    assert!(controls_bounds(cx).is_some(), "paused: they stay");
+}
+
+/// While the seek bar is held (a real press on it, the pointer carried off the card), the
+/// controls stay.
+#[gpui::test]
+fn dragging_the_seek_bar_keeps_the_controls(cx: &mut TestAppContext) {
+    let (_view, cx, _shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    let seek = cx.debug_bounds("ql-video-seek").expect("the seek bar");
+    let on = point(
+        seek.origin.x + seek.size.width / 2.,
+        seek.origin.y + seek.size.height / 2.,
+    );
+    cx.simulate_mouse_down(on, MouseButton::Left, Modifiers::none());
+    let stage = cx.debug_bounds("ql-stage").expect("the stage");
+    let off = point(stage.origin.x - px(40.), stage.origin.y);
+    cx.simulate_mouse_move(off, Some(MouseButton::Left), Modifiers::none());
+    cx.run_until_parked();
+    after_linger(cx);
+    assert!(
+        controls_bounds(cx).is_some(),
+        "a hold on the seek bar keeps them"
+    );
+    cx.simulate_mouse_up(off, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// A key brings the controls back and restarts the linger.
+#[gpui::test]
+fn a_key_brings_the_controls_back(cx: &mut TestAppContext) {
+    let (view, cx, shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    pointer_off_card(cx);
+    after_linger(cx);
+    assert!(controls_bounds(cx).is_none());
+    cx.simulate_keystrokes("p");
+    wait_until(cx, &view, "paused by the key", |v| {
+        video_state(v) == Some(VideoUiState::Paused)
+    });
+    assert!(controls_bounds(cx).is_some(), "a key shows them again");
+    // And a key that leaves them playing restarts the linger: gone again after it.
+    shell.clear_video_commands();
+    cx.simulate_keystrokes("p");
+    wait_until(cx, &view, "playing again", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    assert!(controls_bounds(cx).is_some());
+    after_linger(cx);
+    assert!(
+        controls_bounds(cx).is_none(),
+        "then the linger runs its course"
+    );
+}
+
+/// The bar's empty space (between the play button and the time) is a handle: a press there drags
+/// the bar, and it stays where it's let go, remembered in the settings.
+#[gpui::test]
+fn the_controls_can_be_dragged_out_of_the_way(cx: &mut TestAppContext) {
+    let (_view, cx, _shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    let before = controls_bounds(cx).expect("the controls");
+    let stage = cx.debug_bounds("ql-stage").expect("the stage");
+    assert_eq!(
+        before.size.width,
+        Explorer::video_controls_size_for_test().width,
+        "the fixed size is the drawn size"
+    );
+    // Bottom center by default.
+    let center = before.origin.x + before.size.width / 2.;
+    let stage_center = stage.origin.x + stage.size.width / 2.;
+    assert!(
+        (center - stage_center).abs() <= px(1.),
+        "bottom center: {center:?} vs {stage_center:?}"
+    );
+    let bottom = before.origin.y + before.size.height;
+    let stage_bottom = stage.origin.y + stage.size.height - crate::theme::s_8();
+    assert!(
+        (bottom - stage_bottom).abs() <= px(1.),
+        "at the bottom: {bottom:?} vs {stage_bottom:?}"
+    );
+
+    // The gap right of the play button: not the button, not the time label.
+    let handle = point(
+        before.origin.x + crate::theme::h_ctl() + crate::theme::s_2() + px(2.),
+        before.origin.y + before.size.height / 2.,
+    );
+    let to = handle + point(px(-180.), px(-200.));
+    cx.simulate_mouse_down(handle, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    cx.run_until_parked();
+    let mid = controls_bounds(cx).expect("still drawn while dragging");
+    assert_eq!(
+        mid.origin,
+        before.origin + point(px(-180.), px(-200.)),
+        "follows the pointer"
+    );
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let after = controls_bounds(cx).expect("stays where it was let go");
+    assert_eq!(after.origin, mid.origin);
+    let pos = cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .video_controls_pos
+    });
+    assert!(
+        pos.is_some_and(|[x, y]| x < 500 && y < 900),
+        "remembered: {pos:?}"
+    );
+}
+
+/// Dragged past an edge, the bar stops inside the stage with its margin.
+#[gpui::test]
+fn a_dragged_bar_stays_inside_the_stage(cx: &mut TestAppContext) {
+    let (_view, cx, _shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    let before = controls_bounds(cx).expect("the controls");
+    let stage = cx.debug_bounds("ql-stage").expect("the stage");
+    let margin = crate::theme::s_8();
+    let handle = |bar: Bounds<Pixels>| {
+        point(
+            bar.origin.x + crate::theme::h_ctl() + crate::theme::s_2() + px(2.),
+            bar.origin.y + bar.size.height / 2.,
+        )
+    };
+    // Into the stage's top-left corner: the stage is what tracks the drag, so the pointer has
+    // to stay on it for the bar to reach the margin.
+    cx.simulate_mouse_down(handle(before), MouseButton::Left, Modifiers::none());
+    let corner = stage.origin + point(px(1.), px(1.));
+    cx.simulate_mouse_move(corner, Some(MouseButton::Left), Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_up(corner, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let top_left = controls_bounds(cx).expect("the controls");
+    let near = stage.origin + point(margin, margin);
+    assert!(
+        (top_left.origin.x - near.x).abs() <= px(1.)
+            && (top_left.origin.y - near.y).abs() <= px(1.),
+        "stopped at the near margin: {:?} vs {near:?}",
+        top_left.origin
+    );
+    // And the far corner.
+    cx.simulate_mouse_down(handle(top_left), MouseButton::Left, Modifiers::none());
+    // A few pixels in from the corner: on the very edge the pointer may hit nothing.
+    let beyond = stage.bottom_right() - point(px(6.), px(6.));
+    cx.simulate_mouse_move(beyond, Some(MouseButton::Left), Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_up(beyond, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let bottom_right = controls_bounds(cx).expect("the controls");
+    let far = bottom_right.origin + point(bottom_right.size.width, bottom_right.size.height);
+    let far_expected = stage.bottom_right() - point(margin, margin);
+    assert!(
+        (far.x - far_expected.x).abs() <= px(1.) && (far.y - far_expected.y).abs() <= px(1.),
+        "stopped at the far margin: {far:?} vs {far_expected:?}"
+    );
+}
+
+/// Where the bar was put survives closing and opening Quick Look again.
+#[gpui::test]
+fn a_dragged_bar_stays_where_it_was_put(cx: &mut TestAppContext) {
+    let (view, cx, shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    let before = controls_bounds(cx).expect("the controls");
+    let handle = point(
+        before.origin.x + crate::theme::h_ctl() + crate::theme::s_2() + px(2.),
+        before.origin.y + before.size.height / 2.,
+    );
+    let to = handle + point(px(0.), px(-250.));
+    cx.simulate_mouse_down(handle, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let put = controls_bounds(cx).expect("the controls").origin;
+
+    cx.simulate_keystrokes("escape");
+    wait_until(cx, &view, "closed", |v| !v.quick_look);
+    // Past the closing ghost, which still draws the card's selectors.
+    cx.executor()
+        .advance_clock(crate::motion::EXIT + Duration::from_millis(100));
+    cx.run_until_parked();
+    pointer_off_card(cx);
+    cx.simulate_keystrokes("space");
+    wait_until(cx, &view, "the second player", |_| {
+        shell.video_opens.lock().len() == 2
+    });
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    let again = controls_bounds(cx).expect("the controls").origin;
+    assert_eq!(again, put, "where it was put");
+}
+
+/// A double click on the handle puts the bar back at the bottom center and forgets the spot.
+#[gpui::test]
+fn a_double_click_puts_the_bar_back(cx: &mut TestAppContext) {
+    let (_view, cx, _shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    let home = controls_bounds(cx).expect("the controls").origin;
+    let handle = point(
+        home.x + crate::theme::h_ctl() + crate::theme::s_2() + px(2.),
+        home.y + px(10.),
+    );
+    let to = handle + point(px(-100.), px(-100.));
+    cx.simulate_mouse_down(handle, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let moved = controls_bounds(cx).expect("the controls").origin;
+    assert_ne!(moved, home, "moved first");
+    assert!(
+        cx.update(|_, cx| crate::settings::SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .video_controls_pos)
+            .is_some()
+    );
+
+    let handle = point(moved.x + crate::theme::h_ctl() + px(2.), moved.y + px(10.));
+    cx.simulate_click(handle, Modifiers::none());
+    // `simulate_click` presses once; a double click is the second press carrying the count.
+    cx.simulate_event(MouseDownEvent {
+        position: handle,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: handle,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        controls_bounds(cx).expect("the controls").origin,
+        home,
+        "back home"
+    );
+    assert_eq!(
+        cx.update(|_, cx| crate::settings::SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .video_controls_pos),
+        None,
+        "and forgotten"
+    );
+}
+
+/// A portrait video's controls sit in a strip under the picture: nothing to cover, nothing to drag,
+/// so they never fade.
+#[gpui::test]
+fn a_portrait_video_keeps_its_controls(cx: &mut TestAppContext) {
+    let (view, cx, shell) = playing("clip.mp4", cx);
+    shell.send_video(VideoEvent::Ready(portrait_meta(90_000)));
+    wait_until(cx, &view, "the portrait card", |v| {
+        video_meta(v).is_some_and(|m| m.height > m.width)
+    });
+    pointer_onto_card(cx);
+    pointer_off_card(cx);
+    after_linger(cx);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ql-video-bar").is_some(),
+        "the strip is there"
+    );
+    assert!(
+        cx.debug_bounds("ql-video-controls").is_some(),
+        "and the controls in it"
     );
 }

@@ -393,6 +393,40 @@ pub(crate) struct VideoSession {
     player: Option<Box<dyn VideoPlayerHandle>>,
 }
 
+/// Whether Quick Look's video controls are on screen. They go over the picture, where subtitles
+/// are, so they fade when the pointer has been away from the card a moment ([`CONTROLS_LINGER`])
+/// and come back the moment it returns; a pause, a drag or a key keeps them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Shown {
+    #[default]
+    Visible,
+    /// Fading out ([`crate::motion::FAST`]); still there, still clickable.
+    Hiding,
+    Hidden,
+}
+
+/// Quick Look's video controls: whether they're shown, and where they were dragged to.
+#[derive(Default)]
+pub(crate) struct ControlsState {
+    pub(crate) shown: Shown,
+    /// The pointer is over the card.
+    hovered: bool,
+    /// The countdown to hiding; replaced by every leave, key and slider release.
+    hide_task: Option<gpui::Task<()>>,
+    /// The fade out itself.
+    fade_task: Option<gpui::Task<()>>,
+    /// A drag of the bar in progress: where the pointer pressed, and the bar's top-left then.
+    pub(crate) drag: Option<(Point<Pixels>, Point<Pixels>)>,
+    /// Where the bar was dragged to, as a share of the room it has ([`controls_placement`]);
+    /// `None`: bottom center, or whatever the settings have.
+    pub(crate) dragged: Option<(f32, f32)>,
+    /// Where the bar was last drawn, for the drag to start from.
+    placed: Point<Pixels>,
+}
+
+/// How long the controls stay after the pointer leaves the card, a key or a slider release.
+const CONTROLS_LINGER: Duration = Duration::from_millis(1500);
+
 /// The page a turn leads to, or `None` at the ends (and for single pages).
 pub(crate) const fn turned(page: u32, pages: u32, turn: PageTurn) -> Option<u32> {
     let last = pages.saturating_sub(1);
@@ -1657,6 +1691,7 @@ impl Explorer {
                 player.control(command);
             }
         }
+        self.touch_controls(cx);
         cx.notify();
     }
 
@@ -1674,6 +1709,7 @@ impl Explorer {
         if let Some(player) = self.video_player() {
             player.control(VideoCommand::Seek(position_ms));
         }
+        self.touch_controls(cx);
         cx.notify();
     }
 
@@ -1722,6 +1758,7 @@ impl Explorer {
         if let Some(player) = self.video_player() {
             player.control(VideoCommand::SetMuted(muted));
         }
+        self.touch_controls(cx);
         cx.notify();
     }
 
@@ -1797,6 +1834,12 @@ impl Explorer {
     #[cfg(test)]
     pub(crate) fn look_card_for_test(&self) -> (gpui::Size<Pixels>, Pixels) {
         (look_card(self.screen.0), look_hints_min_w())
+    }
+
+    /// Tests: the controls bar's fixed size, to check it against what was drawn.
+    #[cfg(test)]
+    pub(crate) fn video_controls_size_for_test() -> gpui::Size<Pixels> {
+        video_controls_size()
     }
 
     pub(super) fn handle_preview_created(
@@ -3380,6 +3423,10 @@ impl Explorer {
             .text_size(theme::fs_14())
             .text_color(theme::text())
             .on_click(|_, _, cx| cx.stop_propagation())
+            // The video controls follow the pointer: away for a moment, they fade.
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.controls_hovered(*hovered, cx);
+            }))
             .child(self.quick_look_header(preview, cx))
             .child(self.quick_look_middle(preview, window, cx))
             .child(self.quick_look_footer(preview, size.width, cx));
@@ -3727,14 +3774,108 @@ impl Explorer {
                         .child(self.video_controls(view, cx, false)),
                 );
         } else {
-            stage = stage
-                .child(picture)
-                .child(self.video_controls(view, cx, true));
+            stage = stage.child(picture);
+            // Hidden: nothing drawn, so nothing eats the click that plays or pauses. Hiding: the
+            // same bar fading over `FAST`.
+            match self.video_controls.shown {
+                Shown::Hidden => {}
+                Shown::Visible => stage = stage.child(self.video_controls(view, cx, true)),
+                Shown::Hiding => {
+                    stage = stage.child(
+                        gpui::AnimationExt::with_animation(
+                            div().id("ql-video-controls-fade"),
+                            "ql-video-controls-fade",
+                            crate::motion::fast(),
+                            |el, t| el.opacity(1. - t),
+                        )
+                        .child(self.video_controls(view, cx, true)),
+                    );
+                }
+            }
+            // The bar is dragged on the stage (see `controls_drag_on_stage`).
+            stage = self.controls_drag_on_stage(stage, cx);
         }
         stage
             .cursor_pointer()
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_video_playback(cx)))
             .into_any_element()
+    }
+
+    // ───────────────────── Video controls: fading and dragging ─────────────────────
+
+    /// The pointer came onto or left the card. Leaving starts the countdown; coming back ends it
+    /// and shows the controls at once, even from the middle of a fade.
+    fn controls_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.video_controls.hovered = hovered;
+        if hovered {
+            self.show_controls_now(cx);
+        } else {
+            self.start_hide_countdown(cx);
+        }
+    }
+
+    /// Whether the controls have a reason to stay: a pause (the user likely wants them), a slider
+    /// or the bar itself being dragged.
+    fn controls_are_busy(&self) -> bool {
+        self.current_video_state() == Some(VideoUiState::Paused)
+            || self.video_seek_drag.get()
+            || self.video_volume_drag.get()
+            || self.video_controls.drag.is_some()
+    }
+
+    /// The pointer left the card: the controls go [`CONTROLS_LINGER`] from now, unless they have a
+    /// reason to stay. A key or a slider release starts the same countdown.
+    fn start_hide_countdown(&mut self, cx: &mut Context<Self>) {
+        if self.video_controls.hovered || self.controls_are_busy() {
+            return;
+        }
+        self.video_controls.hide_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CONTROLS_LINGER).await;
+            let _ = this.update(cx, Self::begin_hiding_controls);
+        }));
+    }
+
+    /// The countdown ran out and nothing keeps the controls: they fade, or go at once when motion
+    /// is off.
+    fn begin_hiding_controls(&mut self, cx: &mut Context<Self>) {
+        if self.video_controls.hovered || self.controls_are_busy() {
+            return;
+        }
+        if !crate::motion::enabled() {
+            self.video_controls.shown = Shown::Hidden;
+            cx.notify();
+            return;
+        }
+        self.video_controls.shown = Shown::Hiding;
+        self.video_controls.fade_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::motion::FAST).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.video_controls.shown == Shown::Hiding {
+                    this.video_controls.shown = Shown::Hidden;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The controls come back and stay: the countdown and the fade are called off.
+    fn show_controls_now(&mut self, cx: &mut Context<Self>) {
+        self.video_controls.hide_task = None;
+        self.video_controls.fade_task = None;
+        if self.video_controls.shown != Shown::Visible {
+            self.video_controls.shown = Shown::Visible;
+            cx.notify();
+        }
+    }
+
+    /// A key or a slider release: the controls show, and if the pointer isn't on the card the
+    /// countdown starts again from now.
+    fn touch_controls(&mut self, cx: &mut Context<Self>) {
+        self.show_controls_now(cx);
+        if !self.video_controls.hovered {
+            self.start_hide_countdown(cx);
+        }
     }
 
     /// The bar over the video: play, pause or replay, where playback is and how long it runs around
@@ -3846,11 +3987,127 @@ impl Explorer {
                         on_volume,
                     ),
                 ));
+        // The bar sits over the picture, where subtitles are: a little of it shows through.
+        let bar = pill_on(bar, theme::alpha(theme::overlay(), VIDEO_CONTROLS_ALPHA));
         if float {
-            floating(bar, false)
+            self.floating_controls(bar, cx)
         } else {
-            pill(bar).into_any_element()
+            bar.into_any_element()
         }
+    }
+
+    /// The controls bar over a landscape picture, placed where they were last put (the settings, a
+    /// drag in this session, or bottom center) and draggable by their empty space: the sliders and
+    /// buttons take a press on themselves first, so the bar only sees one between them.
+    fn floating_controls(
+        &self,
+        bar: gpui::Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let stage = self.look_area();
+        let size = video_controls_size();
+        let at = self
+            .video_controls
+            .dragged
+            .or_else(|| {
+                crate::settings::SettingsStore::try_global(cx).and_then(|store| {
+                    let store = store.read(cx);
+                    store
+                        .settings
+                        .video_controls_pos
+                        .map(|[x, y]| (f32::from(x) / 1000., f32::from(y) / 1000.))
+                })
+            })
+            .unwrap_or((0.5, 1.));
+        let origin = controls_placement(stage, size, at);
+        let dragging = self.video_controls.drag.is_some();
+        div()
+            .absolute()
+            .left(origin.x)
+            .top(origin.y)
+            .w(size.width)
+            .child(
+                bar.cursor(if dragging {
+                    gpui::CursorStyle::ClosedHand
+                } else {
+                    gpui::CursorStyle::OpenHand
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        if e.click_count == 2 {
+                            this.reset_video_controls(cx);
+                        } else {
+                            this.video_controls.placed = origin;
+                            this.video_controls.drag = Some((e.position, origin));
+                            this.touch_controls(cx);
+                        }
+                        cx.stop_propagation();
+                    }),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// The drag of the controls bar, followed on the stage: the bar is small and the pointer
+    /// leaves it at once, so the stage (the whole room the bar has) is what tracks the move and
+    /// the release, and only while a drag is on.
+    fn controls_drag_on_stage(
+        &self,
+        stage: gpui::Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let (size, area) = (video_controls_size(), self.look_area());
+        stage
+            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+                let Some((start, bar_start)) = this.video_controls.drag else {
+                    return;
+                };
+                if e.pressed_button != Some(MouseButton::Left) {
+                    this.drop_video_controls(cx);
+                    return;
+                }
+                let moved = bar_start + (e.position - start);
+                let (fx, fy) = controls_share(area, size, moved);
+                this.video_controls.dragged = Some((fx, fy));
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.drop_video_controls(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.drop_video_controls(cx)),
+            )
+    }
+
+    /// The drag ended (or lost the button): the bar stays where it was put, and that is remembered.
+    fn drop_video_controls(&mut self, cx: &mut Context<Self>) {
+        if self.video_controls.drag.take().is_some() {
+            self.save_video_controls_pos(cx);
+            cx.notify();
+        }
+    }
+
+    /// Remembers where the bar was dragged to, for the next time; `None` puts it back at the
+    /// bottom center.
+    fn save_video_controls_pos(&mut self, cx: &mut Context<Self>) {
+        let pos = self
+            .video_controls
+            .dragged
+            .map(|(x, y)| [(x * 1000.).round() as u16, (y * 1000.).round() as u16]);
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|settings| settings.video_controls_pos = pos, cx);
+        });
+    }
+
+    /// A double click on the bar's empty space: back to the bottom center, and forgotten.
+    fn reset_video_controls(&mut self, cx: &mut Context<Self>) {
+        self.video_controls.drag = None;
+        self.video_controls.dragged = None;
+        self.save_video_controls_pos(cx);
+        cx.notify();
     }
 
     /// Image zoom chip: "Fit · 38%" or the zoom level; a click switches between fit and actual
@@ -4359,6 +4616,11 @@ fn playable_video(path: &Path, entry: &Entry) -> bool {
 /// clicks on it don't reach the image underneath.
 /// `end` puts it in the bottom-right corner instead of the middle.
 fn floating(pill: gpui::Stateful<gpui::Div>, end: bool) -> AnyElement {
+    floating_styled(self::pill(pill), end)
+}
+
+/// [`floating`] for a pill already styled ([`pill_on`]): the placement only.
+fn floating_styled(pill: gpui::Stateful<gpui::Div>, end: bool) -> AnyElement {
     div()
         .absolute()
         .bottom(theme::s_12())
@@ -4368,12 +4630,18 @@ fn floating(pill: gpui::Stateful<gpui::Div>, end: bool) -> AnyElement {
         .flex()
         .when(end, gpui::Styled::justify_end)
         .when(!end, gpui::Styled::justify_center)
-        .child(self::pill(pill))
+        .child(pill)
         .into_any_element()
 }
 
 /// The pill itself, whatever places it: it occludes, so clicks on it don't reach what's behind.
 fn pill(pill: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    pill_on(pill, theme::overlay())
+}
+
+/// [`pill`] on a given background: the video controls' lets a little of the picture through, since
+/// they sit over it and a subtitle may be under them.
+fn pill_on(pill: gpui::Stateful<gpui::Div>, bg: gpui::Rgba) -> gpui::Stateful<gpui::Div> {
     pill.occlude()
         .h(theme::h_ctl() + theme::s_4())
         .p(theme::s_2())
@@ -4381,7 +4649,7 @@ fn pill(pill: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
         .items_center()
         .gap(theme::s_2())
         .rounded(theme::R_FULL)
-        .bg(theme::overlay())
+        .bg(bg)
         .shadow(theme::elev_float())
         .text_size(theme::fs_12())
         .text_color(theme::text_muted())
@@ -4524,6 +4792,56 @@ fn pdf_pad_bottom() -> gpui::Pixels {
 /// that one is the page control's room, close by coincidence.
 fn video_bar_room() -> gpui::Pixels {
     theme::h_ctl() + theme::s_4() + theme::s_8()
+}
+/// How much of the video controls' background is opaque: they sit over the picture, subtitles
+/// included, so a little of it shows through.
+const VIDEO_CONTROLS_ALPHA: f32 = 0.92;
+/// The controls bar's size: play, time, seek, time, mute, volume, with the pill's padding. Fixed,
+/// so the bar can be placed and dragged before it is measured.
+fn video_controls_size() -> gpui::Size<Pixels> {
+    gpui::size(
+        theme::s_2() * 2.
+            + theme::h_ctl() * 2.
+            + crate::theme::scaled_px(38. + 200. + 38. + 72.)
+            + theme::s_2() * 5.,
+        theme::h_ctl() + theme::s_4(),
+    )
+}
+/// The room the bar has on the stage: the stage minus the bar, less a margin all round.
+fn controls_room(stage: gpui::Size<Pixels>, bar: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
+    gpui::size(
+        (stage.width - bar.width - theme::s_8() * 2.).max(px(0.)),
+        (stage.height - bar.height - theme::s_8() * 2.).max(px(0.)),
+    )
+}
+/// Where the bar's top-left goes for a share `(x, y)` of the room it has: `(0.5, 1.)` is bottom
+/// center, the default.
+fn controls_placement(
+    stage: gpui::Size<Pixels>,
+    bar: gpui::Size<Pixels>,
+    at: (f32, f32),
+) -> Point<Pixels> {
+    let room = controls_room(stage, bar);
+    point(
+        theme::s_8() + room.width * at.0.clamp(0., 1.),
+        theme::s_8() + room.height * at.1.clamp(0., 1.),
+    )
+}
+/// The share of the room a top-left `origin` is at: the inverse of [`controls_placement`].
+fn controls_share(
+    stage: gpui::Size<Pixels>,
+    bar: gpui::Size<Pixels>,
+    origin: Point<Pixels>,
+) -> (f32, f32) {
+    let room = controls_room(stage, bar);
+    let share = |offset: Pixels, room: Pixels| {
+        if room <= px(0.) {
+            0.5
+        } else {
+            ((offset - theme::s_8()) / room).clamp(0., 1.)
+        }
+    };
+    (share(origin.x, room.width), share(origin.y, room.height))
 }
 
 /// Quick Look zoom: fit to window by default; the wheel zooms around the pointer, a click toggles
