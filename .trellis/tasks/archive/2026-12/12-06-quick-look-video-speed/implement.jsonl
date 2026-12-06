@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Cross-layer video host/player contract this feature extends: JSON protocol, Shell trait, prefs scoping, controls overlay, in-process fakes and tests"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Feature adds a command and an event across UI -> VideoCommand -> host process -> IMFMediaEngine; use the checklist for enum/payload changes between layers"}

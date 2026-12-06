@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Verify the new SetRate/Rate/open-rate pieces against the documented video host contract, and update the spec as part of the task"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Check that the rate menu reuses popup::Single, a11y_menu_item, Icon::Check and existing controls patterns instead of duplicating"}
