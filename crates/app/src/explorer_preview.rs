@@ -1365,12 +1365,17 @@ impl Explorer {
         playable_video(&preview.path, &preview.entry).then(|| preview.path.clone())
     }
 
-    /// The stage the frames are fitted to, in device pixels: what the host scales the video to.
+    /// The box frames are fitted inside, in device pixels: the stage's long side on both axes. The
+    /// video's orientation isn't known when the player starts, and the host keeps the ratio and
+    /// never scales up, so a landscape video is still bounded by the stage's width in practice and
+    /// a portrait one by its height.
     fn video_frame_size(&self) -> (u32, u32) {
         let stage = look_stage(self.screen.0);
         let scale = self.screen.1.max(1.);
-        let side = |value: Pixels| (f32::from(value) * scale).round().max(1.) as u32;
-        (side(stage.width), side(stage.height))
+        let long = (f32::from(stage.width.max(stage.height)) * scale)
+            .round()
+            .max(1.) as u32;
+        (long, long)
     }
 
     /// The player for `generation` started, or could not. A player for an older generation is let
@@ -1739,6 +1744,13 @@ impl Explorer {
             self.zoom.pan,
             self.zoom.view.get().size,
         )
+    }
+
+    /// Quick Look's plain card for the window (what anything but a portrait video gets) and the
+    /// least width a portrait card has, for the tests that check the card's shape.
+    #[cfg(test)]
+    pub(crate) fn look_card_for_test(&self) -> (gpui::Size<Pixels>, Pixels) {
+        (look_card(self.screen.0), look_hints_min_w())
     }
 
     pub(super) fn handle_preview_created(
@@ -3303,9 +3315,12 @@ impl Explorer {
         };
         let preview = self.preview.as_ref()?;
         let viewport = window.viewport_size();
-        let size = look_card(viewport);
+        // A portrait video gets a tall card once the player has reported its size; until then,
+        // and for everything else, the plain one.
+        let size = look_card_for(viewport, portrait_fit(&preview.body));
         let card = div()
             .id("quick-look")
+            .debug_selector(|| "quick-look".into())
             .a11y_lazy(gpui::Role::Dialog, || preview.entry.name.to_string())
             .w(size.width)
             .h(size.height)
@@ -3609,13 +3624,16 @@ impl Explorer {
 
     /// Quick Look's video on the stage: the player's frame, else Windows' frame of the file, else a
     /// pulsing frame, fitted centered, with the controls over it. A click on the picture plays,
-    /// pauses or plays again from the start; the picture itself never zooms.
+    /// pauses or plays again from the start; the picture itself never zooms. In a portrait card
+    /// ([`look_card_for`]) the picture has the stage above a strip the controls sit in, so they never
+    /// cover it; in the plain one they float over the stage's bottom.
     fn video_look(
         &self,
         preview: &Preview,
         view: &VideoView,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let portrait = portrait_fit(&preview.body).is_some();
         let picture = match view.image() {
             Some(image) => img(Arc::clone(image))
                 .size_full()
@@ -3631,27 +3649,57 @@ impl Explorer {
             .id("ql-video")
             .debug_selector(|| "ql-video".into())
             .relative()
-            .size_full()
-            .child(picture);
+            .size_full();
         if view.state == VideoUiState::Unsupported {
-            stage = stage.child(video_notice());
+            // Over a video that can't be played there's nothing to control: the picture stays
+            // with the notice on it.
+            return stage
+                .child(picture)
+                .child(video_notice())
+                .into_any_element();
+        }
+        // The controls go in before the click handler so the bar's own clicks stay its.
+        if portrait {
+            stage = stage
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .debug_selector(|| "ql-video-picture".into())
+                        .flex_1()
+                        .min_h_0()
+                        .child(picture),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "ql-video-bar".into())
+                        .flex_none()
+                        .h(video_bar_room())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(self.video_controls(view, cx, false)),
+                );
         } else {
             stage = stage
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_video_playback(cx)))
-                .child(self.video_controls(view, cx));
+                .child(picture)
+                .child(self.video_controls(view, cx, true));
         }
-        stage.into_any_element()
+        stage
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_video_playback(cx)))
+            .into_any_element()
     }
 
     /// The bar over the video: play, pause or replay, where playback is and how long it runs around
     /// the seek bar, then mute and the volume bar. The seek is sent when the bar is let go of (see
-    /// [`Self::flush_video_seek`]).
+    /// [`Self::flush_video_seek`]). Floating over the stage's bottom with `float`, else placed by
+    /// the caller (a portrait card's strip).
     #[allow(
         clippy::too_many_lines,
         reason = "one short builder call per control in the bar"
     )]
-    fn video_controls(&self, view: &VideoView, cx: &mut Context<Self>) -> AnyElement {
+    fn video_controls(&self, view: &VideoView, cx: &mut Context<Self>, float: bool) -> AnyElement {
         let (icon, tip) = match view.state {
             VideoUiState::Playing => (
                 crate::assets::Icon::Pause,
@@ -3712,9 +3760,10 @@ impl Explorer {
                 .when(end, gpui::Styled::justify_end)
                 .child(text)
         };
-        floating(
+        let bar =
             div()
                 .id("ql-video-controls")
+                .debug_selector(|| "ql-video-controls".into())
                 .child(super::ghost_button(
                     "ql-video-play",
                     icon,
@@ -3750,9 +3799,12 @@ impl Explorer {
                         Rc::clone(&self.video_volume_drag),
                         on_volume,
                     ),
-                )),
-            false,
-        )
+                ));
+        if float {
+            floating(bar, false)
+        } else {
+            pill(bar).into_any_element()
+        }
     }
 
     /// Image zoom chip: "Fit · 38%" or the zoom level; a click switches between fit and actual
@@ -4074,17 +4126,58 @@ impl Explorer {
     }
 }
 
-/// Quick Look card size for a window: most of it, keeping a margin on every side, and no larger
-/// than [`theme::ql_max_w()`] × [`theme::ql_max_h()`] on big screens.
-pub(crate) fn look_card(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
+/// Quick Look card size for a window, shaped for `fit` (width, height) when that is a portrait
+/// picture: as tall as the plain card, the picture's width plus room on both sides, at least wide
+/// enough for the controls and the key hints, never wider than the plain card. Anything else
+/// (landscape, square, not known yet) gets the plain card.
+///
+/// The plain card is most of the window, keeping a margin on every side, and no larger than
+/// [`theme::ql_max_w()`] × [`theme::ql_max_h()`] on big screens.
+pub(crate) fn look_card_for(
+    viewport: gpui::Size<Pixels>,
+    fit: Option<(u32, u32)>,
+) -> gpui::Size<Pixels> {
     let side = |total: Pixels, max: Pixels| {
         let margin = (total * (1. - LOOK_SHARE) / 2.).max(theme::ql_margin());
         (total - margin * 2.).min(max).max(px(1.))
     };
-    gpui::size(
+    let plain = gpui::size(
         side(viewport.width, theme::ql_max_w()),
         side(viewport.height, theme::ql_max_h()),
+    );
+    // Only a picture taller than wide makes a tall card; a landscape or square one keeps the
+    // plain one, whatever its ratio.
+    let Some((width, height)) = fit.filter(|(w, h)| *h > *w && *w > 0) else {
+        return plain;
+    };
+    let stage_h = (plain.height - theme::h_bar() - theme::h_ctx() - px(2.)).max(px(1.));
+    // The picture has the stage above the control bar's strip.
+    let picture_h = (stage_h - video_bar_room()).max(px(1.));
+    let picture_w = picture_h * width as f32 / height as f32;
+    gpui::size(
+        (picture_w + pdf_pad() * 2.)
+            .max(look_hints_min_w())
+            .min(plain.width)
+            .max(px(1.)),
+        plain.height,
     )
+}
+
+/// Quick Look card size for a window: most of it, keeping a margin on every side, and no larger
+/// than [`theme::ql_max_w()`] × [`theme::ql_max_h()`] on big screens.
+pub(crate) fn look_card(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
+    look_card_for(viewport, None)
+}
+
+/// (Width, height) of the portrait video Quick Look shows, once the player reported them; `None`
+/// for a landscape or square video, one whose size isn't known yet, and anything but a video.
+fn portrait_fit(body: &PreviewBody) -> Option<(u32, u32)> {
+    let PreviewBody::Video(view) = body else {
+        return None;
+    };
+    view.meta
+        .map(|meta| (meta.width, meta.height))
+        .filter(|(w, h)| *h > *w && *w > 0)
 }
 
 /// Quick Look's stage (between the title and bottom bars and their hairlines) for a window.
@@ -4229,20 +4322,23 @@ fn floating(pill: gpui::Stateful<gpui::Div>, end: bool) -> AnyElement {
         .flex()
         .when(end, gpui::Styled::justify_end)
         .when(!end, gpui::Styled::justify_center)
-        .child(
-            pill.occlude()
-                .h(theme::h_ctl() + theme::s_4())
-                .p(theme::s_2())
-                .flex()
-                .items_center()
-                .gap(theme::s_2())
-                .rounded(theme::R_FULL)
-                .bg(theme::overlay())
-                .shadow(theme::elev_float())
-                .text_size(theme::fs_12())
-                .text_color(theme::text_muted()),
-        )
+        .child(self::pill(pill))
         .into_any_element()
+}
+
+/// The pill itself, whatever places it: it occludes, so clicks on it don't reach what's behind.
+fn pill(pill: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    pill.occlude()
+        .h(theme::h_ctl() + theme::s_4())
+        .p(theme::s_2())
+        .flex()
+        .items_center()
+        .gap(theme::s_2())
+        .rounded(theme::R_FULL)
+        .bg(theme::overlay())
+        .shadow(theme::elev_float())
+        .text_size(theme::fs_12())
+        .text_color(theme::text_muted())
 }
 
 /// Over a video that can't be played here: the picture stays, with a pill saying why it doesn't
@@ -4375,6 +4471,13 @@ fn pdf_pad() -> gpui::Pixels {
 }
 fn pdf_pad_bottom() -> gpui::Pixels {
     crate::theme::scaled_px(56.)
+}
+/// The strip a portrait video's control bar sits in, below the picture. The card's width leaves
+/// this much of the stage's height to the picture ([`look_card_for`]), and the stage draws the bar
+/// in exactly this much ([`Explorer::video_look`]), so the two must agree. Not `pdf_pad_bottom`:
+/// that one is the page control's room, close by coincidence.
+fn video_bar_room() -> gpui::Pixels {
+    theme::h_ctl() + theme::s_4() + theme::s_8()
 }
 
 /// Quick Look zoom: fit to window by default; the wheel zooms around the pointer, a click toggles
@@ -5500,6 +5603,85 @@ mod zoom_tests {
             crate::theme::scaled_px(10.),
         ));
         assert!(tiny.width > px(0.) && tiny.height > px(0.));
+    }
+
+    /// A portrait video gets a card as tall as the plain one and only as wide as its picture plus
+    /// room on both sides, but at least wide enough for the controls and the key hints, and never
+    /// wider than the plain card. A landscape or square video, an unknown size, and a tiny window
+    /// all get the plain card.
+    #[test]
+    fn a_portrait_video_gets_a_tall_card() {
+        let viewport = gpui::size(
+            crate::theme::scaled_px(1280.),
+            crate::theme::scaled_px(800.),
+        );
+        let plain = look_card(viewport);
+        let tall = look_card_for(viewport, Some((1080, 1920)));
+        assert_eq!(tall.height, plain.height, "as tall as the plain card");
+        assert!(
+            look_hints_min_w() <= tall.width && tall.width < plain.width,
+            "narrower than the plain card, wide enough for the controls: {:?}",
+            tall.width
+        );
+        // The picture gets the stage minus the control bar's strip. A 9:16 one at that height is
+        // narrower than the hints' minimum width, so the card stops at that width and the picture
+        // sits in the middle with room on both sides (as it does on every screen: even the tallest
+        // card leaves a 9:16 picture under 640 wide).
+        let stage_h = plain.height - theme::h_bar() - theme::h_ctx() - px(2.);
+        let picture_h = stage_h - video_bar_room();
+        assert_eq!(
+            tall.width,
+            look_hints_min_w(),
+            "stopped at the hints' width"
+        );
+        let picture_w = picture_h * 9. / 16.;
+        assert!(
+            picture_w + pdf_pad() * 2. <= tall.width,
+            "the 9:16 picture fits with room on both sides: {picture_w:?} in {:?}",
+            tall.width
+        );
+        // A squarer portrait shapes the card by its width once that is past the hints' minimum:
+        // on a big screen (the card at its cap) a 3:4 picture is, and the card is its width plus
+        // the room on both sides, to the pixel; on the small window above it isn't, and the card
+        // stops at 640 like the 9:16 one.
+        let big = gpui::size(
+            crate::theme::scaled_px(1920.),
+            crate::theme::scaled_px(1200.),
+        );
+        let plain_big = look_card(big);
+        let big_picture_h =
+            plain_big.height - theme::h_bar() - theme::h_ctx() - px(2.) - video_bar_room();
+        let three_four = look_card_for(big, Some((1080, 1440)));
+        assert_eq!(three_four.height, plain_big.height);
+        let expected_w = big_picture_h * 3. / 4. + pdf_pad() * 2.;
+        assert!(
+            (three_four.width - expected_w).abs() < px(0.5)
+                && three_four.width > look_hints_min_w(),
+            "3:4 shapes the card on a big screen: {:?} (expected {expected_w:?})",
+            three_four.width
+        );
+        assert_eq!(
+            look_card_for(viewport, Some((1080, 1440))),
+            tall,
+            "not on the small one"
+        );
+        // Anything not portrait, or unknown, is the plain card.
+        assert_eq!(look_card_for(viewport, Some((1920, 1080))), plain);
+        assert_eq!(look_card_for(viewport, Some((1, 1))), plain, "square");
+        assert_eq!(
+            look_card_for(viewport, Some((0, 1920))),
+            plain,
+            "no width yet"
+        );
+        assert_eq!(look_card_for(viewport, None), plain);
+        // A window too narrow for the hints still gets a card that fits it.
+        let small = gpui::size(crate::theme::scaled_px(300.), crate::theme::scaled_px(300.));
+        let plain_small = look_card(small);
+        assert_eq!(
+            look_card_for(small, Some((1080, 1920))),
+            plain_small,
+            "the plain card is already too narrow to shrink"
+        );
     }
 }
 

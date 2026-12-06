@@ -4,7 +4,7 @@
 use super::*;
 use crate::explorer::{PreviewBody, VideoUiState};
 use crate::shell::{VideoCommand, VideoEvent, VideoMeta};
-use gpui::{RenderImage, px};
+use gpui::{Bounds, Pixels, RenderImage, px};
 
 /// The video volume and mute are shared by the whole process (tests run side by side): the tests
 /// that set or read them take turns, as the thumb host tests do for their host.
@@ -703,4 +703,200 @@ fn a_file_that_is_not_a_video_starts_no_player(cx: &mut TestAppContext) {
         shell.video_opens.lock()
     );
     assert!(view.update(cx, |v, _| v.video_session.is_none()));
+}
+
+/// What the player reports about a portrait phone video.
+fn portrait_meta(duration_ms: u64) -> VideoMeta {
+    VideoMeta {
+        duration_ms,
+        width: 1080,
+        height: 1920,
+        has_audio: true,
+    }
+}
+
+/// Quick Look's card and stage on screen, once drawn.
+fn look_bounds(cx: &mut VisualTestContext) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let card = cx.debug_bounds("quick-look").expect("the card is drawn");
+    let stage = cx.debug_bounds("ql-stage").expect("the stage is drawn");
+    (card, stage)
+}
+
+/// The plain card's size and the least width a portrait card has, for the window on screen.
+fn plain_card(view: &Entity<Explorer>, cx: &mut VisualTestContext) -> (gpui::Size<Pixels>, Pixels) {
+    view.update(cx, |v, _| v.look_card_for_test())
+}
+
+/// A portrait video gets a tall card once the player has reported its size: the stage's long side
+/// went to the player as the frame box (the orientation isn't known when it starts), the card is
+/// as tall as the plain one and narrower, and the controls sit in a strip under the picture, not
+/// on it.
+#[gpui::test]
+fn a_portrait_video_gets_a_tall_card(cx: &mut TestAppContext) {
+    let (view, cx, shell) = folder(vec![file("clip.mp4", 4096)], cx);
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "the player", |v| {
+        v.video_player_ready_for_test() && video_state(v).is_some()
+    });
+    let (_, options) = shell.video_opens.lock()[0].clone();
+    assert_eq!(
+        options.max_w, options.max_h,
+        "the stage's long side on both axes: {options:?}"
+    );
+    assert!(options.max_w > 0);
+
+    // Until the size is known the card is the plain one.
+    let (before, _) = look_bounds(cx);
+    assert!(
+        before.size.width > before.size.height,
+        "the plain card is wide: {:?}",
+        before.size
+    );
+
+    shell.send_video(VideoEvent::Ready(portrait_meta(90_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    let (card, stage) = look_bounds(cx);
+    let (plain, hints_min_w) = plain_card(&view, cx);
+    assert_eq!(card.size.height, plain.height, "as tall as the plain card");
+    assert!(
+        card.size.width < plain.width,
+        "narrower than the plain card: {:?} in {:?}",
+        card.size,
+        plain
+    );
+    assert!(
+        card.size.width >= hints_min_w,
+        "wide enough for the controls and key hints: {:?}",
+        card.size.width
+    );
+    assert_eq!(
+        stage.size.width, card.size.width,
+        "the stage is the card's width"
+    );
+
+    // The picture has the stage above the control bar's strip.
+    let picture = cx
+        .debug_bounds("ql-video-picture")
+        .expect("the picture's box");
+    let bar = cx.debug_bounds("ql-video-bar").expect("the bar's strip");
+    assert_eq!(picture.origin.x, stage.origin.x);
+    assert_eq!(
+        picture.size.width, stage.size.width,
+        "the picture's box is the stage's width"
+    );
+    assert!(
+        bar.origin.y >= picture.origin.y + picture.size.height,
+        "the strip is under the picture: bar {:?}, picture {:?}",
+        bar,
+        picture
+    );
+    // Within the stage's bottom hairline (`ql-stage`'s box includes its border).
+    assert!(
+        (bar.origin.y + bar.size.height - (stage.origin.y + stage.size.height)).abs() <= px(1.),
+        "the strip ends with the stage: bar bottom {:?}, stage bottom {:?}",
+        bar.origin.y + bar.size.height,
+        stage.origin.y + stage.size.height
+    );
+    assert!(
+        bar.size.height < crate::theme::scaled_px(80.),
+        "a strip, not a share of the stage: {:?}",
+        bar.size.height
+    );
+    let controls = cx.debug_bounds("ql-video-controls").expect("the controls");
+    assert!(
+        controls.origin.y >= bar.origin.y
+            && controls.origin.y + controls.size.height <= bar.origin.y + bar.size.height + px(1.),
+        "the controls are in the strip: {controls:?} in {bar:?}"
+    );
+}
+
+/// A landscape video keeps the wide card and the controls floating over the stage's bottom, as
+/// before.
+#[gpui::test]
+fn a_landscape_video_keeps_the_wide_card(cx: &mut TestAppContext) {
+    let (view, cx, shell) = folder(vec![file("clip.mp4", 4096)], cx);
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "the player", |v| {
+        v.video_player_ready_for_test() && video_state(v).is_some()
+    });
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    let (card, _) = look_bounds(cx);
+    assert_eq!(card.size, plain_card(&view, cx).0);
+    assert!(card.size.width > card.size.height, "wide: {:?}", card.size);
+    assert!(
+        cx.debug_bounds("ql-video-bar").is_none(),
+        "no strip: the controls float"
+    );
+    assert!(
+        cx.debug_bounds("ql-video-controls").is_some(),
+        "the controls are there"
+    );
+    assert!(
+        cx.debug_bounds("ql-video-picture").is_none(),
+        "no picture's box either"
+    );
+}
+
+/// Stepping down the list, the card follows each item: tall for a portrait video, wide again for
+/// a landscape one, and still wide for a picture.
+#[gpui::test]
+fn stepping_between_portrait_and_landscape_resizes_the_card(cx: &mut TestAppContext) {
+    let (view, cx, shell) = folder(
+        vec![
+            file("a.mp4", 4096),
+            file("b.mp4", 4096),
+            file("c.png", 4096),
+        ],
+        cx,
+    );
+    let (plain, _) = plain_card(&view, cx);
+
+    cx.simulate_keystrokes("down space");
+    wait_until(
+        cx,
+        &view,
+        "the first player",
+        Explorer::video_player_ready_for_test,
+    );
+    shell.send_video(VideoEvent::Ready(portrait_meta(90_000)));
+    wait_until(cx, &view, "the first video's size", |v| {
+        video_meta(v).is_some_and(|m| m.height > m.width)
+    });
+    let (card, _) = look_bounds(cx);
+    assert!(card.size.height > card.size.width, "tall: {:?}", card.size);
+    assert_eq!(card.size.height, plain.height);
+
+    cx.simulate_keystrokes("down");
+    wait_until(cx, &view, "the next player", |_| {
+        shell.video_opens.lock().len() == 2
+    });
+    wait_until(cx, &view, "the next player runs", |v| {
+        v.video_player_ready_for_test() && video_state(v).is_some()
+    });
+    // Until the size is reported, the card is back to the plain one: nothing is left over.
+    let (card, _) = look_bounds(cx);
+    assert_eq!(card.size, plain, "plain until the size is known");
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "the next video's size", |v| {
+        video_meta(v).is_some_and(|m| m.width > m.height)
+    });
+    let (card, _) = look_bounds(cx);
+    assert_eq!(card.size, plain, "wide for a landscape video");
+
+    cx.simulate_keystrokes("down");
+    wait_until(cx, &view, "the picture previewed", |v| {
+        v.preview
+            .as_ref()
+            .is_some_and(|p| p.entry.name.as_ref() == "c.png" && previewed(v))
+    });
+    let (card, _) = look_bounds(cx);
+    assert_eq!(card.size, plain, "wide for a picture");
+    assert!(cx.debug_bounds("ql-video").is_none(), "no video on screen");
 }

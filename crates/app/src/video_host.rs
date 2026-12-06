@@ -37,6 +37,11 @@ pub(crate) const HOST_ARG: &str = "--video-host";
 /// Frames are fitted inside this, keeping their aspect ratio.
 const MAX_W: u32 = 1920;
 const MAX_H: u32 = 1080;
+/// The longest side a frame may have.
+const MAX_SIDE: u32 = MAX_W;
+/// The pixels a frame may have: a 1920 × 1080 landscape frame and a 1080 × 1920 portrait one
+/// both fit.
+const MAX_AREA: u64 = MAX_W as u64 * MAX_H as u64;
 /// Two slots: the host writes the one the reader isn't on.
 const SLOT_COUNT: usize = 2;
 const SLOT_BYTES: usize = (MAX_W as usize) * (MAX_H as usize) * 4;
@@ -138,18 +143,39 @@ pub(crate) fn file_url(path: &Path) -> String {
 }
 
 /// The frame size for a `width` x `height` video fitted inside `max_w` x `max_h`: its own size when
-/// it is smaller, even sides otherwise (what the video scaler wants).
+/// it is smaller, even sides otherwise (what the video scaler wants). The result always fits a
+/// slot ([`fits`]).
 pub(crate) fn fit_size(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32) {
     let (width, height) = (width.max(2), height.max(2));
-    let (max_w, max_h) = (max_w.clamp(2, MAX_W), max_h.clamp(2, MAX_H));
+    let (max_w, max_h) = (max_w.clamp(2, MAX_SIDE), max_h.clamp(2, MAX_SIDE));
     // A video that already fits keeps its own size, odd sides and all.
-    if width <= max_w && height <= max_h {
+    if width <= max_w && height <= max_h && fits(width, height) {
         return (width, height);
     }
-    let scale = (f64::from(max_w) / f64::from(width)).min(f64::from(max_h) / f64::from(height));
+    let mut scale = (f64::from(max_w) / f64::from(width)).min(f64::from(max_h) / f64::from(height));
+    // A box taller than the slot is wide (a portrait card) may still ask for too many pixels.
+    if !fits(width, height) {
+        let area = f64::from(width) * f64::from(height);
+        scale = scale.min((MAX_AREA as f64 / area).sqrt());
+    }
     let fit =
         |side: u32, max: u32| (((f64::from(side) * scale).round() as u32).max(2) & !1).min(max);
-    (fit(width, max_w), fit(height, max_h))
+    let (mut w, mut h) = (fit(width, max_w), fit(height, max_h));
+    // Rounding can leave a pixel or two over the area; even steps down close that.
+    while !fits(w, h) {
+        w = (w - 2).max(2);
+        h = (h - 2).max(2);
+    }
+    (w, h)
+}
+
+/// Whether a frame of this size fits a slot: an area limit, so either orientation is fine.
+const fn fits(width: u32, height: u32) -> bool {
+    width >= 2
+        && height >= 2
+        && width <= MAX_SIDE
+        && height <= MAX_SIDE
+        && (width as u64) * (height as u64) <= MAX_AREA
 }
 
 // ───────────────────────── Shared frames ─────────────────────────
@@ -275,7 +301,7 @@ impl MappedFrames {
         src: &[u8],
         pts_ms: u64,
     ) -> u64 {
-        if width == 0 || height == 0 || width > MAX_W || height > MAX_H {
+        if !fits(width, height) {
             return self.header().write_seq.load(Ordering::Relaxed);
         }
         let stride = width as usize * 4;
@@ -320,7 +346,7 @@ impl MappedFrames {
                 header.width.load(Ordering::Relaxed),
                 header.height.load(Ordering::Relaxed),
             );
-            if slot >= SLOT_COUNT || width == 0 || height == 0 || width > MAX_W || height > MAX_H {
+            if slot >= SLOT_COUNT || !fits(width, height) {
                 return None;
             }
             let bgra = self
@@ -355,8 +381,8 @@ pub(crate) fn open(
     };
     let request = Command::Open {
         path: path.to_path_buf(),
-        max_w: options.max_w.clamp(1, MAX_W),
-        max_h: options.max_h.clamp(1, MAX_H),
+        max_w: options.max_w.clamp(2, MAX_SIDE),
+        max_h: options.max_h.clamp(2, MAX_SIDE),
         autoplay: options.autoplay,
         volume: options.volume,
         muted: options.muted,
@@ -877,7 +903,11 @@ pub(crate) mod tests {
             }
         });
         let mut seen = 0;
-        for _ in 0..20_000 {
+        // Read until the writer has published a good number of frames, within a deadline: a fixed
+        // count of reads can run out before the writer thread gets the CPU under a loaded test run,
+        // and "no torn frame" is only meaningful once some frames were read.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while seen < 2_000 && Instant::now() < deadline {
             if let Some(frame) = reader.read_frame() {
                 seen += 1;
                 let first = &frame.bgra[..4];
@@ -934,6 +964,73 @@ pub(crate) mod tests {
         assert_eq!(fit_size(1280, 720, 1920, 1080), (1280, 720));
         assert_eq!(fit_size(1000, 2000, 1920, 1080), (540, 1080));
         assert_eq!(fit_size(16, 9, 600, 400), (16, 9));
+    }
+
+    /// A portrait video in a box the stage's long side on both axes (the orientation isn't known
+    /// when the player starts): it keeps its height, and the slot's area, not its 1080 height,
+    /// is what bounds it.
+    #[test]
+    fn a_portrait_frame_keeps_its_height() {
+        assert_eq!(fit_size(1080, 1920, 1920, 1920), (1080, 1920));
+        assert_eq!(fit_size(2160, 3840, 1920, 1920), (1080, 1920));
+        assert_eq!(fit_size(3840, 2160, 1920, 1920), (1920, 1080));
+        // A 1280 × 800 window: the stage's long side is about 1126 device pixels.
+        let (w, h) = fit_size(1080, 1920, 1126, 1126);
+        assert_eq!((w, h), (632, 1126));
+        assert!(fits(w, h));
+        assert_eq!(w % 2, 0, "the scaler wants even sides");
+        assert!(
+            (i64::from(w) * 16 - i64::from(h) * 9).abs() <= 32,
+            "9:16 kept: {w} × {h}"
+        );
+    }
+
+    /// Whatever comes in, the size handed back fits a slot: never more than 1920 × 1080 pixels
+    /// and never a side over 1920, so a write can't run past the slot whatever the stage asks.
+    #[test]
+    fn fit_size_never_exceeds_the_slot() {
+        let sides = [
+            1, 2, 3, 7, 16, 100, 1079, 1080, 1081, 1920, 1921, 2000, 3840, 4000,
+        ];
+        let boxes = [1, 2, 100, 640, 1126, 1920, 4400];
+        for &w in &sides {
+            for &h in &sides {
+                for &mw in &boxes {
+                    for &mh in &boxes {
+                        let (fw, fh) = fit_size(w, h, mw, mh);
+                        assert!(
+                            fits(fw, fh),
+                            "fit_size({w}, {h}, {mw}, {mh}) = {fw} × {fh} doesn't fit a slot"
+                        );
+                        // Smaller than what was asked for, or the same: never scaled up.
+                        assert!(
+                            fw <= w.max(2) && fh <= h.max(2),
+                            "upscaled {w} × {h} to {fw} × {fh}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A slot holds a portrait frame at full size, and one with too many pixels is refused without
+    /// disturbing the frame already there.
+    #[test]
+    fn a_portrait_frame_fits_a_slot() {
+        let (_, mut frames) = MappedFrames::create().expect("a buffer");
+        let (w, h) = (1080u32, 1920u32);
+        let seq = frames.write_frame(w, h, (w * 4) as usize, &vec![0; (w * h * 4) as usize], 0);
+        assert_eq!(seq, 1, "the portrait frame was written");
+        let frame = frames.read_frame().expect("the frame");
+        assert_eq!((frame.width, frame.height), (1080, 1920));
+
+        for (w, h) in [(1921u32, 1080u32), (1081, 1920), (1921, 1921)] {
+            let seq =
+                frames.write_frame(w, h, (w * 4) as usize, &vec![0; (w * h * 4) as usize], 10);
+            assert_eq!(seq, 1, "{w} × {h} was refused");
+        }
+        let frame = frames.read_frame().expect("the frame is still there");
+        assert_eq!((frame.width, frame.height), (1080, 1920));
     }
 
     /// A real host process opens a file, reports its metadata, sends frames, seeks and pauses.

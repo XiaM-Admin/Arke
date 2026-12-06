@@ -59,6 +59,15 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   width/height/stride/pts) + 2 slots. Writer: write slot, then `active_slot.store(Release)`,
   then `write_seq.fetch_add(1, Release)`. Reader: read seq (Acquire) → slot → copy → re-read seq;
   retry once, then skip the frame. `read_frame` returns `None` until the first publish.
+- **Frame size limit (area, not a box)**: a frame fits a slot when `width × height ≤ 1920 × 1080`
+  and each side is in `2..=1920` (`video_host::fits`). The limit is an area so a 1080 × 1920
+  portrait frame passes at full size; `MAX_W`/`MAX_H` only size the slots. `fit_size` never
+  scales up, keeps odd sides when the video already fits, and always returns a size that `fits`
+  (it steps both sides down by 2 if rounding overshoots the area). `Command::Open` clamps
+  `max_w`/`max_h` to `2..=1920` each, so the UI may send the stage's long side on both axes
+  (`Explorer::video_frame_size`): the video's orientation isn't known when the host starts, and
+  `fit_size` bounds a landscape video by the box's width in practice and a portrait one by its
+  height.
 - **Timeouts**: local 5 s / UNC 8 s (`OPEN_TIMEOUT`, `OPEN_TIMEOUT_NETWORK`); both 1500 ms under
   `cfg(test)`. Watchdog posts `VideoEvent::Error` if no `Ready` before the deadline. Child EOF
   (crash or exit) posts `Error("the video host stopped")`.
@@ -110,6 +119,9 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | `a_damaged_video_falls_back_to_its_icon` / `a_player_that_cannot_start_is_not_retried` | `Unsupported`/icon fallback; no second open |
 | `video_host::tests::a_host_plays_a_file` / `a_crashing_host_is_reported` / `a_host_that_never_opens_is_given_up_on` | end-to-end protocol, EOF classification, watchdog timing (player handle kept alive!) |
 | `video_host::tests::a_frame_read_while_it_is_replaced_is_never_half_written` | ring seq guard: never a torn frame |
+| `video_host::tests::frames_fit_the_stage_without_upscaling` / `a_portrait_frame_keeps_its_height` / `fit_size_never_exceeds_the_slot` | `fit_size` never upscales, keeps 9:16, and the result always `fits` (exhaustive grid) |
+| `video_host::tests::a_portrait_frame_fits_a_slot` | a 1080 × 1920 frame writes and reads back; one over the area is refused without disturbing the last frame |
+| `tests_preview_video::a_portrait_video_gets_a_tall_card` / `a_landscape_video_keeps_the_wide_card` / `stepping_between_portrait_and_landscape_resizes_the_card` | `max_w == max_h` (the long side); the card is tall only after `Ready` with a portrait size, the controls sit in a strip under the picture; landscape and pictures keep the plain card |
 | `video_host::tests::a_windows_path_becomes_a_file_url` | CJK path stays raw in the URL (no UTF-8 percent escapes); `%`/`#`/space still escaped |
 
 ### 7. Wrong vs Correct
@@ -149,6 +161,18 @@ let (_player, events) = open(&path, &options)?;
   `--exact --ignored` and `ARKE_VIDEO_HOST_CHILD=1`).
 - **FakeShell fixtures by file name**: `unavailable*` → `Err(ShellError::Host(..))`, `broken*` →
   degraded result, anything else plays; mirror this for any new media fake.
+- **Quick Look card shape**: `explorer_preview::look_card_for(viewport, fit)` returns the plain
+  landscape card for everything except a portrait video whose size the player has reported
+  (`portrait_fit`: `Video` body, `meta.height > meta.width > 0`). A portrait card is as tall as
+  the plain one, the picture's width plus `pdf_pad()` on both sides, floored at
+  `look_hints_min_w()` (the key hints' width, which also fits the controls), capped at the plain
+  width. The size switches on the frame after `VideoEvent::Ready` with no animation (the `Open`
+  command is sent once, before the size is known, so the frame box is the stage's long side on
+  both axes). In a portrait card the stage is a column: the picture (`ql-video-picture`,
+  `flex_1`) over a strip of `video_bar_room()` holding the controls (`ql-video-bar`); the plain
+  card keeps `floating()`. `video_bar_room()` is the one number both the card width and the
+  stage layout use — change it in one place. Pills share their style through `pill()`; `floating()`
+  is `pill()` plus absolute placement at the stage's bottom.
 - **Windows interop lints**: workspace lints deny `undocumented_unsafe_blocks`; use `&raw mut` /
   `&raw const` for out-pointers, `.cast_signed()` for `u32 → i32` FFI casts, and keep
   `#[allow(.., reason = "..")]` attributes justified.
