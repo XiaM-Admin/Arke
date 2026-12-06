@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Video lifecycle contract: sync_video_session is the single start/stop entry, Ready is the first event (duration known there), State every 250ms, drop_image_later for frames; the autoplay contract changes in this task"}
+{"file": ".trellis/spec/arke-app/backend/settings-json.md", "reason": "Conventions for persisted files next to settings.json: serde(other)/default tolerance, FILE_VERSION, background read, atomic replace_file, never in the export"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Mirror search_history.rs (Global entity, SAVE_DELAY, single writer thread, loaded guard) rather than inventing a second persistence pattern; do not couple to its private recordable()"}
