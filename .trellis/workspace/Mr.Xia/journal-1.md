@@ -248,3 +248,37 @@ Quick Look's videos play at 0.5x-2x: a right-click on the picture or the speed c
 ### Status
 
 [OK] **Completed**
+
+
+## Session 11: Quick Look 音量垂直浮层
+<!-- trellis-session: v=2 fp=bac08460de1922fe -->
+
+**Date**: 2026-12-07
+**Task**: Quick Look 音量垂直浮层
+**Package**: arke-app
+**Branch**: `main`
+
+### Summary
+
+The video controls bar loses its 72 px sideways volume slider: the speaker opens a narrow vertical panel above it (below it when the bar is dragged too near the stage's top and the card would clip it), after 120 ms of hover; leaving both closes it after 250 ms, a held slider never does, and the closing ghost is inert. Volume grows upward (0 at the bottom), clicking the track jumps, the wheel turns 5% a notch, and the speaker's waves follow the volume (two, one, none) with the crossed icon only for silence. Clicking the speaker or M mutes and remembers the last audible volume (5% floor, 50% default); a click from a mute or from 0 restores it. Session-only in prefs; new vertical slider in slider.rs; spec media-hosts.md updated. 6 new GPUI tests plus the updated M test; in-scope 46/46 serial; fmt clean; clippy only the pre-existing tests_tabs baseline.
+
+### Main Changes
+
+- Volume is a vertical panel over the speaker; the controls bar is 72 px narrower
+- Hover opens after 120 ms, leaving closes after 250 ms, a drag keeps it, the wheel is 5% a notch
+- Icon states follow the volume; mute or 0 restores the last audible volume
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c3e8f16` | feat(preview): Quick Look's video speed, and the volume over the speaker |
+| `de770a9` | chore(task): archive 12-07-quick-look-volume-popover |
+
+### Testing
+
+- [OK] 6 new volume tests (open/close geometry, drag keeps, mute/restore, drag to 0, wheel, flip at the stage top); preview_video 46/46; full app 1827 passed, 12 known environment failures (2 fail alone too: locale sort, DNS)
+
+### Status
+
+[OK] **Completed**

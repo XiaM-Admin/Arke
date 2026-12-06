@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 10
+- **Total Sessions**: 11
 - **Last Active**: 2026-12-07
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~250 | Active |
+| `journal-1.md` | ~284 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 11 | 2026-12-07 | Quick Look 音量垂直浮层 | `c3e8f16`, `de770a9` | `main` |
 | 10 | 2026-12-07 | Quick Look 视频倍速播放 | `c3e8f16`, `c9f352c` | `main` |
 | 6 | 2026-12-03 | Reuse the window already showing an opened folder | `9d9ad75` | `main` |
 | 5 | 2026-12-03 | Custom terminal program for Open in Terminal | `8aad13f`, `f366280` | `main` |
