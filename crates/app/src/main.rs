@@ -117,6 +117,7 @@ mod update_quiet;
 mod update_route;
 mod update_sig;
 mod video_host;
+mod video_positions;
 mod whats_new;
 mod win;
 mod win_bin_evict;
@@ -684,6 +685,15 @@ fn app_main(mut args: Args) {
                 None
             } else {
                 search_history::default_path()
+            },
+            cx,
+        );
+        // Where each video stopped, for Quick Look to go on from; benchmarks keep it in memory only
+        video_positions::VideoPositions::init(
+            if bench.is_some() {
+                None
+            } else {
+                video_positions::default_path()
             },
             cx,
         );

@@ -70,6 +70,7 @@ use crate::shell::{
 };
 use crate::splitter::{DragEnd, Splitter};
 use crate::theme::{self, UiFont as _};
+use crate::video_positions::RESUME_MIN_MS;
 pub(crate) use pdf_pane::RenderedPage;
 #[cfg(test)]
 pub(crate) use text::take_built_rows_for_test;
@@ -1103,6 +1104,8 @@ impl Explorer {
     /// Replace the preview and drop the old image from the GPU atlas so memory doesn't grow while
     /// browsing images.
     fn set_preview(&mut self, preview: Option<Preview>, cx: &mut Context<Self>) {
+        // The item on screen is about to go: where its video stopped goes with it.
+        self.remember_video_stop(cx);
         match self.preview.take() {
             Some(Preview {
                 body: PreviewBody::Image { image, .. },
@@ -1300,13 +1303,13 @@ impl Explorer {
     /// Quick Look open on a playable video has a player, anything else has none.
     pub(super) fn sync_video_session(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.video_target() else {
-            self.stop_video_session();
+            self.stop_video_session(cx);
             return;
         };
         if self.video_session.as_ref().is_some_and(|s| s.path == path) {
             return;
         }
-        self.stop_video_session();
+        self.stop_video_session(cx);
         self.video_gen += 1;
         let generation = self.video_gen;
         self.video_session = Some(VideoSession {
@@ -1318,7 +1321,9 @@ impl Explorer {
         let options = VideoOpenOptions {
             max_w,
             max_h,
-            autoplay: true,
+            // Opened still: `Ready` decides where to start (see `handle_video_event`), so a video
+            // resumed from where it stopped never shows its first frames first.
+            autoplay: false,
             volume: crate::prefs::video_volume(),
             muted: crate::prefs::video_muted(),
         };
@@ -1337,7 +1342,8 @@ impl Explorer {
 
     /// Stops playback at once (Close silences the audio) and lets the player go. Does nothing when
     /// none is running.
-    fn stop_video_session(&mut self) {
+    fn stop_video_session(&mut self, cx: &mut Context<Self>) {
+        self.remember_video_stop(cx);
         // A drag can end without its release when Quick Look closes; the next video starts clean.
         self.video_seek_drag.set(false);
         self.video_seek_target.set(None);
@@ -1346,6 +1352,29 @@ impl Explorer {
         {
             player.close();
         }
+    }
+
+    /// Where the video that was playing stopped, for the next time it's opened. Called before the
+    /// item goes away ([`Self::set_preview`] takes the preview first) and before the player is
+    /// closed. Only the video the player was started for: once the preview has moved on, there's
+    /// nothing to read for it and the next video's state must not be taken for it.
+    fn remember_video_stop(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.video_session.as_ref().map(|s| s.path.clone()) else {
+            return;
+        };
+        let Some(preview) = self.preview.as_ref().filter(|p| p.path == path) else {
+            return;
+        };
+        let PreviewBody::Video(view) = &preview.body else {
+            return;
+        };
+        crate::video_positions::VideoPositions::record(
+            &path,
+            view.position_ms,
+            view.meta.map(|meta| meta.duration_ms),
+            view.state == VideoUiState::Ended,
+            cx,
+        );
     }
 
     /// The item Quick Look should play: a video with content on this device or a share. A server
@@ -1464,6 +1493,23 @@ impl Explorer {
                         view.state = VideoUiState::Playing;
                     }
                 }
+                // The player was opened still; start where this one stopped last time, if that's
+                // somewhere worth going back to (and still inside the file: it may have been
+                // replaced by a shorter one). The bar shows that spot at once, before the first
+                // state report.
+                let resume = crate::video_positions::VideoPositions::resume_at(&path, cx)
+                    .filter(|p| *p < meta.duration_ms.saturating_sub(RESUME_MIN_MS));
+                if let Some(p) = resume
+                    && let Some(view) = self.video_view(&path)
+                {
+                    view.position_ms = p;
+                }
+                if let Some(player) = self.video_player() {
+                    if let Some(p) = resume {
+                        player.control(VideoCommand::Seek(p));
+                    }
+                    player.control(VideoCommand::Play);
+                }
             }
             VideoEvent::State {
                 playing,
@@ -1570,7 +1616,7 @@ impl Explorer {
     /// Playback stopped for good: the picture stays under a notice that the format can't be played
     /// here, or, with no picture at all, the item falls back to its icon and details.
     fn video_failed(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.stop_video_session();
+        self.stop_video_session(cx);
         let Some(preview) = self.preview.as_mut().filter(|p| p.path == path) else {
             return;
         };

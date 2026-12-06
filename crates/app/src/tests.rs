@@ -354,6 +354,27 @@ impl FakeShell {
         self.video_commands.lock().clone()
     }
 
+    /// Forgets the commands logged so far: the next open's commands are checked on their own.
+    fn clear_video_commands(&self) {
+        self.video_commands.lock().clear();
+    }
+
+    /// The commands sent after the start: the player is opened still and Quick Look's answer to
+    /// `Ready` is a `Seek` (where the video stopped last time, if anywhere) and a `Play`. That
+    /// start is the host's old autoplay, not what the keys and bar do, so tests of those skip it.
+    fn video_commands_after_start(&self) -> Vec<crate::shell::VideoCommand> {
+        let mut commands = self.video_commands();
+        if commands.first() == Some(&crate::shell::VideoCommand::Play) {
+            commands.remove(0);
+        } else if commands.len() >= 2
+            && matches!(commands[0], crate::shell::VideoCommand::Seek(_))
+            && commands[1] == crate::shell::VideoCommand::Play
+        {
+            commands.drain(..2);
+        }
+        commands
+    }
+
     /// Sends `event` to the video player opened last; the test must have waited for one.
     fn send_video(&self, event: crate::shell::VideoEvent) {
         let sender = self

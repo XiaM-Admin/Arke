@@ -129,7 +129,10 @@ fn quick_look_starts_a_player_for_the_video(cx: &mut TestAppContext) {
     assert_eq!(opens.len(), 1, "one player for Quick Look: {opens:?}");
     let (path, options) = &opens[0];
     assert_eq!(path, &PathBuf::from(r"C:\clips\clip.mp4"));
-    assert!(options.autoplay, "Quick Look plays as soon as it opens");
+    assert!(
+        !options.autoplay,
+        "opened still: Quick Look starts it at Ready, where it stopped last time"
+    );
     assert_eq!(options.volume, 0.25, "the volume last used");
     assert!(options.muted, "the mute last chosen");
     assert!(
@@ -270,7 +273,7 @@ fn p_and_k_play_and_pause_the_video(cx: &mut TestAppContext) {
 
     // P pauses; "piano.txt" stays unselected.
     cx.simulate_keystrokes("p");
-    assert_eq!(shell.video_commands(), [VideoCommand::Pause]);
+    assert_eq!(shell.video_commands_after_start(), [VideoCommand::Pause]);
     assert_eq!(
         view.update(cx, |v, _| video_state(v)),
         Some(VideoUiState::Paused)
@@ -285,7 +288,7 @@ fn p_and_k_play_and_pause_the_video(cx: &mut TestAppContext) {
     // K plays it again; the capital works the same.
     cx.simulate_keystrokes("K");
     assert_eq!(
-        shell.video_commands(),
+        shell.video_commands_after_start(),
         [VideoCommand::Pause, VideoCommand::Play]
     );
     assert_eq!(
@@ -315,7 +318,7 @@ fn p_and_k_play_and_pause_the_video(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("p");
     assert_eq!(
-        shell.video_commands(),
+        shell.video_commands_after_start(),
         [
             VideoCommand::Pause,
             VideoCommand::Play,
@@ -379,7 +382,7 @@ fn arrow_keys_seek_within_the_video(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("left");
     cx.simulate_keystrokes("left");
     assert_eq!(
-        shell.video_commands(),
+        shell.video_commands_after_start(),
         [
             VideoCommand::Seek(10_000),
             VideoCommand::Seek(12_000), // the end
@@ -464,7 +467,7 @@ fn switching_to_another_window_keeps_a_playing_video_open(cx: &mut TestAppContex
         "Quick Look on a video that is playing stays open"
     );
     assert_eq!(shell.stopped_videos(), 0, "the player is left alone");
-    let asked = shell.video_commands();
+    let asked = shell.video_commands_after_start();
     assert!(asked.is_empty(), "the player isn't paused: {asked:?}");
 
     // Windows' frame of the file isn't in yet, and the player is starting behind it: Quick Look
@@ -899,4 +902,184 @@ fn stepping_between_portrait_and_landscape_resizes_the_card(cx: &mut TestAppCont
     let (card, _) = look_bounds(cx);
     assert_eq!(card.size, plain, "wide for a picture");
     assert!(cx.debug_bounds("ql-video").is_none(), "no video on screen");
+}
+
+// ───────────────────────── Resuming where it stopped ─────────────────────────
+
+/// Where Quick Look would start `path`, as the positions store sees it now.
+fn resume_at(path: &std::path::Path, cx: &mut VisualTestContext) -> Option<u64> {
+    cx.update(|_, cx| crate::video_positions::VideoPositions::resume_at(path, cx))
+}
+
+/// Quick Look open on the folder's only video, with `Ready` reported for it (90 s long) and the
+/// player playing from `position_ms`.
+fn opened_at(
+    position_ms: u64,
+    cx: &mut TestAppContext,
+) -> (Entity<Explorer>, &mut VisualTestContext, Arc<FakeShell>) {
+    let (view, cx, shell) = folder(vec![file("clip.mp4", 4096)], cx);
+    cx.simulate_keystrokes("down space");
+    wait_until(
+        cx,
+        &view,
+        "the player",
+        Explorer::video_player_ready_for_test,
+    );
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    shell.send_video(VideoEvent::State {
+        playing: true,
+        ended: false,
+        position_ms,
+    });
+    wait_until(cx, &view, "playing there", |v| {
+        video_position(v) == Some(position_ms) && video_state(v) == Some(VideoUiState::Playing)
+    });
+    (view, cx, shell)
+}
+
+/// A video stopped partway is resumed there next time: the player is opened still, `Ready` is
+/// answered with a `Seek` to that spot and a `Play`, and the bar shows it at once.
+#[gpui::test]
+fn a_video_resumes_where_it_stopped(cx: &mut TestAppContext) {
+    let (view, cx, shell) = opened_at(60_000, cx);
+    cx.simulate_keystrokes("escape");
+    wait_until(cx, &view, "closed", |v| !v.quick_look);
+    let path = PathBuf::from(r"C:\clips\clip.mp4");
+    assert_eq!(
+        resume_at(&path, cx),
+        Some(60_000),
+        "where it stopped is remembered"
+    );
+
+    cx.simulate_keystrokes("space");
+    wait_until(cx, &view, "the second player", |_| {
+        shell.video_opens.lock().len() == 2
+    });
+    assert!(
+        !shell.video_opens.lock()[1].1.autoplay,
+        "opened still the second time too"
+    );
+    shell.clear_video_commands();
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "resumed", |v| video_position(v) == Some(60_000));
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::Seek(60_000), VideoCommand::Play],
+        "Ready is answered with a seek to the spot, then play"
+    );
+}
+
+/// A video that was watched to the end starts over next time, and isn't remembered.
+#[gpui::test]
+fn a_finished_video_starts_over(cx: &mut TestAppContext) {
+    let (view, cx, shell) = opened_at(88_000, cx);
+    shell.send_video(VideoEvent::State {
+        playing: false,
+        ended: true,
+        position_ms: 90_000,
+    });
+    wait_until(cx, &view, "ended", |v| {
+        video_state(v) == Some(VideoUiState::Ended)
+    });
+    cx.simulate_keystrokes("escape");
+    wait_until(cx, &view, "closed", |v| !v.quick_look);
+    assert_eq!(
+        resume_at(Path::new(r"C:\clips\clip.mp4"), cx),
+        None,
+        "finished isn't worth going back to"
+    );
+
+    cx.simulate_keystrokes("space");
+    wait_until(cx, &view, "the second player", |_| {
+        shell.video_opens.lock().len() == 2
+    });
+    shell.clear_video_commands();
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::Play],
+        "from the start, no seek"
+    );
+}
+
+/// A video only opened for a moment starts over too.
+#[gpui::test]
+fn a_barely_started_video_starts_over(cx: &mut TestAppContext) {
+    let (view, cx, shell) = opened_at(2_000, cx);
+    cx.simulate_keystrokes("escape");
+    wait_until(cx, &view, "closed", |v| !v.quick_look);
+    assert_eq!(resume_at(Path::new(r"C:\clips\clip.mp4"), cx), None);
+
+    cx.simulate_keystrokes("space");
+    wait_until(cx, &view, "the second player", |_| {
+        shell.video_opens.lock().len() == 2
+    });
+    shell.clear_video_commands();
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    assert_eq!(shell.video_commands(), [VideoCommand::Play]);
+}
+
+/// Stepping to the next item stops the video, and that stop is remembered like a close.
+#[gpui::test]
+fn stepping_away_records_the_position(cx: &mut TestAppContext) {
+    let (view, cx, shell) = folder(vec![file("a.mp4", 4096), file("b.mp4", 4096)], cx);
+    cx.simulate_keystrokes("down space");
+    wait_until(
+        cx,
+        &view,
+        "the first player",
+        Explorer::video_player_ready_for_test,
+    );
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    shell.send_video(VideoEvent::State {
+        playing: true,
+        ended: false,
+        position_ms: 45_000,
+    });
+    wait_until(cx, &view, "at 45 s", |v| video_position(v) == Some(45_000));
+
+    cx.simulate_keystrokes("down");
+    wait_until(cx, &view, "the next player", |_| {
+        shell.video_opens.lock().len() == 2
+    });
+    assert_eq!(
+        resume_at(Path::new(r"C:\clips\a.mp4"), cx),
+        Some(45_000),
+        "stepping away is a stop"
+    );
+    assert_eq!(resume_at(Path::new(r"C:\clips\b.mp4"), cx), None);
+}
+
+/// A remembered spot past the end of a file that got shorter isn't resumed: the player starts
+/// from the beginning rather than seeking outside it.
+#[gpui::test]
+fn a_spot_past_the_end_of_a_shorter_file_is_ignored(cx: &mut TestAppContext) {
+    let (view, cx, shell) = opened_at(60_000, cx);
+    cx.simulate_keystrokes("escape");
+    wait_until(cx, &view, "closed", |v| !v.quick_look);
+
+    // The same path, now a 50 s file.
+    cx.simulate_keystrokes("space");
+    wait_until(cx, &view, "the second player", |_| {
+        shell.video_opens.lock().len() == 2
+    });
+    shell.clear_video_commands();
+    shell.send_video(VideoEvent::Ready(VideoMeta {
+        duration_ms: 50_000,
+        ..meta(50_000)
+    }));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::Play],
+        "the remembered spot is inside what the file used to be, not what it is"
+    );
 }

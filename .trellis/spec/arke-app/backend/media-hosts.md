@@ -13,7 +13,7 @@
   new public trait methods. Any change to `Shell::open_video_player`, `video_host.rs` protocol,
   or the frame ring needs this spec kept in sync.
 - Applies to `crates/app`: `shell.rs`, `win.rs`, `video_host.rs`, `win_video.rs`,
-  `explorer_preview.rs`, `explorer.rs`, `prefs.rs`, `slider.rs`, `tests.rs`.
+  `explorer_preview.rs`, `explorer.rs`, `prefs.rs`, `slider.rs`, `video_positions.rs`, `tests.rs`.
 
 ### 2. Signatures
 
@@ -77,6 +77,24 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   `toggle_quick_look`, `handle_preview`, and `set_preview`. A stop clears an in-flight seek drag
   and closes the handle; every `RenderImage` replaced or discarded goes through
   `crate::media::drop_image_later` on the UI thread.
+- **Start is the UI's, not the host's**: Quick Look opens the player with `autoplay: false`; the
+  host reports `Ready` (Media Foundation fires `LOADEDMETADATA` on `Load`, whatever `Play` does)
+  and the UI answers with `Seek(p)` + `Play` when the video has a remembered spot `p`, else
+  `Play`. Opening still is what lets a resumed video never show its first frames first. Tests of
+  keys and the bar use `FakeShell::video_commands_after_start`, which skips that answer.
+- **Remembered spots (`video_positions.rs`)**: `stop_video_session` is where playback ends, but
+  the preview's `VideoView` is gone by the time `set_preview` reaches it (`self.preview.take()`
+  runs first), so the stop is read by `Explorer::remember_video_stop`, called at the top of
+  `set_preview` AND from `stop_video_session` (close, error). It is keyed on
+  `video_session.path`, never on whatever is on screen: once the preview has moved on there is
+  nothing to read, and the next video's `Starting`/0 state must not be taken for the one that
+  stopped. Keys: absolute path, case-folded, not a server path (`video_positions::key`). A stop
+  under `RESUME_MIN_MS` (3 s) or at/after 95% of the length, or with `Ended`, removes the entry
+  instead of writing one. `MAX_ITEMS` = 500, oldest `last` dropped first. The file is
+  `%APPDATA%\Arke\video_positions.json` (`FILE_VERSION`, `#[serde(default)]` table, `replace_file`
+  atomically, `loaded` guard so a save never clobbers an unread file), never in the settings
+  export. `resume_at` returns `None` until the file is read: better from the start than a guess.
+  `Ready` clamps the remembered spot against the real `duration_ms` too (the file may have shrunk).
 - **Generation guard**: `AppEvent::VideoStarted { generation, path, player }`; a stale generation
   or path closes the new player immediately and drops frames with `drop_image_later`.
 - **Prefs**: `crate::prefs::video_volume` (`AtomicU32` f32 bits, default 1.0) and `video_muted`
@@ -98,11 +116,15 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | second `Open` while playing                 | ignored (host keeps the current file)                          |
 | video fell back to icon (`PreviewBody::Nothing`) and QL reopened | no player started (`video_target` requires Loading/Video) |
 | audio-only stream                           | plays; `Ready` reported; no `0 × 0` dimensions row             |
+| `video_positions.json` missing / broken / another `version` | empty table (warn for broken); next save replaces it |
+| remembered spot ≥ new `duration_ms − 3 s`  | ignored, starts from 0                                       |
 
 ### 5. Good/Base/Bad Cases
 
-- Good: Space on `clip.mp4` → one host spawn on a background thread → `Ready` + ≤30 fps frames →
-  Esc kills the host synchronously; seek drag sends exactly one `Seek` on release.
+- Good: Space on `clip.mp4` → one host spawn on a background thread (opened still) → `Ready` →
+  the UI sends `Seek(p)` + `Play` if a spot is remembered, else `Play` → ≤30 fps frames → Esc
+  remembers where it stopped and kills the host synchronously; seek drag sends exactly one
+  `Seek` on release.
 - Base: QL opens on a video whose poster is still loading; the player's first event converts the
   `Loading` body to `Video` without losing the poster.
 - Bad: constructing `win_video::Player` with the COM guard as the first field (shutdown before the
@@ -112,7 +134,9 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 
 | Test | Assertion point |
 | ---- | --------------- |
-| `tests_preview_video::quick_look_starts_a_player_for_the_video` | one open recorded, `autoplay`, prefs carried, FakeShell on background thread |
+| `tests_preview_video::quick_look_starts_a_player_for_the_video` | one open recorded, `autoplay == false` (opened still), prefs carried, FakeShell on background thread |
+| `tests_preview_video::a_video_resumes_where_it_stopped` / `a_finished_video_starts_over` / `a_barely_started_video_starts_over` / `stepping_away_records_the_position` / `a_spot_past_the_end_of_a_shorter_file_is_ignored` | `Ready` answered `[Seek(60_000), Play]` vs `[Play]`; 95%/3 s rules; a step away records; the real duration clamps the spot |
+| `video_positions::tests::*` | key folding + remote refusal; 3 s / 95% / `ended` forget (and drop a stale entry); 500-item LRU; round-trip, BOM, bad JSON, foreign `version`, save→load |
 | `p_and_k_play_and_pause_the_video` / `m_toggles_the_mute...` | `VideoCommand::Play/Pause/SetMuted` order; case-insensitive keys |
 | `arrow_keys_seek_within_the_video` | `Seek` clamped to `[0, duration]`; cursor unchanged |
 | `closing_quick_look_stops_the_player_at_once` / `switching_items_stops_the_played_video` | `close` observed once; stale frames dropped later |
