@@ -215,3 +215,36 @@ The video controls bar no longer covers a landscape video's subtitles. ControlsS
 ### Status
 
 [OK] **Completed**
+
+
+## Session 10: Quick Look 视频倍速播放
+<!-- trellis-session: v=2 fp=6acddc4f7e8b21fc -->
+
+**Date**: 2026-12-07
+**Task**: Quick Look 视频倍速播放
+**Package**: arke-app
+**Branch**: `main`
+
+### Summary
+
+Quick Look's videos play at 0.5x-2x: a right-click on the picture or the speed chip opens a six-speed menu with the playing speed checked. The rate is session-scoped like volume/mute and carried to the next video; the engine's Rate report is the only source for the chip and the menu, and a speed chosen while the host is still opening is re-sent before the first Play. Two fixes found by tests: the host re-asks for the remembered speed on PLAYING when MF reports 1x spuriously, and Ready answers Seek/Play under the remembered rate.
+
+### Main Changes
+
+- Right-click or the speed chip opens the 0.5x-2x menu; the chip always shows the current speed
+- The chosen rate survives to the next video and is applied before playback starts
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c3e8f16` | feat(preview): Quick Look's video speed, and the volume over the speaker |
+| `c9f352c` | chore(task): archive 12-06-quick-look-video-speed |
+
+### Testing
+
+- [OK] preview_video 46/46 serial after both Quick Look features; full app 1827 passed with only the known environment failures
+
+### Status
+
+[OK] **Completed**
