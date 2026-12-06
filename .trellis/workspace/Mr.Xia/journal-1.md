@@ -169,3 +169,26 @@ Quick Look on a portrait video now gets a tall card (as tall as the plain one, t
 ### Status
 
 [OK] **Completed**
+
+## Session 8: Quick Look 记住视频播放位置
+<!-- trellis-session: v=2 fp=572c078f99357382 -->
+
+**Date**: 2026-12-06
+**Task**: Quick Look 记住视频播放位置 (12-06-quick-look-resume-position)
+**Package**: arke-app
+**Branch**: `main`
+
+### Summary
+
+Quick Look now resumes a video where it stopped: per absolute path (case-folded, not server paths) in %APPDATA%\Arke\video_positions.json, mirroring search_history.rs (Global entity, background load/save, 2 s coalesce, FILE_VERSION, atomic replace_file, `loaded` guard, not in the settings export), 500-item LRU. A stop under 3 s, at >=95% of the length, or Ended removes the entry instead of writing one. The player is opened with autoplay: false (MF fires LOADEDMETADATA on Load regardless, so Ready still comes) and the UI answers Ready with Seek(p)+Play or Play, clamping p against the real duration. Two bugs caught by the tests: StoredFile::default() carried version 0 so a saved file could not be parsed back (fixed with a manual Default carrying FILE_VERSION); and set_preview takes the preview before sync_video_session runs, so the stop was read too late when stepping down a list — fixed with remember_video_stop() called from set_preview's top and stop_video_session, keyed on video_session.path so the next item's state is never taken for the one that stopped. FakeShell gained clear_video_commands()/video_commands_after_start() since the Ready answer now logs a Play. 5 module tests + 5 GPUI tests (incl. a spot past the end of a shorter file); in-scope 47/47 serial x3; fmt clean; clippy clean on touched files (pre-existing tests_tabs.rs:3878 only). Sub-agent dispatch still unavailable (pi runtime missing undici) — inline. Minor changeset recorded, not released.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `8d5c4de` | feat(preview): Quick Look resumes a video where it stopped |
+| `7e51cfa` | chore(task): archive 12-06-quick-look-resume-position |
+
+### Status
+
+[OK] **Completed**
