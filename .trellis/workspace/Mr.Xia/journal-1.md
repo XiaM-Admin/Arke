@@ -192,3 +192,26 @@ Quick Look now resumes a video where it stopped: per absolute path (case-folded,
 ### Status
 
 [OK] **Completed**
+
+## Session 9: Quick Look 视频控制条：自动淡出、可拖动、半透明
+<!-- trellis-session: v=2 fp=039b3e4a4dc15f5d -->
+
+**Date**: 2026-12-06
+**Task**: Quick Look 视频控制条 (12-06-quick-look-video-controls-overlay)
+**Package**: arke-app
+**Branch**: `main`
+
+### Summary
+
+The video controls bar no longer covers a landscape video's subtitles. ControlsState has three states (Visible, Hiding, Hidden): the card's on_hover(false) starts a 1.5 s CONTROLS_LINGER task unless controls_are_busy (paused, a slider or the bar held); it goes Hiding (motion::FAST fade, straight to Hidden when motion is off) and hover(true) or touch_controls (any video key, slider release) brings it back at once, restarting the linger if the pointer is off the card; Hidden draws nothing so the click reaches the picture. The bar is placed absolutely by controls_placement(stage, fixed video_controls_size(), at) with `at` a share of the room the bar has, from ControlsState.dragged or Settings.video_controls_pos (permille, None = bottom center); drag by the bar's empty space (sliders/buttons stop_propagation first), saved on release, double click resets; pill_on(.., alpha(overlay(), 0.92)) so a little picture shows through; portrait cards opt out (strip under the picture). Key finding: an element's on_mouse_move only fires while hovered on it, so the drag's move/up live on the stage (controls_drag_on_stage) like pdf_look's pan, not on the small bar. Test-layer findings: slider.rs clears a drag on any move with no button held (so the "hold keeps them" test must really press the seek bar), simulate_click hardcodes click_count 1 (double click via simulate_event), and a pointer 1 px inside the stage edge may hit nothing. 9 new GPUI tests + 1 settings round-trip; in-scope 90/90 serial x3; fmt clean; clippy clean on touched files (pre-existing tests_tabs.rs:3878 only). Inline (sub-agent dispatch still broken in this pi install). Minor changeset recorded, not released.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d713d30` | feat(preview): Quick Look's video controls fade, drag aside, let through |
+| `0c3eeae` | chore(task): archive 12-06-quick-look-video-controls-overlay |
+
+### Status
+
+[OK] **Completed**
