@@ -146,3 +146,26 @@ Outside folder opens now dedupe globally in open_target_in (focus_folder_showing
 ### Status
 
 [OK] **Completed**
+
+## Session 7: Quick Look 竖屏视频适配
+<!-- trellis-session: v=2 fp=2002a286c12819bf -->
+
+**Date**: 2026-12-06
+**Task**: Quick Look 竖屏视频适配 (12-06-quick-look-portrait-video)
+**Package**: arke-app
+**Branch**: `main`
+
+### Summary
+
+Quick Look on a portrait video now gets a tall card (as tall as the plain one, the picture's width plus room, floored at the key hints' 640 so the controls fit) with the controls in a strip under the picture instead of over it; landscape videos, pictures and PDFs keep the plain card byte for byte. The shared frame slot's limit is an area (1920x1080 pixels, each side <= 1920) rather than a box, so a 1080x1920 frame passes at full size instead of being shrunk to 608x1080; the player is opened with the stage's long side on both axes since the orientation isn't known when it starts, and fit_size never upscales and always returns a size that fits (exhaustive grid test). Card size switches on the frame after Ready with no animation (design decision D1). Spec media-hosts.md updated with the area-limit contract and the card-shape convention. 3 new video_host tests + 1 zoom_tests + 3 GPUI preview_video tests; in-scope suite 38/38 serial x3; fmt clean; clippy clean on touched files. Full-suite ~50 flaky failures and the tests_tabs.rs:3878 too_many_lines clippy error are pre-existing on main (verified by stash). Sub-agent dispatch was unavailable this session (pi runtime missing undici), so implement/check ran inline. Patch changeset recorded, not yet released.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ecc8ea4` | fix(preview): Quick Look shapes its card for a portrait video |
+| `f2d1030` | chore(task): archive 12-06-quick-look-portrait-video |
+
+### Status
+
+[OK] **Completed**
