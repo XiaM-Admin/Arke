@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Shared-frame protocol (MappedFrames header/slots/seq guard), open_video_player thread rule, generation guard, drop_image_later; any change to fit_size/write_frame/read_frame must keep this in sync"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Box size flows Explorer -> VideoOpenOptions -> Command::Open -> fit_size -> texture -> shared slot -> RenderImage -> img Contain; each hop must agree on the area constraint"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Decide video_controls_bar vs floating(): keep floating() for the three other pills; portrait bar duplicates pill styles deliberately"}

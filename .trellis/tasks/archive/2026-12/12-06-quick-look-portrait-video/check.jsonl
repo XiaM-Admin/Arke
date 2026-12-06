@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Verify the shared-frame contract still holds (seq guard, no torn frames, never write past a slot) and that the spec text on frame size is updated"}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "Isolated validation and test conventions for arke-app"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Check that look_card_for / video_frame_size / fit_size agree and that no non-portrait path changed"}
