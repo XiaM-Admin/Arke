@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Video prefs, controls bar contract, seek/volume slider conventions and FakeShell test patterns the volume popover must follow."}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "Isolated validation, cache freshness and cancellation conventions for the preview module."}

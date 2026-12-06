@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Verify the volume popover contract matches documented prefs/commands/test expectations."}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "Isolated validation and no-regression checks for the preview module."}
