@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Verify the theater/fullscreen contract and test expectations match the documented controls/card conventions."}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "No-regression and isolated validation checks for preview changes."}
