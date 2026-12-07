@@ -105,6 +105,8 @@ pub(crate) use dnd::{
 pub(crate) use icons::IconSize;
 pub(crate) use layout::{SharedPreview, shared_preview};
 pub(crate) use menu::{app_name, open_with_list, pin_is_submenu};
+// Tests read the mode through this path; the app itself names `preview::LookMode`.
+#[cfg(test)]
 pub(crate) use preview::LookMode;
 #[cfg(test)]
 pub(crate) use preview::PreviewBody;
