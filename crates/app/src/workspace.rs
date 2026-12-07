@@ -4186,15 +4186,75 @@ impl Render for Tooltip {
     }
 }
 
+/// Text tooltip for `.tooltip(...)` that sits above the mouse instead of below it (the search
+/// results' Location paths). The view is a zero-height anchor at the mouse; the card hangs off
+/// its bottom edge, [`theme::s_8()`] above the pointer's tip.
+pub(crate) struct TooltipAbove {
+    text: SharedString,
+    width: gpui::Pixels,
+}
+
+impl Render for TooltipAbove {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            // The explicit width is the card's, so gpui's window-edge flip moves it aside like
+            // any tooltip's; the zero height keeps the below-the-window flip (and the card
+            // above) out of its way.
+            .w(self.width)
+            .when(!tooltips_hidden(window), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .bottom_0()
+                        .pb(theme::s_8())
+                        .child(tooltip_card(&self.text)),
+                )
+            })
+    }
+}
+
+/// `.tooltip(...)` with the card above the mouse: see [`TooltipAbove`]. `text_width` is the
+/// text's unwrapped width (`details::text_width`), so the card sizes like [`tooltip_card`]'s.
+pub(crate) fn tooltip_above(
+    text: impl Into<SharedString>,
+    text_width: gpui::Pixels,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let text: SharedString = text.into();
+    move |_, cx| {
+        let width = tooltip_card_width(&text, text_width);
+        cx.new(|_| TooltipAbove {
+            text: text.clone(),
+            width,
+        })
+        .into()
+    }
+}
+
 /// How far below the mouse a tooltip starts: the height of the standard arrow pointer, which
 /// Arke's interface scale doesn't change.
 const POINTER_CLEARANCE: gpui::Pixels = px(20.);
+
+/// Whether a tooltip's text takes the wrapped [`theme::tooltip_max_w()`] width.
+fn tooltip_is_long(text: &str) -> bool {
+    text.chars().count() > 48
+}
+
+/// The width of [`tooltip_card`] for `text`: `text_width` (unwrapped) plus the card's padding,
+/// or the wrapped width for long text.
+fn tooltip_card_width(text: &str, text_width: gpui::Pixels) -> gpui::Pixels {
+    if tooltip_is_long(text) {
+        theme::tooltip_max_w()
+    } else {
+        text_width + theme::s_8() * 2.
+    }
+}
 
 /// The tooltip bubble itself. It fades in where it is, as quickly as a context menu (it only
 /// shows after the pointer rested, so nothing waits on it).
 fn tooltip_card(text: &SharedString) -> AnyElement {
     // Tooltips lay out at minimum size (max_w has no effect), so long text gets an explicit width to wrap.
-    let long = text.chars().count() > 48;
+    let long = tooltip_is_long(text);
     let card = div()
         .debug_selector(|| "tooltip-card".to_owned())
         .px(theme::s_8())

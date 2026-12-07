@@ -273,6 +273,14 @@ pub(super) fn adopt_tab(/* … */) -> bool; // false = rejected, nothing mutated
   (`selected_result_dir`: a file's folder, a folder's own path) and shows it as one
   full-path piece (`display_crumbs`); `path_bar_dir` drives the lead/tail chevrons and the
   path edit seed. With nothing highlighted it falls back to the backing folder.
+- **Location tooltips.** Each result's Location cell carries the standard tooltip card above
+  the mouse (`workspace::tooltip_above`; the cell stays stateful through its `.id`) with the
+  whole path — always on, not only when elided. The cell text is `search_location`'s string
+  (the hit's absolute folder for whole-PC results; `list.here` for hits directly in the
+  "search in this folder" base); the cell keeps the end of long paths (`text_ellipsis_start`),
+  so the tooltip is where the start shows. The cell draws no link affordances (no pointer
+  cursor or hover underline), though double-click still opens the folder with the hit
+  selected.
 - **Esc / navigation.** Both Esc paths call `reset_filter`: on a page it clears the input and
   internal query and calls `on_query_changed` explicitly (`TextInput::set_text` only
   notifies), so the empty-query `run_global` bumps `global_serial` and a pending answer is
@@ -337,6 +345,9 @@ pub(super) fn adopt_tab(/* … */) -> bool; // false = rejected, nothing mutated
 - `tests_tab_drag.rs`: `a_search_tab_dropped_in_another_window_becomes_its_search_page`,
   `a_search_tab_dropped_on_a_window_that_has_one_stays_where_it_is`,
   `tearing_a_search_tab_off_keeps_its_query`, `a_split_search_tab_moves_with_both_sides`.
+- Location tooltip: `tests_views.rs::hovering_a_search_location_shows_its_whole_path` and
+  `tests_everything.rs::hovering_a_whole_pc_result_location_shows_its_whole_path` (hover the
+  `location:` cell, assert the `tooltip-card` above the pointer; gone once off).
 - Updated expectations: `ctrl_k_searches_the_whole_computer`,
   `ctrl_f_in_the_box_returns_to_this_folder`, `search_box_scopes_reach_the_whole_computer`,
   `whole_computer_search_includes_chosen_network_locations`, `folder_keys_work_on_home`.

@@ -229,6 +229,41 @@ fn everything_lists_files_and_folders_with_their_whole_paths(cx: &mut TestAppCon
     );
 }
 
+/// The whole-PC page's Location cell cuts long folders at the start; resting the mouse on it
+/// shows the hit's whole path in the standard tooltip.
+#[gpui::test]
+fn hovering_a_whole_pc_result_location_shows_its_whole_path(cx: &mut TestAppContext) {
+    let hit = r"C:\tools\report.txt";
+    let (_, view, global, _, cx) = everything_search(
+        cx,
+        FakeEverything::new(&[V14])
+            .live(V14, true)
+            .answers(vec![everything_file(hit)]),
+    );
+    wait_for_state(cx, &global, "Everything ready", |state| {
+        state == EverythingState::Ready
+    });
+    cx.dispatch_action(FocusFilter);
+    search_computer(cx, &view);
+    cx.simulate_input("report");
+    wait_until(cx, &view, "the hit", |v| final_hits(v) == [hit]);
+    let cell = cx
+        .debug_bounds(r"location:C:\tools\report.txt")
+        .expect("the hit's Location cell");
+    let at = cell.center();
+    cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    cx.run_until_parked();
+    let card = cx
+        .debug_bounds("tooltip-card")
+        .expect("the whole path, on hover");
+    assert!(
+        card.bottom() < at.y,
+        "above the pointer: {card:?} at {at:?}"
+    );
+}
+
 /// AC3: a service is installed and no client runs — the first search starts it once, silently,
 /// and the query waits for it: the state change re-runs it, so the results come without retyping.
 #[gpui::test]

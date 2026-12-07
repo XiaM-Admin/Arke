@@ -1803,6 +1803,7 @@ impl Explorer {
         &mut self,
         range: Range<usize>,
         focused: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(results) = self.search_results.clone() else {
@@ -1832,6 +1833,7 @@ impl Explorer {
                             base.as_deref(),
                             &shell,
                             focused,
+                            window,
                             cx,
                         ));
                     }
@@ -1842,6 +1844,10 @@ impl Explorer {
     }
 
     /// One search hit's row (`ix` in the hits).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the hit, plus the list's and the pane's state the row draws from"
+    )]
     fn search_row(
         &self,
         ix: usize,
@@ -1850,6 +1856,7 @@ impl Explorer {
         base: Option<&Path>,
         shell: &Arc<dyn crate::shell::Shell>,
         focused: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entry = &hit.entry;
@@ -1909,7 +1916,7 @@ impl Explorer {
                             })),
                     ),
             )
-            .child(Self::location_cell(ix, &hit.rel, location, cx))
+            .child(Self::location_cell(ix, &hit.rel, location, window, cx))
             .child(
                 div()
                     .w(crate::prefs::modified_width())
@@ -1927,15 +1934,21 @@ impl Explorer {
     }
 
     /// A search hit's Location. A double-click on it opens the folder with the hit selected
-    /// (#398), so it looks like a link under the pointer, as the preview pane's Location does.
+    /// (#398). Its hover tooltip has the whole path, above the pointer: the cell cuts the start
+    /// of long ones.
     fn location_cell(
         ix: usize,
         rel: &Arc<str>,
         location: String,
+        window: &Window,
         cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    ) -> impl gpui::IntoElement {
         let rel = Arc::clone(rel);
+        let tip_w =
+            super::details::text_width(window, &location, theme::fs_12(), gpui::FontWeight::NORMAL);
         div()
+            // gpui tooltips need the element's state: an id.
+            .id(("search-location", ix))
             .debug_selector(move || format!("location:{rel}"))
             .w(crate::prefs::location_width())
             .flex_none()
@@ -1945,12 +1958,12 @@ impl Explorer {
             .text_ellipsis_start()
             .text_size(theme::fs_12())
             .text_color(theme::text_muted())
-            .cursor_pointer()
-            .hover(|s| s.text_color(theme::text()).underline())
+            .hover(|s| s.text_color(theme::text()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _, _| this.on_location_pressed(ix)),
             )
+            .tooltip(crate::workspace::tooltip_above(location.clone(), tip_w))
             .child(location)
     }
 
@@ -1982,8 +1995,8 @@ impl Explorer {
                     let list = uniform_list(
                         "search-results",
                         self.search_row_count(),
-                        cx.processor(move |this, range: Range<usize>, _window, cx| {
-                            this.render_search_rows(range, focused, cx)
+                        cx.processor(move |this, range: Range<usize>, window, cx| {
+                            this.render_search_rows(range, focused, window, cx)
                         }),
                     )
                     .track_scroll(&self.search_scroll)

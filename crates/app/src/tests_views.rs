@@ -1218,6 +1218,42 @@ fn a_search_location_divider_sizes_the_column(cx: &mut TestAppContext) {
     assert_eq!(cell.size.width, width, "rows follow the header's width");
 }
 
+/// The Location cell's hover tooltip has the whole path: long locations are cut at the start,
+/// so the bubble is the only way to see where a hit begins.
+#[gpui::test]
+fn hovering_a_search_location_shows_its_whole_path(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\sr", vec![dir("docs"), file("report_mid.txt", 20)]);
+    fs.insert_dir(r"C:\sr\docs", vec![file("report_big.txt", 900)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\sr");
+    wait_until(cx, &view, "load", loaded(r"C:\sr"));
+    cx.simulate_resize(gpui::size(px(1600.), px(800.)));
+    cx.dispatch_action(FocusSearch);
+    cx.simulate_input("report");
+    wait_until(cx, &view, "results", |v| final_hits(v).len() == 2);
+    let cell = cx
+        .debug_bounds(r"location:docs\report_big.txt")
+        .expect("the hit's Location cell");
+    let at = cell.center();
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    cx.run_until_parked();
+    let card = cx
+        .debug_bounds("tooltip-card")
+        .expect("the whole path, on hover");
+    assert!(
+        card.bottom() < at.y,
+        "above the pointer: {card:?} at {at:?}"
+    );
+    cx.simulate_mouse_move(point(px(600.), px(500.)), None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("tooltip-card").is_none(),
+        "gone once off the cell"
+    );
+}
+
 /// #286, #499: grouped by a date, folders go into the section of their date. Newest first they
 /// trail the files of it (before files) or lead them (always first); oldest first they lead. Not
 /// grouped, they stay a block of their own; column view never groups.
