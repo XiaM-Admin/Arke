@@ -413,6 +413,28 @@ pub(crate) enum Shown {
     Hidden,
 }
 
+/// How Quick Look fills the window: the card with its margin ([`LookMode::Normal`]), the whole
+/// window with the title bar kept ([`LookMode::Theater`]), or the screen, with the window itself
+/// toggled fullscreen ([`LookMode::Fullscreen`]). A mode outlives the item it was entered on and
+/// ends with Quick Look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LookMode {
+    #[default]
+    Normal,
+    Theater,
+    /// `from_theater` says whether coming back lands on the theater card or the normal one.
+    Fullscreen {
+        from_theater: bool,
+    },
+}
+
+impl LookMode {
+    /// The card is the window (or the screen): no margin, no key hints, the title bar kept.
+    pub(crate) const fn immersive(self) -> bool {
+        !matches!(self, Self::Normal)
+    }
+}
+
 /// Quick Look's video controls: whether they're shown, and where they were dragged to.
 #[derive(Default)]
 pub(crate) struct ControlsState {
@@ -494,6 +516,10 @@ const CONTROLS_LINGER: Duration = Duration::from_millis(1500);
 const VOLUME_OPEN_DELAY: Duration = Duration::from_millis(120);
 /// How long the pointer may be away from the speaker and the panel before it closes.
 const VOLUME_CLOSE_DELAY: Duration = Duration::from_millis(250);
+/// How long a click on the picture waits to see whether a second one makes it a double click
+/// (the theater mode). A slow double click, past this, is compensated when it lands: the first
+/// click's play or pause is taken back before the mode changes.
+const PICTURE_CLICK_DELAY: Duration = Duration::from_millis(300);
 
 /// The page a turn leads to, or `None` at the ends (and for single pages).
 pub(crate) const fn turned(page: u32, pages: u32, turn: PageTurn) -> Option<u32> {
@@ -1454,6 +1480,8 @@ impl Explorer {
         self.video_seek_drag.set(false);
         self.video_seek_target.set(None);
         self.video_volume_drag.set(false);
+        // A click still waiting to become a play/pause goes with the video.
+        self.video_click = None;
         // The volume panel (and the timers keeping it) belongs to the controls that are going.
         self.video_controls.volume = VolumePanel::default();
         // The speed menu is about the player that is going (another item may not be a video).
@@ -2236,8 +2264,15 @@ impl Explorer {
     }
 
     /// Quick Look is closed (and done fading): back to normal zoom, and drop the item unless the
-    /// preview pane shows it.
+    /// preview pane shows it. A mode it was in ends here too; a fullscreen window is left after
+    /// the fade, where a render has the window ([`Self::before_render`]).
     fn after_quick_look(&mut self, cx: &mut Context<Self>) {
+        if self.look_mode.immersive() {
+            let was_fullscreen = matches!(self.look_mode, LookMode::Fullscreen { .. });
+            self.look_mode = LookMode::Normal;
+            self.look_exit_pending = was_fullscreen;
+            cx.notify();
+        }
         self.reset_zoom(cx);
         self.zoom.doc = DOC_ZOOM_NORMAL;
         self.zoom.wheel = 0.;
@@ -2261,6 +2296,81 @@ impl Explorer {
     pub(super) fn close_quick_look(&mut self, cx: &mut Context<Self>) {
         if self.quick_look {
             self.toggle_quick_look(cx);
+        }
+    }
+
+    /// T, the theater button or a double click on the picture: the card takes the whole window,
+    /// or gives it back. From fullscreen it comes back to the window, still filled.
+    pub(super) fn toggle_look_theater(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.quick_look {
+            return;
+        }
+        self.look_mode = match self.look_mode {
+            LookMode::Normal => LookMode::Theater,
+            LookMode::Theater => LookMode::Normal,
+            LookMode::Fullscreen { .. } => {
+                if window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+                LookMode::Theater
+            }
+        };
+        cx.notify();
+    }
+
+    /// F, F11 or the fullscreen button: the window goes fullscreen over the card, and back to
+    /// the mode it came from (normal or theater). The window's own state says which way; a
+    /// fullscreen left behind by another tab's preview is only ever left.
+    pub(super) fn toggle_look_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.quick_look {
+            return;
+        }
+        match self.look_mode {
+            LookMode::Fullscreen { from_theater } => {
+                if window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+                self.look_mode = if from_theater {
+                    LookMode::Theater
+                } else {
+                    LookMode::Normal
+                };
+            }
+            mode => {
+                if !window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+                self.look_mode = LookMode::Fullscreen {
+                    from_theater: mode == LookMode::Theater,
+                };
+            }
+        }
+        cx.notify();
+    }
+
+    /// Esc in an immersive mode: out of fullscreen to where it started, out of theater to the
+    /// normal card. False at the normal card (Esc goes on to close Quick Look).
+    pub(super) fn unwind_look_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.look_mode {
+            _ if !self.quick_look => false,
+            LookMode::Fullscreen { from_theater } => {
+                if window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+                self.look_mode = if from_theater {
+                    LookMode::Theater
+                } else {
+                    LookMode::Normal
+                };
+                cx.notify();
+                true
+            }
+            LookMode::Theater => {
+                self.look_mode = LookMode::Normal;
+                cx.notify();
+                true
+            }
+            LookMode::Normal => false,
         }
     }
 
@@ -3704,9 +3814,16 @@ impl Explorer {
         };
         let preview = self.preview.as_ref()?;
         let viewport = window.viewport_size();
-        // A portrait video gets a tall card once the player has reported its size; until then,
-        // and for everything else, the plain one.
-        let size = look_card_for(viewport, portrait_fit(&preview.body));
+        // Theater and fullscreen: the card is the window, squared off and without the key-hint
+        // strip; otherwise a portrait video gets a tall card once the player has reported its
+        // size, and everything else (and the time before it) the plain one.
+        let fill = self.look_mode.immersive();
+        let portrait = (!fill).then(|| portrait_fit(&preview.body)).flatten();
+        let size = if fill {
+            viewport
+        } else {
+            look_card_for(viewport, portrait)
+        };
         let card = div()
             .id("quick-look")
             .debug_selector(|| "quick-look".into())
@@ -3715,9 +3832,10 @@ impl Explorer {
             .h(size.height)
             .flex()
             .flex_col()
-            .rounded(theme::r_12())
+            .when(!fill, |d| {
+                d.rounded(theme::r_12()).shadow(theme::elev_3())
+            })
             .bg(theme::overlay())
-            .shadow(theme::elev_3())
             .overflow_hidden()
             .ui_font()
             .text_size(theme::fs_14())
@@ -3729,7 +3847,9 @@ impl Explorer {
             }))
             .child(self.quick_look_header(preview, cx))
             .child(self.quick_look_middle(preview, window, cx))
-            .child(self.quick_look_footer(preview, size.width, cx));
+            .when(!fill, |d| {
+                d.child(self.quick_look_footer(preview, size.width, cx))
+            });
         if let Some(id) = leaving {
             // Dismissed: veil and card fade out together. The veil lets clicks through to the list
             // at once; only the card is covered.
@@ -4106,8 +4226,37 @@ impl Explorer {
                     cx.stop_propagation();
                 }),
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_video_playback(cx)))
+            .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                this.video_picture_clicked(e, window, cx);
+            }))
             .into_any_element()
+    }
+
+    /// One click on the picture plays or pauses, but only after [`PICTURE_CLICK_DELAY`]: a second
+    /// click within it is a double click and switches the theater mode instead. A slow double
+    /// click, whose first click already played or paused, takes that back, so only the mode
+    /// changes.
+    fn video_picture_clicked(
+        &mut self,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let double = matches!(event, ClickEvent::Mouse(click) if click.down.click_count >= 2);
+        if double {
+            if self.video_click.take().is_none() {
+                self.toggle_video_playback(cx);
+            }
+            self.toggle_look_theater(window, cx);
+            return;
+        }
+        self.video_click = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PICTURE_CLICK_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.video_click = None;
+                this.toggle_video_playback(cx);
+            });
+        }));
     }
 
     /// Draw order of the speed menu's scrim (the menu is one above): over Quick Look's veil, which
@@ -4336,6 +4485,29 @@ impl Explorer {
             ),
         };
         let (mute_icon, mute_tip) = volume_icon();
+        let immersive = self.look_mode.immersive();
+        let (theater_icon, theater_tip) = if immersive {
+            (
+                crate::assets::Icon::TheaterExit,
+                t!("preview.video_theater_exit").into_owned(),
+            )
+        } else {
+            (
+                crate::assets::Icon::Theater,
+                t!("preview.video_theater").into_owned(),
+            )
+        };
+        let (full_icon, full_tip) = if matches!(self.look_mode, LookMode::Fullscreen { .. }) {
+            (
+                crate::assets::Icon::FullscreenExit,
+                t!("preview.video_fullscreen_exit").into_owned(),
+            )
+        } else {
+            (
+                crate::assets::Icon::Fullscreen,
+                t!("preview.video_fullscreen").into_owned(),
+            )
+        };
         let rate_tip = SharedString::from(t!("preview.video_speed").into_owned());
         let length = view.meta.map(|meta| meta.duration_ms).filter(|ms| *ms > 0);
         let (shown, total) = match length {
@@ -4421,7 +4593,26 @@ impl Explorer {
                             }),
                         )
                         .child(format_rate(view.rate)),
-                );
+                )
+                // The two ways out of the card: the whole window, then the whole screen.
+                .child(super::ghost_button(
+                    "ql-video-theater",
+                    theater_icon,
+                    true,
+                    theater_tip,
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.toggle_look_theater(window, cx);
+                    }),
+                ))
+                .child(super::ghost_button(
+                    "ql-video-fullscreen",
+                    full_icon,
+                    true,
+                    full_tip,
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.toggle_look_fullscreen(window, cx);
+                    }),
+                ));
         // The bar sits over the picture, where subtitles are: a little of it shows through.
         let bar = pill_on(bar, theme::alpha(theme::overlay(), VIDEO_CONTROLS_ALPHA));
         if float {
@@ -4716,6 +4907,7 @@ impl Explorer {
         let name = SharedString::from(arke_core::tree::leaf(&preview.entry.name).to_owned());
         let is_dir = preview.entry.is_dir_like();
         div()
+            .debug_selector(|| "ql-header".into())
             .h(theme::h_bar())
             .flex_none()
             .flex()
@@ -4881,6 +5073,7 @@ impl Explorer {
         };
         let up = -std::f32::consts::FRAC_PI_2;
         div()
+            .debug_selector(|| "ql-footer".into())
             .h(theme::h_ctx())
             .flex_none()
             .flex()
@@ -5044,6 +5237,15 @@ fn look_stage(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
     gpui::size(
         card.width,
         (card.height - theme::h_bar() - theme::h_ctx() - px(2.)).max(px(1.)),
+    )
+}
+
+/// The stage when the card is the whole window (theater, fullscreen): the title bar above it and
+/// the stage's own two hairlines, and no key-hint strip below.
+fn look_stage_fill(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
+    gpui::size(
+        viewport.width,
+        (viewport.height - theme::h_bar() - px(2.)).max(px(1.)),
     )
 }
 
@@ -5351,16 +5553,16 @@ fn video_bar_room() -> gpui::Pixels {
 /// How much of the video controls' background is opaque: they sit over the picture, subtitles
 /// included, so a little of it shows through.
 const VIDEO_CONTROLS_ALPHA: f32 = 0.92;
-/// The controls bar's size: play, time, seek, time, the speaker, speed, with the pill's padding.
-/// Fixed, so the bar can be placed and dragged before it is measured. The speed's share fits its
-/// widest label (`0.75×`, `1.25×`) beside the chip's padding; the volume is a panel over the
-/// speaker, not a slider in the bar.
+/// The controls bar's size: play, time, seek, time, the speaker, speed, theater, fullscreen, with
+/// the pill's padding. Fixed, so the bar can be placed and dragged before it is measured. The
+/// speed's share fits its widest label (`0.75×`, `1.25×`) beside the chip's padding; the volume is
+/// a panel over the speaker, not a slider in the bar.
 fn video_controls_size() -> gpui::Size<Pixels> {
     gpui::size(
         theme::s_2() * 2.
-            + theme::h_ctl() * 2.
+            + theme::h_ctl() * 4.
             + crate::theme::scaled_px(38. + 200. + 38. + 56.)
-            + theme::s_2() * 5.,
+            + theme::s_2() * 7.,
         theme::h_ctl() + theme::s_4(),
     )
 }
@@ -5748,10 +5950,15 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Quick Look's image area: the stage between the title and bottom bars. Computed from the
-    /// window rather than measured, so the first frame and the PDF render size already match.
+    /// Quick Look's image area: the stage between the title and bottom bars (no bottom bar in
+    /// theater or fullscreen). Computed from the window rather than measured, so the first frame
+    /// and the PDF render size already match.
     fn look_area(&self) -> gpui::Size<Pixels> {
-        look_stage(self.screen.0)
+        if self.look_mode.immersive() {
+            look_stage_fill(self.screen.0)
+        } else {
+            look_stage(self.screen.0)
+        }
     }
 
     /// Box a PDF page fits in on the stage (inside the room around it).

@@ -9440,6 +9440,38 @@ preview.video_speed:
   es: Velocidad de reproducción
   pt-BR: Velocidade de reprodução
   ja: 再生速度
+preview.video_theater:
+  en: Theater mode
+  zh-TW: 劇場模式
+  zh-CN: 剧场模式
+  de: Theatermodus
+  es: Modo cine
+  pt-BR: Modo cinema
+  ja: シアターモード
+preview.video_theater_exit:
+  en: Leave theater mode
+  zh-TW: 離開劇場模式
+  zh-CN: 退出剧场模式
+  de: Theatermodus verlassen
+  es: Salir del modo cine
+  pt-BR: Sair do modo cinema
+  ja: シアターモードを終了
+preview.video_fullscreen:
+  en: Full screen
+  zh-TW: 全螢幕
+  zh-CN: 全屏
+  de: Vollbild
+  es: Pantalla completa
+  pt-BR: Tela cheia
+  ja: フルスクリーン
+preview.video_fullscreen_exit:
+  en: Leave full screen
+  zh-TW: 離開全螢幕
+  zh-CN: 退出全屏
+  de: Vollbild verlassen
+  es: Salir de pantalla completa
+  pt-BR: Sair da tela cheia
+  ja: フルスクリーンを終了
 preview.zoom_fit:
   en: Fit
   zh-TW: 符合視窗

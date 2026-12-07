@@ -2,7 +2,7 @@
 //! (metadata, states, frames), the keys that drive it, and the fallbacks when it can't play.
 
 use super::*;
-use crate::explorer::{PreviewBody, VideoUiState};
+use crate::explorer::{LookMode, PreviewBody, VideoUiState};
 use crate::shell::{VideoCommand, VideoEvent, VideoMeta};
 use gpui::{
     Bounds, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, RenderImage, ScrollDelta,
@@ -2089,5 +2089,249 @@ fn the_volume_panel_drops_below_a_bar_at_the_stages_top(cx: &mut TestAppContext)
     assert!(
         (gap - crate::theme::s_6()).abs() <= px(1.),
         "the panel leaves downward: {panel:?} under {speaker:?}"
+    );
+}
+
+// ───────────────────────── Theater and fullscreen ─────────────────────────
+
+/// The Quick Look card as drawn.
+fn card_bounds(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    cx.debug_bounds("quick-look").expect("the card")
+}
+
+/// The window, as the test sized it.
+fn viewport(cx: &mut VisualTestContext) -> gpui::Size<Pixels> {
+    cx.update(|window, _| window.viewport_size())
+}
+
+fn window_fullscreen(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| window.is_fullscreen())
+}
+
+fn look_mode(view: &Entity<Explorer>, cx: &mut VisualTestContext) -> LookMode {
+    view.update(cx, |v, _| v.look_mode)
+}
+
+/// T turns the card into the window — title bar kept, key hints gone — and back.
+#[gpui::test]
+fn t_fills_the_window_and_gives_the_card_back(cx: &mut TestAppContext) {
+    let (view, cx, _shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    let plain = card_bounds(cx);
+    cx.simulate_keystrokes("t");
+    let full = card_bounds(cx);
+    assert_eq!(look_mode(&view, cx), LookMode::Theater);
+    assert_eq!(full.size, viewport(cx), "the card is the window");
+    assert!(
+        plain.size.width < full.size.width,
+        "wider than the plain card"
+    );
+    assert!(
+        cx.debug_bounds("ql-footer").is_none(),
+        "no key hints in theater"
+    );
+    assert!(
+        cx.debug_bounds("ql-header").is_some(),
+        "the title bar stays"
+    );
+
+    cx.simulate_keystrokes("t");
+    let back = card_bounds(cx);
+    assert_eq!(look_mode(&view, cx), LookMode::Normal);
+    assert_eq!(back.size, plain.size, "the plain card is back");
+    assert!(
+        cx.debug_bounds("ql-footer").is_some(),
+        "the key hints are back"
+    );
+}
+
+/// F puts the window itself fullscreen and back; F11 does the same, and the mode that was left
+/// (normal or theater) is the one returned to.
+#[gpui::test]
+fn f_and_f11_toggle_the_system_fullscreen(cx: &mut TestAppContext) {
+    let (view, cx, _shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    cx.simulate_keystrokes("f");
+    assert!(window_fullscreen(cx), "the window is fullscreen");
+    assert_eq!(
+        look_mode(&view, cx),
+        LookMode::Fullscreen {
+            from_theater: false
+        }
+    );
+    assert_eq!(card_bounds(cx).size, viewport(cx), "the card fills it");
+
+    cx.simulate_keystrokes("f");
+    assert!(!window_fullscreen(cx), "and back out");
+    assert_eq!(look_mode(&view, cx), LookMode::Normal);
+
+    // Entered from the theater card, it comes back to the theater.
+    cx.simulate_keystrokes("t");
+    cx.simulate_keystrokes("f11");
+    assert!(window_fullscreen(cx), "F11 works the same");
+    assert_eq!(
+        look_mode(&view, cx),
+        LookMode::Fullscreen { from_theater: true }
+    );
+    cx.simulate_keystrokes("f11");
+    assert!(!window_fullscreen(cx));
+    assert_eq!(look_mode(&view, cx), LookMode::Theater);
+}
+
+/// The two buttons in the bar do what T and F do.
+#[gpui::test]
+fn the_mode_buttons_toggle_theater_and_fullscreen(cx: &mut TestAppContext) {
+    let (view, cx, _shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    let theater = cx
+        .debug_bounds("ql-video-theater")
+        .expect("the theater button");
+    cx.simulate_click(theater.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        look_mode(&view, cx),
+        LookMode::Theater,
+        "the theater button"
+    );
+    let theater = cx
+        .debug_bounds("ql-video-theater")
+        .expect("the theater button");
+    cx.simulate_click(theater.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(look_mode(&view, cx), LookMode::Normal);
+
+    let full = cx
+        .debug_bounds("ql-video-fullscreen")
+        .expect("the fullscreen button");
+    cx.simulate_click(full.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(window_fullscreen(cx), "the fullscreen button");
+    assert_eq!(
+        look_mode(&view, cx),
+        LookMode::Fullscreen {
+            from_theater: false
+        }
+    );
+}
+
+/// Esc gives up the screen first, then the window, and only then Quick Look itself.
+#[gpui::test]
+fn escape_unwinds_fullscreen_then_theater(cx: &mut TestAppContext) {
+    let (view, cx, _shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    cx.simulate_keystrokes("t");
+    cx.simulate_keystrokes("f");
+    assert!(window_fullscreen(cx));
+    cx.simulate_keystrokes("escape");
+    assert!(!window_fullscreen(cx), "Esc leaves fullscreen first");
+    assert_eq!(look_mode(&view, cx), LookMode::Theater);
+    assert!(view.update(cx, |v, _| v.quick_look), "the card stays");
+
+    cx.simulate_keystrokes("escape");
+    assert_eq!(look_mode(&view, cx), LookMode::Normal);
+    assert!(view.update(cx, |v, _| v.quick_look), "and stays again");
+
+    cx.simulate_keystrokes("escape");
+    assert!(
+        !view.update(cx, |v, _| v.quick_look),
+        "the third Esc closes Quick Look"
+    );
+}
+
+/// A double click on the picture switches the theater mode and leaves playback alone; one click
+/// still plays or pauses, after the wait that tells the two apart.
+#[gpui::test]
+fn double_click_switches_theater_without_playing_or_pausing(cx: &mut TestAppContext) {
+    let (view, cx, shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    shell.clear_video_commands();
+    let at = cx.debug_bounds("ql-video").expect("the picture").center();
+    cx.simulate_click(at, Modifiers::none());
+    assert!(
+        shell.video_commands().is_empty(),
+        "the first click waits for a second"
+    );
+    cx.simulate_event(MouseDownEvent {
+        position: at,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: at,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        look_mode(&view, cx),
+        LookMode::Theater,
+        "a double click switches the mode"
+    );
+    assert!(
+        shell.video_commands().is_empty(),
+        "and leaves playback alone: {:?}",
+        shell.video_commands()
+    );
+
+    // Back to the plain card; one click still plays or pauses once the wait is over.
+    cx.simulate_keystrokes("t");
+    cx.run_until_parked();
+    assert_eq!(look_mode(&view, cx), LookMode::Normal);
+    shell.clear_video_commands();
+    let at = cx.debug_bounds("ql-video").expect("the picture").center();
+    cx.simulate_click(at, Modifiers::none());
+    assert!(
+        shell.video_commands().is_empty(),
+        "not before the wait: a second click could make it a double"
+    );
+    cx.executor()
+        .advance_clock(Duration::from_millis(300) + Duration::from_millis(40));
+    cx.run_until_parked();
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::Pause],
+        "one click plays or pauses"
+    );
+}
+
+/// Closing Quick Look while fullscreen leaves the fullscreen window too, once the ghost is gone.
+#[gpui::test]
+fn closing_quick_look_in_fullscreen_leaves_it(cx: &mut TestAppContext) {
+    let (view, cx, _shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    cx.simulate_keystrokes("f");
+    assert!(window_fullscreen(cx));
+    cx.simulate_keystrokes("space");
+    assert!(!view.update(cx, |v, _| v.quick_look));
+    for _ in 0..6 {
+        if !window_fullscreen(cx) {
+            break;
+        }
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    assert!(
+        !window_fullscreen(cx),
+        "the window is left behind with the card"
+    );
+    assert_eq!(look_mode(&view, cx), LookMode::Normal);
+}
+
+/// A fullscreen no preview is behind (another tab's was left there) can be left with Esc too.
+#[gpui::test]
+fn escape_leaves_a_fullscreen_with_no_preview(cx: &mut TestAppContext) {
+    let (_view, cx, _shell) = folder(vec![file("notes.txt", 5)], cx);
+    cx.update(|window, _| window.toggle_fullscreen());
+    assert!(window_fullscreen(cx));
+    cx.simulate_keystrokes("escape");
+    assert!(
+        !window_fullscreen(cx),
+        "Esc leaves a fullscreen no preview owns"
     );
 }

@@ -157,6 +157,11 @@ icons![
     VolumeLow => "volume-low",
     VolumeOff => "volume-off",
     VolumeMute => "volume-mute",
+    // Quick Look's theater and fullscreen modes, each in its on and off form
+    Theater => "theater",
+    TheaterExit => "theater-exit",
+    Fullscreen => "fullscreen",
+    FullscreenExit => "fullscreen-exit",
     FileExt => "file-ext",
     Image => "image",
     Sort => "sort",

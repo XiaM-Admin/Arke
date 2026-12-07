@@ -105,6 +105,7 @@ pub(crate) use dnd::{
 pub(crate) use icons::IconSize;
 pub(crate) use layout::{SharedPreview, shared_preview};
 pub(crate) use menu::{app_name, open_with_list, pin_is_submenu};
+pub(crate) use preview::LookMode;
 #[cfg(test)]
 pub(crate) use preview::PreviewBody;
 #[cfg(test)]
@@ -190,6 +191,8 @@ actions!(
         LookZoomIn,
         LookZoomOut,
         LookZoomReset,
+        /// F11 in Quick Look on a video: the window goes fullscreen over the card, and back.
+        ToggleLookFullscreen,
     ]
 );
 
@@ -236,6 +239,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-=", LookZoomIn, list),
         KeyBinding::new("ctrl--", LookZoomOut, list),
         KeyBinding::new("ctrl-0", LookZoomReset, list),
+        KeyBinding::new("f11", ToggleLookFullscreen, list),
         // Down in the filter box moves focus to the list.
         KeyBinding::new("down", SelectNext, filter),
         KeyBinding::new("alt-up", GoUp, root),
@@ -1134,6 +1138,14 @@ pub(crate) struct Explorer {
     pub(crate) video_seek_target: std::rc::Rc<std::cell::Cell<Option<u64>>>,
     /// The volume bar is dragged.
     pub(crate) video_volume_drag: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Quick Look's card mode: the normal card, the theater card (the window) or fullscreen.
+    pub(crate) look_mode: preview::LookMode,
+    /// A fullscreen window to leave once Quick Look's ghost is done fading (the close path that
+    /// started it had no window).
+    pub(crate) look_exit_pending: bool,
+    /// A click on the video's picture, waiting to see whether a second one makes it a double
+    /// click (the theater mode).
+    pub(crate) video_click: Option<Task<()>>,
     /// Quick Look's video controls: shown or fading, and where they were dragged to.
     pub(crate) video_controls: preview::ControlsState,
     preview_task: Option<Task<()>>,
@@ -1537,6 +1549,9 @@ impl Explorer {
             video_seek_drag: std::rc::Rc::default(),
             video_seek_target: std::rc::Rc::default(),
             video_volume_drag: std::rc::Rc::default(),
+            look_mode: preview::LookMode::default(),
+            look_exit_pending: false,
+            video_click: None,
             video_controls: preview::ControlsState::default(),
             zoom: preview::Zoom::default(),
             pdf_cache: preview::PdfCache,
@@ -4047,11 +4062,20 @@ impl Explorer {
         }
     }
 
-    /// Esc: clears the filter first, then the selection.
-    fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+    /// Esc: closes what is on top, then clears the filter, then the selection.
+    fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_typeahead();
         // A menu over Quick Look closes first: the card stays, as a press beside a menu leaves it.
         if self.close_video_rate_menu(cx) {
+            return;
+        }
+        // Fullscreen, then theater: Esc gives the window back before it gives up Quick Look.
+        if self.unwind_look_mode(window, cx) {
+            return;
+        }
+        // A fullscreen another tab's preview left behind: Esc is the way out of it too.
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
             return;
         }
         if self.close_view_options(cx) || self.close_sort_options(cx) {
@@ -4521,8 +4545,8 @@ impl Explorer {
             cx.stop_propagation();
             return;
         }
-        // A video playing in Quick Look takes P/K (play, pause, replay) and M (mute) before
-        // typeahead can see them.
+        // A video playing in Quick Look takes P/K (play, pause, replay), M (mute), T (theater)
+        // and F (fullscreen) before typeahead can see them.
         if self.quick_look && self.has_active_video_preview() {
             if text.eq_ignore_ascii_case("p") || text.eq_ignore_ascii_case("k") {
                 self.toggle_video_playback(cx);
@@ -4531,6 +4555,16 @@ impl Explorer {
             }
             if text.eq_ignore_ascii_case("m") {
                 self.toggle_video_mute(cx);
+                cx.stop_propagation();
+                return;
+            }
+            if text.eq_ignore_ascii_case("t") {
+                self.toggle_look_theater(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if text.eq_ignore_ascii_case("f") {
+                self.toggle_look_fullscreen(window, cx);
                 cx.stop_propagation();
                 return;
             }

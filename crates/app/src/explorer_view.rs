@@ -2188,6 +2188,16 @@ impl Explorer {
             .on_action(cx.listener(|this, _: &super::LookZoomReset, window, cx| {
                 this.look_zoom_key(None, window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &super::ToggleLookFullscreen, window, cx| {
+                    if this.quick_look && this.has_active_video_preview() {
+                        this.toggle_look_fullscreen(window, cx);
+                    } else if window.is_fullscreen() {
+                        // A fullscreen another tab's preview left behind: F11 is a way out too.
+                        window.toggle_fullscreen();
+                    }
+                }),
+            )
             .child(body)
             .children(self.render_marquee(cx))
             .child(Self::render_zoom_capture(cx))
@@ -3746,6 +3756,11 @@ impl Explorer {
     fn before_render(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.on_frame(window, cx);
         self.follow_localized(cx);
+        // Quick Look closed while fullscreen and its ghost is gone: leave the fullscreen now, where
+        // a window is at hand (setting it from the draw itself would reenter the frame).
+        if std::mem::take(&mut self.look_exit_pending) {
+            window.toggle_fullscreen();
+        }
         // Windows' type names arrive after the first sort: order by what the column shows.
         if self.sort.uses(SortColumn::Type)
             && self.type_order != Some(arke_core::format::type_names_version())

@@ -179,6 +179,23 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   `toggle_video_mute`: audible → remember the volume and `SetMuted(true)`; muted or 0 →
   `SetVolume(video_last_nonzero)`, then `SetMuted(false)` only if it was muted. No keyboard
   volume keys: Up/Down stay with the list, and M keeps its global meaning.
+- **Theater and fullscreen (`LookMode`)**: Quick Look's card is `Normal`, `Theater` or
+  `Fullscreen { from_theater }`, a mode of the whole preview (it outlives the item and ends with
+  Quick Look). Immersive modes draw the card as the whole viewport (no margin, square corners, no
+  shadow, title bar kept, `ql-footer` gone) and `look_area()` uses `look_stage_fill` (viewport −
+  `h_bar` − 2 hairlines). Entries: the bar's `ql-video-theater` / `ql-video-fullscreen` buttons
+  (icons and tooltips flip with the mode), T and F as picture keys while a video is active, F11 as
+  the `ToggleLookFullscreen` action, and a double click on the picture. Fullscreen is the real
+  OS fullscreen via `Window::toggle_fullscreen`, restored to the mode it came from; no player is
+  reopened, so frames prepared for the window may be upscaled. The picture's single click waits
+  `PICTURE_CLICK_DELAY` (300 ms) before playing or pausing so a double click can switch the
+  theater instead; a slow double click whose first click already acted takes that back with one
+  compensating toggle. Esc unwinds fullscreen, then theater, then closes Quick Look (after the
+  speed menu). Closing Quick Look while fullscreen keeps the fading ghost full-bleed, then
+  `after_quick_look` sets `look_exit_pending` and `before_render` toggles the window back (the
+  close paths may have no window); reopening during the ghost keeps the mode. Tests read
+  `Explorer::look_mode` and `Window::is_fullscreen` (the test platform's `window_bounds()` stays
+  Windowed).
 
 ### 4. Validation & Error Matrix
 
@@ -201,6 +218,10 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | volume dragged to 0                       | volume 0, unmuted, `VolumeOff`; the speaker restores `video_last_nonzero` |
 | pointer off the speaker and the panel 250 ms | the panel closes; a held slider or a mute click never closes it |
 | bar near the stage's top                  | the volume panel opens below the speaker instead              |
+| T / double click on the picture           | the theater card: the whole window, title bar kept, key hints gone; again gives it back |
+| F11 / F / the fullscreen button           | real fullscreen; coming back lands on normal or theater, wherever it started |
+| Esc in fullscreen / theater               | out one level per press; a third Esc closes Quick Look; a fullscreen no preview owns (left behind by another tab) is left by Esc too, and F11 outside Quick Look does the same |
+| Quick Look closed while fullscreen        | the ghost stays full-bleed, then the window leaves fullscreen |
 | `SetPlaybackRate` refused or corrected    | plays at the engine's speed; the `Rate` report shows it       |
 | speed menu open + Esc                     | the menu closes; Quick Look stays (a second Esc closes it)    |
 
@@ -236,6 +257,7 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | `tests_preview_video::the_controls_can_be_dragged_out_of_the_way` / `a_dragged_bar_stays_inside_the_stage` / `a_dragged_bar_stays_where_it_was_put` / `a_double_click_puts_the_bar_back` / `a_portrait_video_keeps_its_controls` | the fixed size is the drawn size; the handle drags, clamps to the room, is remembered across close/open, resets on a double click; portrait never fades |
 | `tests_preview_video::hovering_the_speaker_opens_the_volume_panel_above_it` / `dragging_the_volume_slider_keeps_the_panel_open` / `the_volume_panel_drops_below_a_bar_at_the_stages_top` | 120 ms hover opens a 28 px panel 6 px from the speaker (centered, above it), leaving closes after 250 ms + fade, a held slider survives the linger, a bar at the stage's top makes the panel drop below |
 | `tests_preview_video::clicking_the_speaker_mutes_and_restores_the_volume` / `dragging_to_zero_and_clicking_brings_the_volume_back` / `wheel_on_the_speaker_turns_the_volume_by_five_percent` | `SetMuted(true)` then `SetVolume(last)` + `SetMuted(false)`; 0 is silence without a mute and the speaker restores the last audible volume; one wheel notch is 5% |
+| `tests_preview_video::t_fills_the_window_and_gives_the_card_back` / `f_and_f11_toggle_the_system_fullscreen` / `the_mode_buttons_toggle_theater_and_fullscreen` / `escape_unwinds_fullscreen_then_theater` / `double_click_switches_theater_without_playing_or_pausing` / `closing_quick_look_in_fullscreen_leaves_it` | the card becomes the viewport with no `ql-footer`; `is_fullscreen` follows F/F11/buttons and returns to the entry mode; Esc unwinds fullscreen, theater, close; a double click switches theater with no net play/pause, a single click acts after 300 ms; closing while fullscreen leaves it after the ghost |
 | `settings::tests::video_controls_pos_round_trips` | `Some([500, 1000])` through save/load and export; a file from before has `None` |
 | `video_host::tests::set_rate_round_trips` | `Command::SetRate` / `Event::Rate` / `Open.rate` serde round-trip |
 | `tests_preview_video::right_click_shows_the_speed_menu` | six rows, current speed checked, right-click on the picture opens a popup window of its own |
