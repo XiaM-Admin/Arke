@@ -848,8 +848,9 @@ pub(crate) struct Explorer {
     pub(crate) show_checkboxes: bool,
     /// Column widths were dragged but not saved yet (saved on release).
     pub(crate) column_resized: bool,
-    /// Pressed on a Details column divider: which column, where (x), and its width then.
-    column_drag: Option<(crate::prefs::Col, Pixels, Pixels)>,
+    /// Pressed on a header divider (a Details column's, or the search results' Location): which
+    /// column, where (x), and its width then.
+    column_drag: Option<(details::ResizeTarget, Pixels, Pixels)>,
     /// The preview pane's edge was dragged (or reset) but the width is not saved yet.
     pub(crate) preview_resized: bool,
     /// Pressed on the preview pane's edge: where (x), and the pane's width then (until released).

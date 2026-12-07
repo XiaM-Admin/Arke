@@ -111,8 +111,8 @@ pub(crate) enum LastTabAction {
     Home,
 }
 
-/// Where Ctrl+double-click on a folder in the file list opens its new tab; with Shift, the other
-/// way round (#291).
+/// Where Ctrl+double-click on a folder in the file list, and Ctrl+click on a place in the
+/// sidebar, opens its new tab; with Shift, the other way round (#291).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CtrlDoubleClickTab {
@@ -429,6 +429,8 @@ pub(crate) struct ColumnWidths {
     pub(crate) extension: Option<u16>,
     pub(crate) attributes: Option<u16>,
     pub(crate) link_target: Option<u16>,
+    /// The search results' Location column (no Details column of its own).
+    pub(crate) location: Option<u16>,
 }
 
 impl ColumnWidths {

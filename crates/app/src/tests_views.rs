@@ -1,7 +1,7 @@
 //! GPUI tests for icon sizes (`explorer_icons.rs`) and the Details view tree
 //! (`explorer_tree.rs`).
 
-use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px};
+use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px};
 use std::sync::Arc;
 
 use super::*;
@@ -1156,6 +1156,66 @@ fn search_results_sort_by_header_clicks(cx: &mut TestAppContext) {
     // The sort ends with the search: a new one starts in relevance order again.
     cx.simulate_keystrokes("escape");
     view.update(cx, |v, _| assert!(v.search_sort.is_none()));
+}
+
+/// The Location column of the search results has a divider like the other columns: dragging it
+/// sizes the column and saves the width, and the header and the rows' cells take it together.
+#[gpui::test]
+fn a_search_location_divider_sizes_the_column(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\sr", vec![dir("docs"), file("report_mid.txt", 20)]);
+    fs.insert_dir(r"C:\sr\docs", vec![file("report_big.txt", 900)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\sr");
+    wait_until(cx, &view, "load", loaded(r"C:\sr"));
+    cx.simulate_resize(gpui::size(px(1600.), px(800.)));
+    // The widths are app-wide statics: start from the settings' own.
+    cx.update(|_, cx| crate::prefs::apply(&SettingsStore::global(cx).read(cx).settings));
+    cx.dispatch_action(FocusSearch);
+    cx.simulate_input("report");
+    wait_until(cx, &view, "results", |v| final_hits(v).len() == 2);
+    let before = crate::prefs::location_width();
+    // A divider's slot comes after the Details columns' own.
+    let id: &'static str =
+        Box::leak(format!("col-resize-{}", crate::prefs::Col::ALL.len()).into_boxed_str());
+    let hit = cx
+        .debug_bounds(id)
+        .expect("the Location header has a divider");
+    let at = hit.center();
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        at + point(px(20.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_move(
+        at + point(px(40.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        at + point(px(40.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    let width = before + px(40.);
+    assert_eq!(crate::prefs::location_width(), width);
+    let saved = cx.update(|_, cx| {
+        SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .column_widths
+            .location
+    });
+    assert_eq!(saved, Some(f32::from(width) as u16));
+    let header = cx
+        .debug_bounds("search-header-location")
+        .expect("the Location header");
+    assert_eq!(header.size.width, width);
+    let cell = cx
+        .debug_bounds("location:report_mid.txt")
+        .expect("the row's Location cell");
+    assert_eq!(cell.size.width, width, "rows follow the header's width");
 }
 
 /// #286, #499: grouped by a date, folders go into the section of their date. Newest first they

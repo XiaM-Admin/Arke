@@ -29,7 +29,7 @@ use crate::bench::Bench;
 use crate::explorer::{Explorer, ExplorerEvent, PaneInfo, Services, StartClock, kind_icon};
 use crate::net_dialog::{NetDialog, NetDialogEvent, NetDialogKind};
 use crate::palette::{Candidate, Command, LocationPalette, PaletteEvent, Source, Target};
-use crate::settings::{NewTabAction, SettingsStore, TabLayout};
+use crate::settings::{CtrlDoubleClickTab, NewTabAction, SettingsStore, TabLayout};
 use crate::splitter::{DragEnd, Splitter};
 use crate::theme::{self, UiFont as _};
 
@@ -2698,8 +2698,10 @@ impl Workspace {
         self.open_folder_tab(path, at, false, window, cx);
     }
 
-    /// A click on a folder in the sidebar: opens it here, or with Ctrl in a new tab, in the
-    /// background or with Shift too in front, as a link in a browser (#291).
+    /// A click on a folder in the sidebar (or its collapsed rail): opens it here, or with Ctrl in
+    /// a new tab. That tab follows the Ctrl+double-click setting, in the background by default
+    /// and in front when set that way; Shift opens it the other way round, as in the file list
+    /// (#291).
     fn open_clicked(
         &mut self,
         path: PathBuf,
@@ -2708,8 +2710,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if modifiers.control {
+            let in_front = SettingsStore::global(cx)
+                .read(cx)
+                .settings
+                .ctrl_double_click
+                == CtrlDoubleClickTab::Foreground;
             let at = self.active + 1;
-            self.open_folder_tab(path, at, modifiers.shift, window, cx);
+            self.open_folder_tab(path, at, in_front != modifiers.shift, window, cx);
         } else {
             self.navigate_active(path, window, cx);
         }

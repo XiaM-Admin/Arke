@@ -25,6 +25,8 @@ static SINGLE_CLICK: AtomicBool = AtomicBool::new(false);
 static POINT_TO_SELECT: AtomicBool = AtomicBool::new(true);
 /// Dragged column widths (px, 0 = default), in [`Col`] order
 static WIDTHS: [AtomicU32; Col::ALL.len()] = [const { AtomicU32::new(0) }; Col::ALL.len()];
+/// Dragged width of the search results' Location column (px, 0 = default).
+static SEARCH_LOCATION_W: AtomicU32 = AtomicU32::new(0);
 /// Dragged preview pane width (px, 0 = automatic).
 static PREVIEW_W: AtomicU32 = AtomicU32::new(0);
 /// Dragged share of the preview pane's height for its content (thousandths, 0 = automatic).
@@ -230,6 +232,30 @@ pub(crate) fn set_width(col: Col, width: Option<Pixels>) {
 /// Current width for saving (`None` if never dragged).
 pub(crate) fn stored_width(col: Col) -> Option<u16> {
     u16::try_from(col.slot().load(Ordering::Relaxed))
+        .ok()
+        .filter(|&w| w != 0)
+}
+
+/// Width of the search results' Location column: the dragged value, or its default.
+pub(crate) fn location_width() -> Pixels {
+    match SEARCH_LOCATION_W.load(Ordering::Relaxed) {
+        0 => theme::col_location(),
+        w => px(w as f32),
+    }
+}
+
+/// Set the Location column's width while dragging (`None` resets); redraws all windows on
+/// change. Saving is up to the caller (on release).
+pub(crate) fn set_location_width(width: Option<Pixels>) {
+    let value = width.map_or(0, |w| f32::from(w.clamp(px(56.), px(480.))).round() as u32);
+    if SEARCH_LOCATION_W.swap(value, Ordering::Relaxed) != value {
+        theme::touch();
+    }
+}
+
+/// Current Location column width for saving (`None` if never dragged).
+pub(crate) fn stored_location_width() -> Option<u16> {
+    u16::try_from(SEARCH_LOCATION_W.load(Ordering::Relaxed))
         .ok()
         .filter(|&w| w != 0)
 }
@@ -482,6 +508,8 @@ pub(crate) fn apply(settings: &Settings) {
         let value = settings.column_widths.get(col).map_or(0, u32::from);
         changed |= col.slot().swap(value, Ordering::Relaxed) != value;
     }
+    let location = settings.column_widths.location.map_or(0, u32::from);
+    changed |= SEARCH_LOCATION_W.swap(location, Ordering::Relaxed) != location;
     let preview = settings.preview_width.map_or(0, u32::from);
     changed |= PREVIEW_W.swap(preview, Ordering::Relaxed) != preview;
     // Clamped like a drag: a hand-edited value can't hide the name and details or the content.

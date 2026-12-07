@@ -56,6 +56,25 @@ pub(crate) struct LinkTargets {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DraggedHeader(Col);
 
+/// A header divider's target: a Details column, or the search results' Location column (which
+/// has no [`Col`] of its own).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResizeTarget {
+    Column(Col),
+    Location,
+}
+
+impl ResizeTarget {
+    /// Slot in this pane's dividers, for test selectors: Details columns count from 0, Location
+    /// takes the one after them.
+    const fn slot(self) -> usize {
+        match self {
+            Self::Column(col) => col as usize,
+            Self::Location => Col::ALL.len(),
+        }
+    }
+}
+
 /// The header label following the cursor while it is dragged.
 struct HeaderGhost(SharedString);
 
@@ -92,7 +111,7 @@ impl Explorer {
     pub(super) fn compute_columns(&self, held_name: Option<Pixels>) -> Option<layout::Columns> {
         let others: Vec<Pixels> = if self.search_mode {
             vec![
-                theme::col_location(),
+                crate::prefs::location_width(),
                 crate::prefs::modified_width(),
                 crate::prefs::size_width(),
             ]
@@ -172,13 +191,17 @@ impl Explorer {
                 ),
             )
             .child(
-                self.search_header_cell(
-                    SearchColumn::Location,
-                    t!("col.location").into_owned(),
+                self.resizable(
+                    self.search_header_cell(
+                        SearchColumn::Location,
+                        t!("col.location").into_owned(),
+                        cx,
+                    )
+                    .w(crate::prefs::location_width())
+                    .flex_none(),
+                    ResizeTarget::Location,
                     cx,
-                )
-                .w(theme::col_location())
-                .flex_none(),
+                ),
             )
             .child(
                 self.resizable(
@@ -189,7 +212,7 @@ impl Explorer {
                     )
                     .w(crate::prefs::modified_width())
                     .flex_none(),
-                    Col::Modified,
+                    ResizeTarget::Column(Col::Modified),
                     cx,
                 ),
             )
@@ -199,7 +222,7 @@ impl Explorer {
                         .w(crate::prefs::size_width())
                         .flex_none()
                         .justify_end(),
-                    Col::Size,
+                    ResizeTarget::Column(Col::Size),
                     cx,
                 ),
             )
@@ -272,7 +295,7 @@ impl Explorer {
                 })
                 .child(div().w(self.name_lead_width()).flex_none())
                 .child(label),
-            Col::Name,
+            ResizeTarget::Column(Col::Name),
             cx,
         )
         .into_any_element()
@@ -404,7 +427,8 @@ impl Explorer {
         } else {
             cell
         };
-        self.resizable(cell, col, cx).into_any_element()
+        self.resizable(cell, ResizeTarget::Column(col), cx)
+            .into_any_element()
     }
 
     /// A header was dropped on `target`: move `moved` there and save the order (app-wide).
@@ -434,42 +458,56 @@ impl Explorer {
                     for col in Col::ALL {
                         st.column_widths.set(col, crate::prefs::stored_width(col));
                     }
+                    st.column_widths.location = crate::prefs::stored_location_width();
                 },
                 cx,
             );
         });
     }
 
-    /// A divider was double-clicked: fit `col` to what the visible rows show in it (and its
+    /// A divider was double-clicked: fit `target` to what the visible rows show in it (and its
     /// header), like Explorer; with nothing to measure, back to its default width.
-    fn autofit_column(&mut self, col: Col, window: &Window, cx: &mut Context<Self>) {
-        let width = self.content_width(col, window);
-        log::info!("column fit: {col:?} {width:?}");
-        crate::prefs::set_width(col, width);
+    fn autofit_column(&mut self, target: ResizeTarget, window: &Window, cx: &mut Context<Self>) {
+        let width = self.content_width(target, window);
+        log::info!("column fit: {target:?} {width:?}");
+        match target {
+            ResizeTarget::Column(col) => crate::prefs::set_width(col, width),
+            ResizeTarget::Location => crate::prefs::set_location_width(width),
+        }
         self.column_resized = true;
         self.save_column_widths(cx);
     }
 
-    /// The width `col` needs for its header and the rows on screen (`None` without rows).
-    fn content_width(&self, col: Col, window: &Window) -> Option<Pixels> {
+    /// The width `target` needs for its header and the rows on screen (`None` without rows).
+    fn content_width(&self, target: ResizeTarget, window: &Window) -> Option<Pixels> {
         let measure = |text: &str, size: Pixels, weight: gpui::FontWeight| {
             text_width(window, text, size, weight)
         };
         let text_w = |text: &str, size: Pixels| measure(text, size, gpui::FontWeight::NORMAL);
-        let widths = if self.search_mode {
-            self.search_cell_widths(col, &text_w)?
-        } else {
-            self.detail_cell_widths(col, &text_w)?
+        let (header, widths) = match target {
+            ResizeTarget::Column(col) => {
+                let widths = if self.search_mode {
+                    self.search_cell_widths(col, &text_w)?
+                } else {
+                    self.detail_cell_widths(col, &text_w)?
+                };
+                // The header: its label (semibold, as the primary sort key draws it) with room
+                // for the sort arrow and the key's place.
+                let mut header = measure(&col.label(), theme::fs_12(), theme::FW_STRONG)
+                    + (theme::s_4() + theme::icon_sm()) * 2.;
+                if col == Col::Name {
+                    header += self.name_lead(self.tree_active().then_some(0));
+                }
+                (header, widths)
+            }
+            ResizeTarget::Location => {
+                let header = measure(&t!("col.location"), theme::fs_12(), theme::FW_STRONG)
+                    + (theme::s_4() + theme::icon_sm()) * 2.;
+                (header, self.search_location_widths(&text_w)?)
+            }
         };
         if widths.is_empty() {
             return None;
-        }
-        // The header: its label (semibold, as the primary sort key draws it) with room for the
-        // sort arrow and the key's place.
-        let mut header = measure(&col.label(), theme::fs_12(), theme::FW_STRONG)
-            + (theme::s_4() + theme::icon_sm()) * 2.;
-        if col == Col::Name {
-            header += self.name_lead(self.tree_active().then_some(0));
         }
         // A little air so subpixel rounding never truncates the widest text.
         let widest = widths.into_iter().fold(header, Ord::max);
@@ -580,6 +618,30 @@ impl Explorer {
                 }
                 _ => px(0.),
             });
+        }
+        Some(widths)
+    }
+
+    /// Widths of the Location cells in the search results on screen, measured with `text_w`.
+    fn search_location_widths(
+        &self,
+        text_w: &dyn Fn(&str, Pixels) -> Pixels,
+    ) -> Option<Vec<Pixels>> {
+        let results = self.search_results.as_ref()?;
+        let base = self.search_in_name().map(PathBuf::from);
+        let similar = self.similar_row().map(|(at, _)| at);
+        let mut widths = Vec::new();
+        for row in self.rows_on_screen(&self.search_scroll) {
+            let Some(ix) = super::similar::hit_at_row(row, similar) else {
+                continue;
+            };
+            let Some(hit) = results.hits.get(ix) else {
+                break;
+            };
+            widths.push(text_w(
+                &super::view::search_location(base.as_deref(), &hit.rel),
+                theme::fs_12(),
+            ));
         }
         Some(widths)
     }
@@ -821,15 +883,32 @@ fn shown_extension(entry: &Entry) -> SharedString {
 }
 
 impl Explorer {
-    /// `cell` with its column's divider on its right edge: dragging it sizes `col` (the columns
-    /// to its right move along), double-clicking fits it to its content.
-    fn resizable<E: ParentElement + Styled>(&self, cell: E, col: Col, cx: &mut Context<Self>) -> E {
-        cell.relative().child(self.column_resize_handle(col, cx))
+    /// `cell` with its column's divider on its right edge: dragging it sizes `target` (the
+    /// columns to its right move along), double-clicking fits it to its content.
+    fn resizable<E: ParentElement + Styled>(
+        &self,
+        cell: E,
+        target: ResizeTarget,
+        cx: &mut Context<Self>,
+    ) -> E {
+        cell.relative().child(self.column_resize_handle(target, cx))
+    }
+
+    /// `target`'s width as laid out now.
+    fn resized_width(&self, target: ResizeTarget) -> Pixels {
+        match target {
+            ResizeTarget::Column(col) => self.column_width(col),
+            ResizeTarget::Location => crate::prefs::location_width(),
+        }
     }
 
     /// Divider on a column header's right edge, in the gap to the next column (or the row's
     /// padding after the last one): drag to resize, double-click to fit the content.
-    fn column_resize_handle(&self, col: Col, cx: &mut Context<Self>) -> impl IntoElement {
+    fn column_resize_handle(
+        &self,
+        target: ResizeTarget,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         // Columns are 12 px apart: the divider sits in the middle, 8 px wide for an easy grab.
         let hit = div()
             .absolute()
@@ -844,26 +923,36 @@ impl Explorer {
             .h(crate::theme::scaled_px(14.))
             .my_auto()
             .bg(theme::line());
-        let dragging = self.column_drag.is_some_and(|d| d.0 == col);
-        Splitter::new(("col-resize", col as usize), gpui::CursorStyle::ResizeLeftRight)
+        let dragging = self.column_drag.is_some_and(|d| d.0 == target);
+        Splitter::new(
+            ("col-resize", target.slot()),
+            gpui::CursorStyle::ResizeLeftRight,
+        )
             .look(Look::Subtle)
             .dragging(dragging)
             .on_start(cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                log::info!("column resize start: {col:?}");
+                log::info!("column resize start: {target:?}");
                 this.activate_on_press(cx);
-                this.column_drag = Some((col, e.position.x, this.column_width(col)));
+                let width = this.resized_width(target);
+                this.column_drag = Some((target, e.position.x, width));
             }))
             .on_double_click(cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                 this.activate_on_press(cx);
-                this.autofit_column(col, window, cx);
+                this.autofit_column(target, window, cx);
             }))
             // The column's left edge stays put; its right edge moves as far as the cursor did since
             // the press, so it neither jumps to the cursor nor lags behind it.
             .on_drag(cx.listener(move |this, e: &gpui::MouseMoveEvent, _, cx| {
-                if let Some((c, from, start)) = this.column_drag
-                    && c == col
+                if let Some((t, from, start)) = this.column_drag
+                    && t == target
                 {
-                    crate::prefs::set_width(col, Some(start + e.position.x - from));
+                    let width = start + e.position.x - from;
+                    match target {
+                        ResizeTarget::Column(col) => crate::prefs::set_width(col, Some(width)),
+                        ResizeTarget::Location => {
+                            crate::prefs::set_location_width(Some(width));
+                        }
+                    }
                     this.column_resized = true;
                     cx.notify();
                 }

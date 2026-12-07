@@ -117,17 +117,26 @@ fn open(ws: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) {
 }
 
 fn click(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, click_count: usize) {
+    click_with(cx, at, click_count, Modifiers::none());
+}
+
+fn click_with(
+    cx: &mut VisualTestContext,
+    at: gpui::Point<gpui::Pixels>,
+    click_count: usize,
+    modifiers: Modifiers,
+) {
     cx.simulate_event(MouseDownEvent {
         button: MouseButton::Left,
         position: at,
-        modifiers: Modifiers::none(),
+        modifiers,
         click_count,
         first_mouse: false,
     });
     cx.simulate_event(MouseUpEvent {
         button: MouseButton::Left,
         position: at,
-        modifiers: Modifiers::none(),
+        modifiers,
         click_count,
     });
     cx.run_until_parked();
@@ -192,6 +201,70 @@ fn double_clicking_a_tree_row_expands_it(cx: &mut TestAppContext) {
         !expanded(&ws, cx, r"C:\"),
         "another double-click collapses it"
     );
+}
+
+/// Ctrl+click on a sidebar place opens a new tab the same way Ctrl+double-click does in the file
+/// list: in the background by default, in front when Settings says so, and the other way round
+/// with Shift (#291).
+#[gpui::test]
+fn ctrl_click_on_a_sidebar_place_follows_the_new_tab_setting(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\", vec![dir("music"), dir("games"), dir("work")]);
+    fs.insert_dir(r"C:\music", Vec::new());
+    fs.insert_dir(r"C:\games", Vec::new());
+    fs.insert_dir(r"C:\work", Vec::new());
+    let (ws, cx) = window_at(cx, fs, r"C:\work");
+    settle(cx, "the drive lists its folders", |cx| {
+        shows(cx, "music") && shows(cx, "games")
+    });
+    let ctrl = Modifiers {
+        control: true,
+        ..Modifiers::default()
+    };
+    let ctrl_shift = Modifiers {
+        control: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+
+    let music = row(cx, "music");
+    click_with(cx, music, 1, ctrl);
+    ws.update(cx, |ws, cx| {
+        assert_eq!(
+            tab_paths(ws, cx),
+            [
+                Some(PathBuf::from(r"C:\work")),
+                Some(PathBuf::from(r"C:\music"))
+            ]
+        );
+        assert_eq!(ws.active, 0, "in the background");
+    });
+
+    change(cx, |st| {
+        st.ctrl_double_click = crate::settings::CtrlDoubleClickTab::Foreground;
+    });
+    let games = row(cx, "games");
+    click_with(cx, games, 1, ctrl);
+    ws.update(cx, |ws, cx| {
+        assert_eq!(tab_paths(ws, cx).len(), 3);
+        assert_eq!(
+            tab_paths(ws, cx)[ws.active],
+            Some(PathBuf::from(r"C:\games")),
+            "in front"
+        );
+    });
+
+    let drive = row(cx, "Local Disk (C:)");
+    click_with(cx, drive, 1, ctrl_shift);
+    ws.update(cx, |ws, cx| {
+        assert_eq!(tab_paths(ws, cx).len(), 4);
+        assert_eq!(
+            tab_paths(ws, cx)[ws.active],
+            Some(PathBuf::from(r"C:\games")),
+            "shift opens in the background"
+        );
+        assert!(tab_paths(ws, cx).contains(&Some(PathBuf::from(r"C:\"))));
+    });
 }
 
 /// #241: the tree opens down to the folder the active pane shows and marks it; what it opened

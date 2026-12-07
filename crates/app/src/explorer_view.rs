@@ -1853,15 +1853,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entry = &hit.entry;
-        let parent = Path::new(&*hit.rel)
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty());
-        let location = match (base, parent) {
-            (Some(base), Some(parent)) => base.join(parent).display().to_string(),
-            (Some(base), None) => base.display().to_string(),
-            (None, Some(parent)) => parent.display().to_string(),
-            (None, None) => t!("list.here").into_owned(),
-        };
+        let location = search_location(base, &hit.rel);
         let is_selected = self.hit_selected(ix, hit);
         // As in a folder's rows: no ring when the cursor is the only selected item.
         let is_cursor = cursor == Some(ix) && !(is_selected && self.search_selected_count() <= 1);
@@ -1945,7 +1937,7 @@ impl Explorer {
         let rel = Arc::clone(rel);
         div()
             .debug_selector(move || format!("location:{rel}"))
-            .w(theme::col_location())
+            .w(crate::prefs::location_width())
             .flex_none()
             // Keep the end of long paths (the folders nearest the file).
             .overflow_hidden()
@@ -2548,6 +2540,20 @@ impl Explorer {
                 ))
                 .into_any_element(),
         )
+    }
+}
+
+/// Where a search hit lives, as the results' Location column shows it. `base`: "Search in this
+/// folder", whose hits are shown relative to it.
+pub(super) fn search_location(base: Option<&Path>, rel: &str) -> String {
+    let parent = Path::new(rel)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty());
+    match (base, parent) {
+        (Some(base), Some(parent)) => base.join(parent).display().to_string(),
+        (Some(base), None) => base.display().to_string(),
+        (None, Some(parent)) => parent.display().to_string(),
+        (None, None) => t!("list.here").into_owned(),
     }
 }
 
@@ -3979,7 +3985,7 @@ impl Explorer {
             preview_user: crate::prefs::preview_width(),
             parent_w: Self::parent_column_width(),
             current_w: crate::prefs::view_column_width(crate::prefs::ViewColumn::Current),
-            location_w: theme::col_location(),
+            location_w: crate::prefs::location_width(),
             col_w: crate::prefs::Col::ALL.map(|col| {
                 // Search results always show modified and size.
                 let on = match col {
