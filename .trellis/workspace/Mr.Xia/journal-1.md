@@ -282,3 +282,36 @@ The video controls bar loses its 72 px sideways volume slider: the speaker opens
 ### Status
 
 [OK] **Completed**
+
+
+## Session 12: Quick Look 剧场与全屏模式
+<!-- trellis-session: v=2 fp=627d3620f05b47a1 -->
+
+**Date**: 2026-12-07
+**Task**: Quick Look 剧场与全屏模式
+**Package**: arke-app
+**Branch**: `main`
+
+### Summary
+
+Quick Look's video card gains two bigger presentation modes. LookMode (Normal/Theater/Fullscreen{from_theater}) is a preview-wide state: theater draws the card as the whole viewport (square corners, no key-hint strip, title bar kept) and look_area uses look_stage_fill; fullscreen toggles the real OS window (Window::toggle_fullscreen) and comes back to the mode it started from. Entries: ql-video-theater/ql-video-fullscreen buttons whose icons and tooltips flip with the mode, T/F picture keys, F11 through the new ToggleLookFullscreen action, and a double click on the picture. The single click on the picture now waits PICTURE_CLICK_DELAY (300 ms) before playing or pausing; a fast double click cancels it, a slow one past the delay gets the first click taken back before the theater switches. Esc unwinds fullscreen, then theater, then closes Quick Look (after the rate menu). Closing Quick Look while fullscreen keeps the ghost full-bleed and leaves the window after the fade via look_exit_pending in before_render (close paths may have no window); all toggles check window.is_fullscreen so they never double-toggle, and a fullscreen left behind by another tab's preview can be left with Esc or F11. 4 new SVG icons and 4 locale keys x 7 languages; media-hosts.md updated. Test-platform note: on_next_frame callbacks never fire in tests, so the fullscreen exit is a direct toggle in before_render. 7 new GPUI tests; preview_video 53/53; full app 1834 passed with only the 12 known environment failures; fmt clean; clippy only the tests_tabs baseline.
+
+### Main Changes
+
+- Theater mode fills the window (title bar kept) and fullscreen toggles the real OS window
+- T/F/F11, two bar buttons and a double click on the picture reach the modes; Esc unwinds them in order
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `1229aa9` | feat(preview): Quick Look's videos get theater and fullscreen modes |
+| `c4f5db0` | chore(task): archive 12-07-quick-look-video-theater-fullscreen |
+
+### Testing
+
+- [OK] preview_video 53/53 serial (7 new); full app 1834 passed, 12 known environment failures; fmt clean; clippy baseline only
+
+### Status
+
+[OK] **Completed**
