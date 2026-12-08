@@ -6766,8 +6766,10 @@ pub(crate) fn look_card_for(
     )
 }
 
-/// Quick Look card size for a window: most of it, keeping a margin on every side, and no larger
-/// than [`theme::ql_max_w()`] × [`theme::ql_max_h()`] on big screens.
+/// Quick Look's plain card size for a window: most of it, keeping a margin on every side, and no
+/// larger than [`theme::ql_max_w()`] × [`theme::ql_max_h()`] on big screens; tests compare the
+/// fitted card against it.
+#[cfg(test)]
 pub(crate) fn look_card(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
     look_card_for(viewport, None)
 }
