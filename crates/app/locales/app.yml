@@ -8937,6 +8937,22 @@ preview.next_page:
   es: Página siguiente
   pt-BR: Próxima página
   ja: 次のページ
+preview.pdf_contents:
+  en: Contents
+  zh-TW: 目錄
+  zh-CN: 目录
+  de: Inhalt
+  es: Índice
+  pt-BR: Sumário
+  ja: 目次
+preview.pdf_contents_close:
+  en: Close contents
+  zh-TW: 關閉目錄
+  zh-CN: 关闭目录
+  de: Inhalt schließen
+  es: Cerrar índice
+  pt-BR: Fechar sumário
+  ja: 目次を閉じる
 
 # ─── Office preview (.docx, .xlsx, .pptx)
 preview.office_unreadable:

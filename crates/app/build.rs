@@ -125,6 +125,7 @@ fn main() {
     });
     let channel = env_or("ARKE_CHANNEL", || "dev".into());
     vlc_payload(&channel);
+    pdfium_payload(&channel);
     let commit = env_or("ARKE_COMMIT", git_commit);
     let repo = env_or("ARKE_RELEASES_REPO", String::new);
     println!("cargo:rustc-env=ARKE_VERSION={version}");
@@ -205,5 +206,35 @@ fn vlc_payload(channel: &str) {
     );
     if bundled {
         println!("cargo:rustc-cfg=arke_vlc_payload");
+    }
+}
+
+fn pdfium_payload(channel: &str) {
+    let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "arm64",
+        Ok("x86_64") => "x64",
+        other => panic!("unsupported PDF engine architecture: {other:?}"),
+    };
+    println!("cargo::rustc-check-cfg=cfg(arke_pdfium_payload)");
+    println!("cargo:rustc-env=ARKE_PDFIUM_ARCH={arch}");
+    let manifest =
+        std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let payload = manifest
+        .join("assets")
+        .join("pdfium")
+        .join(arch)
+        .join("payload.zip");
+    println!("cargo:rerun-if-changed={}", payload.display());
+    let bundled = payload
+        .metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+    let distribution = channel != "dev" || std::env::var("PROFILE").as_deref() == Ok("release");
+    assert!(
+        bundled || !distribution,
+        "distribution requires a nonempty private PDF engine at {}",
+        payload.display()
+    );
+    if bundled {
+        println!("cargo:rustc-cfg=arke_pdfium_payload");
     }
 }

@@ -1,15 +1,10 @@
-//! PDF pages for the preview pane and Quick Look, rendered by Windows itself (`Windows.Data.Pdf`,
-//! built into Windows 10 and 11). No third-party PDF library: the page is rendered to PNG in an
-//! in-memory stream and decoded with the `image` crate. Background threads only.
+//! PDF pages for the preview pane and Quick Look. The engine is the private PDFium host
+//! (`pdf_host.rs`); Windows.Data.Pdf is no longer used, so pages carry a text layer too.
+//! Background threads only.
 
 use std::path::Path;
 
 use arke_core::thumbs::Thumbnail;
-use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
-use windows::Storage::StorageFile;
-use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
-use windows::core::HSTRING;
 
 use crate::shell::{PdfRender, ShellError};
 
@@ -29,57 +24,40 @@ pub(crate) fn fit_page(page_w: f32, page_h: f32, max: (u32, u32)) -> (u32, u32) 
     (side(pw), side(ph))
 }
 
-/// Renders one page. Opens the file through the Storage API, so it must be local content (the
-/// caller skips cloud placeholders).
+/// Renders one page and extracts its text layer. The PDF is read by the host, so it must be
+/// local content (the caller skips cloud placeholders).
 pub(crate) fn render_page(
     path: &Path,
     page: u32,
     max: (u32, u32),
 ) -> Result<PdfRender, ShellError> {
-    // SAFETY: this background thread's own COM init; CoUninitialize only on success.
-    let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    let result = render(path, page, max);
-    if com.is_ok() {
-        // SAFETY: pairs with the successful CoInitializeEx above.
-        unsafe { CoUninitialize() };
-    }
-    result
-}
-
-fn render(path: &Path, page: u32, max: (u32, u32)) -> Result<PdfRender, ShellError> {
-    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.join()?;
-    let document = PdfDocument::LoadFromFileAsync(&file)?.join()?;
-    let pages = document.PageCount()?;
+    let mut session = crate::pdf_session::Session::open(path, None)
+        .map_err(|error| ShellError::Host(error.message()))?;
+    let pages = session.pages;
     if pages == 0 {
+        session.close();
         return Err(ShellError::Unsupported);
     }
-    let pdf_page = document.GetPage(page.min(pages - 1))?;
-    // Size in device-independent pixels, already rotated
-    let size = pdf_page.Size()?;
-    let (width, height) = fit_page(size.Width, size.Height, max);
-    let options = PdfPageRenderOptions::new()?;
-    options.SetDestinationWidth(width)?;
-    options.SetDestinationHeight(height)?;
-    let stream = InMemoryRandomAccessStream::new()?;
-    pdf_page
-        .RenderWithOptionsToStreamAsync(&stream, &options)?
-        .join()?;
-    let _ = pdf_page.Close();
-    let len = u32::try_from(stream.Size()?).map_err(|_too_big| ShellError::Unsupported)?;
-    let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
-    let loaded = reader.LoadAsync(len)?.join()?;
-    let mut png = vec![0; loaded as usize];
-    reader.ReadBytes(&mut png)?;
-    let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
-        .map_err(|e| ShellError::Io(std::io::Error::other(e)))?
-        .into_rgba8();
+    let page = page.min(pages - 1);
+    let size = session.page_size(page).map_err(ShellError::Host)?;
+    let (width, height) = fit_page(size.width, size.height, max);
+    let frame = session
+        .render(page, width, height, 0)
+        .map_err(ShellError::Host)?;
+    let text = session.text(page).ok();
+    let labels = session.page_labels().unwrap_or_default();
+    let outline = session.outline().unwrap_or_default();
+    session.close();
     Ok(PdfRender {
         pages,
         image: Thumbnail {
-            width: decoded.width(),
-            height: decoded.height(),
-            rgba: decoded.into_raw(),
+            width: frame.width,
+            height: frame.height,
+            rgba: frame.pixels,
         },
+        text,
+        labels,
+        outline,
     })
 }
 
@@ -98,13 +76,15 @@ mod tests {
         assert_eq!(fit_page(10., 20., (100_000, 100_000)), (2048, MAX_SIDE));
     }
 
-    /// A minimal two-page PDF with a correct cross-reference table.
+    /// A minimal two-page PDF with a correct cross-reference table, page labels and an outline.
     fn tiny_pdf() -> Vec<u8> {
         let objects = [
-            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /S /D >> 1 << /S /D /P (A-) /St 2 >>] >> /Outlines 5 0 R >>",
             "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>",
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 200] >>",
+            "<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>",
+            "<< /Title (Start) /Parent 5 0 R /Dest [3 0 R /Fit] >>",
         ];
         let mut out = b"%PDF-1.4\n".to_vec();
         let mut offsets = Vec::new();
@@ -129,9 +109,9 @@ mod tests {
         out
     }
 
-    /// The real Windows renderer, on a file in the temp folder.
+    /// The real PDFium host, on a file in the temp folder.
     #[test]
-    fn renders_pages_with_windows() {
+    fn renders_pages_with_pdfium() {
         let tmp_dir = tempfile::tempdir().unwrap();
         let dir = tmp_dir.path().to_path_buf();
         let path = dir.join("two pages.pdf");
@@ -140,6 +120,11 @@ mod tests {
         assert_eq!(first.pages, 2);
         assert_eq!((first.image.width, first.image.height), (400, 200));
         assert_eq!(first.image.rgba.len(), 400 * 200 * 4);
+        // Page labels and the bookmark tree come from the same host session.
+        assert_eq!(first.labels, vec!["1".to_owned(), "A-2".to_owned()]);
+        assert_eq!(first.outline.len(), 1);
+        assert_eq!(first.outline[0].title, "Start");
+        assert_eq!(first.outline[0].page, Some(0));
         // Blank page: white
         assert_eq!(&first.image.rgba[..4], &[255, 255, 255, 255]);
         let second = render_page(&path, 1, (400, 400)).unwrap();

@@ -351,6 +351,7 @@ impl Explorer {
                         ("ql-prev-slide", t!("preview.prev_slide").into_owned()),
                         ("ql-next-slide", t!("preview.next_slide").into_owned()),
                     ],
+                    false,
                     cx,
                 ))
             })

@@ -86,6 +86,10 @@ mod op_center;
 mod op_queue;
 mod palette;
 mod paths;
+mod pdf_host;
+mod pdf_runtime;
+mod pdf_session;
+mod pdfium;
 mod place_names;
 mod popup;
 mod prefs;
@@ -444,7 +448,7 @@ fn main() -> std::process::ExitCode {
     reason = "Startup order (args, handoff to the resident process, window, settings-driven pieces) reads best top to bottom in one place"
 )]
 fn app_main(mut args: Args) {
-    if run_shell_host() || run_thumb_host() || run_video_host() {
+    if run_shell_host() || run_thumb_host() || run_video_host() || run_pdf_host() {
         return;
     }
     // Launched by the old version (auto-update): wait for it to exit before taking over residency.
@@ -1872,6 +1876,21 @@ fn run_video_host() -> bool {
         return false;
     }
     video_host::run();
+    true
+}
+
+/// `arke.exe --pdf-host`: PDFium lives in this hidden process (see `pdf_host.rs`). No window,
+/// residency, settings or log file.
+fn run_pdf_host() -> bool {
+    if std::env::args_os()
+        .nth(1)
+        .is_none_or(|a| a != pdf_host::HOST_ARG)
+    {
+        return false;
+    }
+    if let Err(error) = pdf_host::host_main() {
+        eprintln!("pdf host: {error}");
+    }
     true
 }
 

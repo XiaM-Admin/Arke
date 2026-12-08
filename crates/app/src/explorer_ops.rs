@@ -826,6 +826,9 @@ impl Explorer {
     // ───────────────────────── Clipboard ─────────────────────────
 
     pub(super) fn copy_files(&mut self, _: &CopyFiles, _: &mut Window, cx: &mut Context<Self>) {
+        if self.pdf_copy_selection(cx) {
+            return;
+        }
         self.put_on_clipboard(false, cx);
     }
 

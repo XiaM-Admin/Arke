@@ -49,7 +49,7 @@ use std::rc::Rc;
 
 use arke_core::exif::PhotoInfo;
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, DispatchPhase, MouseButton, MouseDownEvent,
+    AnyElement, Bounds, ClickEvent, Context, DispatchPhase, Focusable, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent,
     SharedString, Window, WindowControlArea, anchored, canvas, deferred, div, img, point,
     prelude::*, px,
@@ -300,6 +300,12 @@ pub(crate) struct PdfPage {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) pages: u32,
+    /// Characters and their unrotated page positions, when the page has a text layer.
+    pub(crate) text: Option<Arc<crate::pdf_session::PageText>>,
+    /// The document's page labels, shared by every cached page.
+    pub(crate) labels: Arc<Vec<String>>,
+    /// The document outline, shared by every cached page.
+    pub(crate) outline: Arc<Vec<crate::pdfium::OutlineItem>>,
 }
 
 /// The PDF page on screen.
@@ -312,6 +318,37 @@ pub(crate) struct PdfView {
     pending: Option<(u32, (u32, u32))>,
     /// The pane's own pages, scrolled through
     pane: pdf_pane::PanePages,
+    /// Characters selected in the page's text layer, as indices into `render.text.chars`.
+    pub(crate) selection: Option<PdfTextSelection>,
+    /// Find hits for the query in the find bar, drawn faintly; `selection` is the active hit.
+    pub(crate) find_matches: Vec<PdfTextSelection>,
+    /// The page's on-screen box, measured while it paints: pointer events arrive in window
+    /// coordinates, and selection needs the page's origin and displayed size.
+    bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// The outline panel is open over the page (only when the document has bookmarks).
+    outline_open: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PdfTextSelection {
+    pub(crate) anchor: usize,
+    pub(crate) focus: usize,
+}
+
+impl PdfTextSelection {
+    pub(crate) fn range(self) -> (usize, usize) {
+        (self.anchor.min(self.focus), self.anchor.max(self.focus) + 1)
+    }
+}
+
+/// Quick Look's find bar for a PDF page: the query, its matches in the page's text layer, and
+/// which one is selected.
+pub(crate) struct PdfFind {
+    pub(crate) input: gpui::Entity<crate::text_input::TextInput>,
+    pub(crate) query: String,
+    pub(crate) matches: Vec<PdfTextSelection>,
+    pub(crate) current: usize,
+    _subscriptions: Vec<gpui::Subscription>,
 }
 
 #[cfg(test)]
@@ -733,6 +770,9 @@ fn load_pdf(shell: &dyn Shell, path: &Path, page: u32, target: (u32, u32)) -> Pr
     match shell.render_pdf(path, page, target) {
         Ok(render) => {
             let (width, height, pages) = (render.image.width, render.image.height, render.pages);
+            let text = render.text.map(Arc::new);
+            let labels = Arc::new(render.labels);
+            let outline = Arc::new(render.outline);
             crate::media::to_render_image(render.image).map_or_else(
                 || PreviewData::Unreadable(t!("preview.pdf_unreadable").into_owned()),
                 |image| PreviewData::Pdf {
@@ -743,6 +783,9 @@ fn load_pdf(shell: &dyn Shell, path: &Path, page: u32, target: (u32, u32)) -> Pr
                         width,
                         height,
                         pages,
+                        text,
+                        labels,
+                        outline,
                     },
                 },
             )
@@ -1252,6 +1295,10 @@ impl Explorer {
                         target: pdf_target,
                         pending: None,
                         pane: pdf_pane::PanePages::default(),
+                        selection: None,
+                        find_matches: Vec::new(),
+                        bounds: Rc::new(Cell::new(Bounds::default())),
+                        outline_open: false,
                     }),
                 }),
                 cx,
@@ -1337,6 +1384,9 @@ impl Explorer {
     /// Replace the preview and drop the old image from the GPU atlas so memory doesn't grow while
     /// browsing images.
     fn set_preview(&mut self, preview: Option<Preview>, cx: &mut Context<Self>) {
+        if preview.is_none() {
+            self.pdf_find = None;
+        }
         // The item on screen is about to go: where its video stopped goes with it.
         self.remember_video_stop(cx);
         match self.preview.take() {
@@ -1460,6 +1510,10 @@ impl Explorer {
                         target,
                         pending: None,
                         pane: pdf_pane::PanePages::default(),
+                        selection: None,
+                        find_matches: Vec::new(),
+                        bounds: Rc::new(Cell::new(Bounds::default())),
+                        outline_open: false,
                     })
                 }
                 PreviewData::Markdown(doc) => PreviewBody::Markdown(Arc::new(doc)),
@@ -3046,8 +3100,11 @@ impl Explorer {
             view.page = page;
             view.target = target;
             view.pending = None;
+            view.selection = None;
+            view.find_matches.clear();
             crate::media::drop_image_later(old.image, cx);
             cx.notify();
+            self.pdf_find_refresh(cx);
             return;
         }
         view.pending = Some((page, target));
@@ -3085,8 +3142,11 @@ impl Explorer {
                     view.page = *page;
                     view.target = *target;
                     view.pending = None;
+                    view.selection = None;
+                    view.find_matches.clear();
                     crate::media::drop_image_later(old.image, cx);
                     cx.notify();
+                    self.pdf_find_refresh(cx);
                 }
             }
             // A page that failed to render: stay on the current one.
@@ -4546,16 +4606,15 @@ impl Explorer {
         let controls = (view.render.pages > 1).then(|| Self::page_controls(view, cx));
         if self.doc_zoom() <= 1. {
             return div()
+                .relative()
                 .size_full()
                 .pt(pdf_pad())
                 .px(pdf_pad())
                 .pb(pdf_pad_bottom())
-                .child(Self::pdf_page_view(
-                    &view.render,
-                    self.look_pdf_area(),
-                    true,
-                ))
+                .child(self.pdf_stage_page(view, self.look_pdf_area(), true, cx))
                 .children(controls)
+                .child(self.pdf_find_bar(cx))
+                .child(self.pdf_outline_panel(view, cx))
                 .into_any_element();
         }
         let page = fit_rect(
@@ -4564,14 +4623,7 @@ impl Explorer {
             view.render.height,
         )
         .size;
-        let sheet = div()
-            .w(page.width)
-            .h(page.height)
-            .flex_none()
-            .rounded(theme::r_4())
-            .overflow_hidden()
-            .shadow(theme::elev_float())
-            .child(img(Arc::clone(&view.render.image)).size_full());
+        let sheet = self.pdf_page_sheet(view, page, true, cx);
         // Sized explicitly: centered while narrower than the stage, scrolling sideways when wider.
         let width = (page.width + pdf_pad() * 2.).max(self.look_area().width);
         let panning = self.zoom.pdf_press.is_some();
@@ -4647,6 +4699,564 @@ impl Explorer {
                 &self.look_scrollbar,
             ))
             .children(controls)
+            .child(self.pdf_find_bar(cx))
+            .child(self.pdf_outline_panel(view, cx))
+            .into_any_element()
+    }
+
+    /// The bookmarks panel over a PDF page: one row per outline item, indented by depth, each
+    /// turning to its destination page. Only drawn while the outline button is on.
+    fn pdf_outline_panel(&self, view: &PdfView, cx: &mut Context<Self>) -> AnyElement {
+        if !view.outline_open || view.render.outline.is_empty() {
+            return div().into_any_element();
+        }
+        let mut rows = Vec::new();
+        pdf_outline_rows(&view.render.outline, 0, &mut rows);
+        let mut list = div()
+            .id("ql-pdf-outline-list")
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .max_h(crate::theme::scaled_px(360.));
+        for (ix, (title, page, depth)) in rows.into_iter().enumerate() {
+            let row = div()
+                .id(("ql-pdf-outline-item", ix))
+                .w_full()
+                .px(theme::s_2())
+                .py(theme::s_2())
+                .pl(theme::s_2() + crate::theme::scaled_px(depth as f32 * 14.))
+                .text_sm()
+                .text_color(theme::text())
+                .cursor_pointer()
+                .hover(|d| d.bg(theme::wash()))
+                .child(title)
+                .when(page.is_some(), |d| d.cursor_pointer());
+            if let Some(page) = page {
+                list = list.child(
+                    row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.pdf_outline_go(page, cx);
+                    })),
+                );
+            } else {
+                list = list.child(row.text_color(theme::text_muted()));
+            }
+        }
+        div()
+            .id("ql-pdf-outline")
+            .debug_selector(|| "ql-pdf-outline".into())
+            .absolute()
+            .left(theme::s_12())
+            .bottom(theme::s_24())
+            .w(crate::theme::scaled_px(280.))
+            .flex()
+            .flex_col()
+            .occlude()
+            .bg(theme::overlay())
+            .border_1()
+            .border_color(theme::line())
+            .rounded(theme::r_8())
+            .shadow(theme::elev_float())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(theme::s_2())
+                    .py(theme::s_2())
+                    .border_b_1()
+                    .border_color(theme::line())
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme::text())
+                            .child(t!("preview.pdf_contents").into_owned()),
+                    )
+                    .child(super::ghost_button(
+                        "ql-pdf-outline-close",
+                        crate::assets::Icon::Close,
+                        true,
+                        t!("preview.pdf_contents_close").into_owned(),
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.toggle_pdf_outline(cx);
+                        }),
+                    )),
+            )
+            .child(list)
+            .into_any_element()
+    }
+
+    /// The page fitted into the stage, centered: the Quick Look path that carries the text layer.
+    fn pdf_stage_page(
+        &self,
+        view: &PdfView,
+        area: gpui::Size<Pixels>,
+        raised: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let fit = fit_rect(
+            Bounds::new(Point::default(), area),
+            view.render.width,
+            view.render.height,
+        );
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(self.pdf_page_sheet(view, fit.size, raised, cx))
+            .into_any_element()
+    }
+
+    /// One PDF page as a sheet: the picture, selection highlights from the text layer, and the
+    /// pointer handling that turns a drag into a character range.
+    fn pdf_page_sheet(
+        &self,
+        view: &PdfView,
+        size: gpui::Size<Pixels>,
+        raised: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let bounds = Rc::clone(&view.bounds);
+        let capture = canvas(move |measured, _, _| bounds.set(measured), |_, (), _, _| {})
+            .absolute()
+            .size_full();
+        let highlights = pdf_selection_highlights(view, size);
+        let interactive = view.render.text.is_some();
+        div()
+            .relative()
+            .w(size.width)
+            .h(size.height)
+            .flex_none()
+            .rounded(theme::r_4())
+            .overflow_hidden()
+            .when(raised, |d| d.shadow(theme::elev_float()))
+            .when(!raised, |d| d.border_1().border_color(theme::line()))
+            .child(capture)
+            .child(
+                img(Arc::clone(&view.render.image))
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            )
+            .children(highlights)
+            .when(interactive, |d| {
+                d.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        if this.pdf_text_down(event, cx) {
+                            cx.stop_propagation();
+                        }
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                    if this.pdf_text_drag(event, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.pdf_text_up(cx);
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.pdf_text_up(cx);
+                    }),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Starts a text selection at the character under the pointer. `false` when the page has no
+    /// text layer or the point is outside it.
+    fn pdf_text_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        if !self.quick_look {
+            return false;
+        }
+        // A zoomed page keeps the hand: dragging pans it, as it did before the text layer.
+        // Text selection is the 100 % gesture.
+        if self.doc_zoom() > 1. {
+            return false;
+        }
+        let Some(PreviewBody::Pdf(view)) = self.preview.as_ref().map(|preview| &preview.body)
+        else {
+            return false;
+        };
+        let Some(text) = view.render.text.as_deref() else {
+            return false;
+        };
+        let Some(index) = pdf_char_at(text, view.bounds.get(), event.position) else {
+            return false;
+        };
+        if let Some(PreviewBody::Pdf(view)) = self.preview.as_mut().map(|preview| &mut preview.body)
+        {
+            view.selection = Some(PdfTextSelection {
+                anchor: index,
+                focus: index,
+            });
+        }
+        cx.notify();
+        true
+    }
+
+    /// Extends the selection while the left button is held.
+    fn pdf_text_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+        if !self.quick_look || event.pressed_button != Some(MouseButton::Left) {
+            return false;
+        }
+        let Some(view) = self.preview.as_ref().map(|preview| &preview.body) else {
+            return false;
+        };
+        let PreviewBody::Pdf(view) = view else {
+            return false;
+        };
+        if view.selection.is_none() {
+            return false;
+        }
+        let Some(text) = view.render.text.as_deref() else {
+            return false;
+        };
+        let Some(index) = pdf_char_at(text, view.bounds.get(), event.position) else {
+            return false;
+        };
+        if let Some(PreviewBody::Pdf(view)) = self.preview.as_mut().map(|preview| &mut preview.body)
+        {
+            if let Some(selection) = view.selection.as_mut() {
+                if selection.focus != index {
+                    selection.focus = index;
+                    cx.notify();
+                }
+            }
+        }
+        true
+    }
+
+    fn pdf_text_up(&mut self, cx: &mut Context<Self>) {
+        if self.quick_look
+            && self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| matches!(&preview.body, PreviewBody::Pdf(_)))
+        {
+            cx.notify();
+        }
+    }
+
+    /// Ctrl+A while Quick Look shows a PDF with text: selects the whole page. Returns whether it
+    /// took the key.
+    pub(super) fn pdf_select_all(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.quick_look {
+            return false;
+        }
+        let Some(PreviewBody::Pdf(view)) = self.preview.as_mut().map(|preview| &mut preview.body)
+        else {
+            return false;
+        };
+        let Some(text) = view.render.text.as_deref() else {
+            return false;
+        };
+        if text.chars.is_empty() {
+            return false;
+        }
+        view.selection = Some(PdfTextSelection {
+            anchor: 0,
+            focus: text.chars.len() - 1,
+        });
+        cx.notify();
+        true
+    }
+
+    /// Ctrl+C while text is selected: puts the selected characters on the clipboard instead of
+    /// copying the file. Returns whether it took the key.
+    pub(super) fn pdf_copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.quick_look {
+            return false;
+        }
+        let Some(PreviewBody::Pdf(view)) = self.preview.as_ref().map(|preview| &preview.body)
+        else {
+            return false;
+        };
+        let Some(selection) = view.selection else {
+            return false;
+        };
+        let Some(text) = view.render.text.as_deref() else {
+            return false;
+        };
+        let copied = pdf_selection_text(text, selection);
+        if copied.is_empty() {
+            return false;
+        }
+        if let Err(error) = self.services.shell.set_clipboard_text(&copied) {
+            log::warn!("copying selected PDF text failed: {error}");
+        }
+        cx.notify();
+        true
+    }
+
+    /// Clears a PDF text selection (Esc); returns whether there was one.
+    pub(super) fn clear_pdf_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(PreviewBody::Pdf(view)) = self.preview.as_mut().map(|preview| &mut preview.body)
+        else {
+            return false;
+        };
+        if view.selection.take().is_some() {
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Closes the outline panel (Esc); returns whether it was open.
+    pub(super) fn close_pdf_outline(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(PreviewBody::Pdf(view)) = self.preview.as_ref().map(|preview| &preview.body)
+        else {
+            return false;
+        };
+        if !view.outline_open {
+            return false;
+        }
+        if let Some(PreviewBody::Pdf(view)) = self.preview.as_mut().map(|preview| &mut preview.body)
+        {
+            view.outline_open = false;
+        }
+        cx.notify();
+        true
+    }
+
+    /// Shows or hides the outline panel over a PDF that has bookmarks.
+    pub(super) fn toggle_pdf_outline(&mut self, cx: &mut Context<Self>) {
+        let Some(PreviewBody::Pdf(view)) = self.preview.as_mut().map(|preview| &mut preview.body)
+        else {
+            return;
+        };
+        if view.render.outline.is_empty() {
+            return;
+        }
+        view.outline_open = !view.outline_open;
+        cx.notify();
+    }
+
+    /// Follows a bookmark: turns to its page and closes the outline.
+    fn pdf_outline_go(&mut self, page: u32, cx: &mut Context<Self>) {
+        if let Some(PreviewBody::Pdf(view)) = self.preview.as_mut().map(|preview| &mut preview.body)
+        {
+            view.outline_open = false;
+        }
+        self.request_pdf_page(page, cx);
+    }
+
+    /// Ctrl+F while Quick Look shows a PDF: opens the find bar (or focuses it). `false` when the
+    /// key should still go to the list filter.
+    pub(super) fn open_pdf_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.quick_look {
+            return;
+        }
+        let has_text = self.preview.as_ref().is_some_and(
+            |preview| matches!(&preview.body, PreviewBody::Pdf(view) if view.render.text.is_some()),
+        );
+        if !has_text {
+            return;
+        }
+        if let Some(find) = self.pdf_find.as_ref() {
+            let focus = find.input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            cx.notify();
+            return;
+        }
+        let input = cx.new(|cx| crate::text_input::TextInput::new("Find in page", cx));
+        let focus = input.read(cx).focus_handle(cx);
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &crate::text_input::InputEvent, window, cx| match event {
+                crate::text_input::InputEvent::Changed => this.pdf_find_changed(cx),
+                crate::text_input::InputEvent::Confirm => this.pdf_find_step(true, cx),
+                crate::text_input::InputEvent::Cancel => this.close_pdf_find(window, cx),
+            },
+        );
+        self.pdf_find = Some(PdfFind {
+            input,
+            query: String::new(),
+            matches: Vec::new(),
+            current: 0,
+            _subscriptions: vec![subscription],
+        });
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// The find query changed: recompute hits on the page and select the first.
+    fn pdf_find_changed(&mut self, cx: &mut Context<Self>) {
+        let query = self
+            .pdf_find
+            .as_ref()
+            .map(|find| find.input.read(cx).text().trim().to_string())
+            .unwrap_or_default();
+        let matches = self.pdf_page_find(&query);
+        if let Some(find) = self.pdf_find.as_mut() {
+            find.query = query;
+            find.matches.clone_from(&matches);
+            find.current = 0;
+        }
+        if let Some(PreviewBody::Pdf(view)) = self.preview.as_mut().map(|preview| &mut preview.body)
+        {
+            view.find_matches.clone_from(&matches);
+            view.selection = matches.first().copied();
+        }
+        cx.notify();
+    }
+
+    fn pdf_page_find(&self, query: &str) -> Vec<PdfTextSelection> {
+        let Some(PreviewBody::Pdf(view)) = self.preview.as_ref().map(|preview| &preview.body)
+        else {
+            return Vec::new();
+        };
+        let Some(text) = view.render.text.as_deref() else {
+            return Vec::new();
+        };
+        pdf_find_matches(text, query)
+    }
+
+    /// Enter or the next/previous buttons: step through this page's hits, wrapping.
+    fn pdf_find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(find) = self.pdf_find.as_ref() else {
+            return;
+        };
+        if find.matches.is_empty() {
+            return;
+        }
+        let len = find.matches.len();
+        let current = if forward {
+            (find.current + 1) % len
+        } else {
+            (find.current + len - 1) % len
+        };
+        let selection = find.matches[current];
+        if let Some(find) = self.pdf_find.as_mut() {
+            find.current = current;
+        }
+        if let Some(PreviewBody::Pdf(view)) = self.preview.as_mut().map(|preview| &mut preview.body)
+        {
+            view.selection = Some(selection);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_pdf_find(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.pdf_find.take().is_some() {
+            if let Some(PreviewBody::Pdf(view)) =
+                self.preview.as_mut().map(|preview| &mut preview.body)
+            {
+                view.find_matches.clear();
+                view.selection = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// A new page arrived while the find bar is open: run the query on its text layer.
+    fn pdf_find_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.pdf_find.is_none() {
+            return;
+        }
+        self.pdf_find_changed(cx);
+    }
+
+    /// The find bar floating over the stage, above the page.
+    fn pdf_find_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(find) = self.pdf_find.as_ref() else {
+            return div().into_any_element();
+        };
+        let total = find.matches.len();
+        let position = if total == 0 {
+            if find.query.is_empty() {
+                String::new()
+            } else {
+                "No matches".to_string()
+            }
+        } else {
+            format!("{} of {}", find.current + 1, total)
+        };
+        div()
+            .absolute()
+            .top(px(10.))
+            .left(px(0.))
+            .right(px(0.))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_6())
+                    .px(theme::s_8())
+                    .py(theme::s_4())
+                    .rounded(theme::R_FULL)
+                    .bg(theme::card())
+                    .shadow(theme::elev_float())
+                    .child(div().w(px(220.)).child(find.input.clone()))
+                    .child(
+                        div()
+                            .min_w(px(52.))
+                            .text_size(theme::fs_12())
+                            .text_color(theme::text_muted())
+                            .child(position),
+                    )
+                    .child(Self::pdf_find_button(
+                        "ql-find-prev",
+                        "↑",
+                        cx,
+                        |this, cx| {
+                            this.pdf_find_step(false, cx);
+                        },
+                    ))
+                    .child(Self::pdf_find_button(
+                        "ql-find-next",
+                        "↓",
+                        cx,
+                        |this, cx| {
+                            this.pdf_find_step(true, cx);
+                        },
+                    ))
+                    .child(Self::pdf_find_button(
+                        "ql-find-close",
+                        "×",
+                        cx,
+                        |this, cx| {
+                            this.pdf_find.take();
+                            if let Some(PreviewBody::Pdf(view)) =
+                                this.preview.as_mut().map(|preview| &mut preview.body)
+                            {
+                                view.find_matches.clear();
+                                view.selection = None;
+                            }
+                            cx.notify();
+                        },
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn pdf_find_button(
+        id: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        action: fn(&mut Self, &mut Context<Self>),
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .size(px(22.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme::R_FULL)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme::wash_strong()))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| action(this, cx)))
+            .child(label)
             .into_any_element()
     }
 
@@ -4654,10 +5264,17 @@ impl Explorer {
     fn page_controls(view: &PdfView, cx: &mut Context<Self>) -> AnyElement {
         let page = view.pending.map_or(view.page, |(page, _)| page);
         let pages = view.render.pages;
+        let label = view
+            .render
+            .labels
+            .get(page as usize)
+            .filter(|label| !label.is_empty())
+            .cloned()
+            .unwrap_or_else(|| arke_core::format::format_count(page as usize + 1));
         Self::page_pill(
             t!(
                 "preview.page_of",
-                page = arke_core::format::format_count(page as usize + 1),
+                page = label,
                 pages = arke_core::format::format_count(pages as usize)
             )
             .into_owned(),
@@ -4666,16 +5283,19 @@ impl Explorer {
                 ("ql-prev-page", t!("preview.prev_page").into_owned()),
                 ("ql-next-page", t!("preview.next_page").into_owned()),
             ],
+            !view.render.outline.is_empty(),
             cx,
         )
     }
 
     /// Floating previous / `label` / next pill at the bottom of the stage; the buttons turn pages
     /// like ← and →. `can` enables previous and next, `buttons` gives their ids and tooltips.
+    /// `contents` adds the outline button when the document has bookmarks.
     pub(super) fn page_pill(
         label: String,
         can: (bool, bool),
         buttons: [(&'static str, String); 2],
+        contents: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let [(prev_id, prev_tip), (next_id, next_tip)] = buttons;
@@ -4699,6 +5319,17 @@ impl Explorer {
                         .justify_center()
                         .child(label),
                 )
+                .when(contents, |pill| {
+                    pill.child(super::ghost_button(
+                        "ql-pdf-outline",
+                        crate::assets::Icon::ViewList,
+                        true,
+                        t!("preview.pdf_contents").into_owned(),
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.toggle_pdf_outline(cx);
+                        }),
+                    ))
+                })
                 .child(super::ghost_button(
                     next_id,
                     crate::assets::Icon::ArrowRight,
@@ -6281,6 +6912,21 @@ fn floating(pill: gpui::Stateful<gpui::Div>, end: bool) -> AnyElement {
     floating_styled(self::pill(pill), end)
 }
 
+/// Flattens an outline into rows `(title, destination page, depth)`, in document order.
+fn pdf_outline_rows(
+    items: &[crate::pdfium::OutlineItem],
+    depth: usize,
+    rows: &mut Vec<(String, Option<u32>, usize)>,
+) {
+    for item in items {
+        if rows.len() >= 200 {
+            return;
+        }
+        rows.push((item.title.clone(), item.page, depth));
+        pdf_outline_rows(&item.children, depth + 1, rows);
+    }
+}
+
 /// [`floating`] for a pill already styled ([`pill_on`]): the placement only.
 fn floating_styled(pill: gpui::Stateful<gpui::Div>, end: bool) -> AnyElement {
     div()
@@ -6780,6 +7426,273 @@ const ZOOM_MAX: f32 = 16.;
 const SUMMARY_MAX: usize = 5_000;
 /// Number of kinds listed in the multi-select summary
 const KINDS_SHOWN: usize = 6;
+
+/// Unrotated PDF page box (MediaBox) plus its inherent `/Rotate`, enough to map text coordinates
+/// onto the picture PDFium rendered.
+#[derive(Clone, Copy)]
+struct PdfGeometry {
+    left: f32,
+    bottom: f32,
+    width: f32,
+    height: f32,
+    rotation: i32,
+}
+
+impl PdfGeometry {
+    fn of(text: &crate::pdf_session::PageText) -> Self {
+        let [left, bottom, right, top] = text.page.media;
+        let width = (right - left).max(1.);
+        let height = (top - bottom).max(1.);
+        Self {
+            left,
+            bottom,
+            width,
+            height,
+            rotation: text.page.rotation.rem_euclid(360),
+        }
+    }
+}
+
+/// Unrotated page point (PDF user space, y up) to normalized display coordinates (0..1, y down).
+fn pdf_norm_point(geometry: PdfGeometry, x: f32, y: f32) -> (f32, f32) {
+    let x = ((x - geometry.left) / geometry.width).clamp(0., 1.);
+    let y = ((y - geometry.bottom) / geometry.height).clamp(0., 1.);
+    match geometry.rotation {
+        90 => (y, x),
+        180 => (1. - x, y),
+        270 => (1. - y, 1. - x),
+        _ => (x, 1. - y),
+    }
+}
+
+/// Normalized display point back to the unrotated page point, for hit-testing a click.
+fn pdf_page_point(geometry: PdfGeometry, nx: f32, ny: f32) -> (f32, f32) {
+    let nx = nx.clamp(0., 1.);
+    let ny = ny.clamp(0., 1.);
+    let (x, y) = match geometry.rotation {
+        90 => (ny, nx),
+        180 => (1. - nx, ny),
+        270 => (1. - ny, 1. - nx),
+        _ => (nx, 1. - ny),
+    };
+    (
+        geometry.left + x * geometry.width,
+        geometry.bottom + y * geometry.height,
+    )
+}
+
+/// The display-space box of one character, normalized to the sheet.
+fn pdf_char_norm(
+    geometry: PdfGeometry,
+    item: &crate::pdf_session::CharBox,
+) -> (f32, f32, f32, f32) {
+    let (l, r) = (item.l.min(item.r), item.l.max(item.r));
+    let (b, t) = (item.b.min(item.t), item.b.max(item.t));
+    let (x0, y0) = pdf_norm_point(geometry, l, t);
+    let (x1, y1) = pdf_norm_point(geometry, r, t);
+    let (x2, y2) = pdf_norm_point(geometry, l, b);
+    let (x3, y3) = pdf_norm_point(geometry, r, b);
+    (
+        x0.min(x1).min(x2).min(x3),
+        y0.min(y1).min(y2).min(y3),
+        x0.max(x1).max(x2).max(x3),
+        y0.max(y1).max(y2).max(y3),
+    )
+}
+
+/// The character under a window point on the page, or the nearest one inside the sheet.
+fn pdf_char_at(
+    text: &crate::pdf_session::PageText,
+    bounds: Bounds<Pixels>,
+    position: Point<Pixels>,
+) -> Option<usize> {
+    if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) || text.chars.is_empty() {
+        return None;
+    }
+    let nx = ((position.x - bounds.left()) / bounds.size.width).clamp(0., 0.999);
+    let ny = ((position.y - bounds.top()) / bounds.size.height).clamp(0., 0.999);
+    if position.x < bounds.left() || position.y < bounds.top() {
+        return None;
+    }
+    if position.x > bounds.right() || position.y > bounds.bottom() {
+        return None;
+    }
+    let geometry = PdfGeometry::of(text);
+    let (x, y) = pdf_page_point(geometry, nx, ny);
+    let mut nearest = None;
+    let mut nearest_distance = f32::INFINITY;
+    for (index, item) in text.chars.iter().enumerate() {
+        let (l, r) = (item.l.min(item.r), item.l.max(item.r));
+        let (b, t) = (item.b.min(item.t), item.b.max(item.t));
+        let inside = x >= l && x <= r && y >= b && y <= t;
+        let cx = (l + r) * 0.5;
+        let cy = (b + t) * 0.5;
+        let distance = (x - cx).powi(2) + (y - cy).powi(2);
+        if inside {
+            return Some(index);
+        }
+        if distance < nearest_distance {
+            nearest_distance = distance;
+            nearest = Some(index);
+        }
+    }
+    // A click in the margin still starts at the closest glyph.
+    nearest
+}
+
+/// Selected characters joined as text. Surrogate pairs are combined; missing glyphs are skipped.
+fn pdf_selection_text(text: &crate::pdf_session::PageText, selection: PdfTextSelection) -> String {
+    let (start, end) = selection.range();
+    let end = end.min(text.chars.len());
+    let mut out = String::new();
+    let mut high_surrogate: Option<u32> = None;
+    for item in &text.chars[start.min(end)..end] {
+        let unit = item.u;
+        if (0xD800..0xDC00).contains(&unit) {
+            high_surrogate = Some(unit);
+            continue;
+        }
+        let scalar = if (0xDC00..0xE000).contains(&unit) {
+            high_surrogate.take().and_then(|high| {
+                char::from_u32(0x1_0000 + ((high - 0xD800) << 10) + (unit - 0xDC00))
+            })
+        } else {
+            char::from_u32(unit)
+        };
+        if let Some(scalar) = scalar {
+            out.push(scalar);
+        }
+    }
+    out
+}
+
+/// The page's characters as a string, with each scalar's index in `text.chars`.
+fn pdf_char_string(text: &crate::pdf_session::PageText) -> (String, Vec<usize>) {
+    let mut out = String::new();
+    let mut map = Vec::new();
+    let mut high: Option<(u32, usize)> = None;
+    for (index, item) in text.chars.iter().enumerate() {
+        let unit = item.u;
+        if (0xD800..0xDC00).contains(&unit) {
+            high = Some((unit, index));
+            continue;
+        }
+        let (scalar, at) = if (0xDC00..0xE000).contains(&unit) {
+            let Some((high_unit, high_index)) = high.take() else {
+                continue;
+            };
+            (
+                char::from_u32(0x1_0000 + ((high_unit - 0xD800) << 10) + (unit - 0xDC00)),
+                high_index,
+            )
+        } else {
+            (char::from_u32(unit), index)
+        };
+        if let Some(scalar) = scalar {
+            out.push(scalar);
+            map.push(at);
+        }
+    }
+    (out, map)
+}
+
+/// ASCII case-insensitive substring hits, as character ranges in the page's text layer.
+fn pdf_find_matches(text: &crate::pdf_session::PageText, query: &str) -> Vec<PdfTextSelection> {
+    let needle: Vec<char> = query.trim().to_ascii_lowercase().chars().collect();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let (haystack, map) = pdf_char_string(text);
+    let hay: Vec<char> = haystack.chars().collect();
+    let mut hits = Vec::new();
+    if needle.len() > hay.len() {
+        return hits;
+    }
+    for start in 0..=hay.len() - needle.len() {
+        let equal = hay[start..start + needle.len()]
+            .iter()
+            .zip(needle.iter())
+            .all(|(a, b)| a.to_ascii_lowercase() == *b);
+        if !equal {
+            continue;
+        }
+        let first = map[start];
+        let last = map[start + needle.len() - 1];
+        if last >= first {
+            hits.push(PdfTextSelection {
+                anchor: first,
+                focus: last,
+            });
+        }
+    }
+    hits
+}
+
+/// Highlight rectangles for the selected characters, merged into one box per line run.
+fn pdf_selection_runs(
+    text: &crate::pdf_session::PageText,
+    selection: PdfTextSelection,
+) -> Vec<(f32, f32, f32, f32)> {
+    let (start, end) = selection.range();
+    let end = end.min(text.chars.len());
+    let geometry = PdfGeometry::of(text);
+    let mut runs: Vec<(f32, f32, f32, f32)> = Vec::new();
+    for item in &text.chars[start.min(end)..end] {
+        let (x0, y0, x1, y1) = pdf_char_norm(geometry, item);
+        if x1 - x0 <= f32::EPSILON || y1 - y0 <= f32::EPSILON {
+            continue;
+        }
+        if let Some(last) = runs.last_mut() {
+            let line = (y1 - y0) * 0.5;
+            let overlaps_vertically = y0 < last.3 && y1 > last.1;
+            let close_horizontally = x0 >= last.0 && x0 - last.2 <= line;
+            if overlaps_vertically && close_horizontally {
+                last.2 = last.2.max(x1);
+                last.3 = last.3.max(y1);
+                last.1 = last.1.min(y0);
+                continue;
+            }
+        }
+        runs.push((x0, y0, x1, y1));
+    }
+    runs
+}
+
+/// The sheet's selection highlight layer. Empty without text or selection.
+fn pdf_selection_highlights(view: &PdfView, size: gpui::Size<Pixels>) -> Vec<AnyElement> {
+    let Some(text) = view.render.text.as_deref() else {
+        return Vec::new();
+    };
+    let mut selections = view.find_matches.clone();
+    if let Some(active) = view.selection
+        && !selections.contains(&active)
+    {
+        selections.push(active);
+    }
+    if selections.is_empty() {
+        return Vec::new();
+    }
+    let (width, height) = (f32::from(size.width), f32::from(size.height));
+    selections
+        .into_iter()
+        .flat_map(|selection| pdf_selection_runs(text, selection))
+        .filter_map(|(x0, y0, x1, y1)| {
+            let w = (x1 - x0) * width;
+            let h = (y1 - y0) * height;
+            (w > 0.5 && h > 0.5).then(|| {
+                div()
+                    .absolute()
+                    .left(px(x0 * width))
+                    .top(px(y0 * height))
+                    .w(px(w))
+                    .h(px(h))
+                    .bg(theme::text_selection())
+                    .rounded(px(1.))
+                    .into_any_element()
+            })
+        })
+        .collect()
+}
 
 /// Fit-to-window rect of the image within the image area (centered, aspect kept).
 fn fit_rect(view: Bounds<Pixels>, width: u32, height: u32) -> Bounds<Pixels> {
@@ -7631,6 +8544,41 @@ mod pdf_tests {
     }
 
     #[test]
+    fn outline_rows_flatten_depth_first_with_their_pages() {
+        let outline = vec![crate::pdfium::OutlineItem {
+            title: "One".into(),
+            page: Some(0),
+            children: vec![
+                crate::pdfium::OutlineItem {
+                    title: "One A".into(),
+                    page: Some(2),
+                    children: Vec::new(),
+                },
+                crate::pdfium::OutlineItem {
+                    title: "One B".into(),
+                    page: None,
+                    children: vec![crate::pdfium::OutlineItem {
+                        title: "One B i".into(),
+                        page: Some(5),
+                        children: Vec::new(),
+                    }],
+                },
+            ],
+        }];
+        let mut rows = Vec::new();
+        pdf_outline_rows(&outline, 0, &mut rows);
+        assert_eq!(
+            rows,
+            vec![
+                ("One".to_owned(), Some(0), 0),
+                ("One A".to_owned(), Some(2), 1),
+                ("One B".to_owned(), None, 1),
+                ("One B i".to_owned(), Some(5), 2),
+            ]
+        );
+    }
+
+    #[test]
     fn sizes_within_ten_percent_are_close_enough() {
         assert!(close_enough((1000, 800), (1000, 800)));
         assert!(close_enough((950, 800), (1000, 820)));
@@ -7653,6 +8601,9 @@ mod pdf_tests {
             width: 1,
             height: 1,
             pages: 40,
+            text: None,
+            labels: Arc::new(Vec::new()),
+            outline: Arc::new(Vec::new()),
         };
         let key = |n| PdfKey::new(Path::new(r"C:.pdf"), &entry, n, (100, 100));
         for n in 0..30 {
@@ -7685,6 +8636,9 @@ mod pdf_tests {
             width: side,
             height: side,
             pages: 40,
+            text: None,
+            labels: Arc::new(Vec::new()),
+            outline: Arc::new(Vec::new()),
         };
         let entry = Entry::new("big.pdf", arke_core::EntryKind::File, 10, None, 0);
         let key = |n| PdfKey::new(Path::new(r"C:big.pdf"), &entry, n, (100, 100));
@@ -7699,6 +8653,85 @@ mod pdf_tests {
         one.put(key(9), page(6000));
         assert!(two.get(&key(9)).is_some());
         assert!(two.get(&key(3)).is_none());
+    }
+
+    fn sample_page(rotation: i32) -> crate::pdf_session::PageText {
+        let chars = ["H", "i"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| crate::pdf_session::CharBox {
+                i: index as i32,
+                u: text.chars().next().unwrap() as u32,
+                l: index as f32 * 10.,
+                t: 100.,
+                r: index as f32 * 10. + 8.,
+                b: 90.,
+                s: 10.,
+            })
+            .collect();
+        crate::pdf_session::PageText {
+            text: "Hi".into(),
+            chars,
+            page: crate::pdf_session::PageSize {
+                width: 100.,
+                height: 100.,
+                rotation,
+                media: [0., 0., 100., 100.],
+            },
+        }
+    }
+
+    #[test]
+    fn text_coordinates_follow_page_rotation() {
+        let upright = sample_page(0);
+        let geometry = PdfGeometry::of(&upright);
+        assert_eq!(pdf_norm_point(geometry, 0., 100.), (0., 0.));
+        assert_eq!(pdf_norm_point(geometry, 100., 0.), (1., 1.));
+        let (x, y) = pdf_page_point(geometry, 0.25, 0.5);
+        assert!((x - 25.).abs() < 0.01 && (y - 50.).abs() < 0.01);
+
+        let quarter = sample_page(90);
+        let geometry = PdfGeometry::of(&quarter);
+        // The top-left of the unrotated page is the top-right of the rotated picture.
+        assert_eq!(pdf_norm_point(geometry, 0., 100.), (1., 0.));
+        assert_eq!(pdf_norm_point(geometry, 100., 0.), (0., 1.));
+        let (x, y) = pdf_page_point(geometry, 0.5, 0.25);
+        assert!((x - 25.).abs() < 0.01 && (y - 50.).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_click_finds_the_character_under_it() {
+        let text = sample_page(0);
+        let bounds = Bounds::new(point(px(10.), px(20.)), gpui::size(px(100.), px(100.)));
+        // 2 %, 2 % into the sheet: inside the first glyph's box (x 0..8, y 90..100).
+        let index = pdf_char_at(&text, bounds, point(px(12.), px(22.)));
+        assert_eq!(index, Some(0));
+        // 15 %, 15 %: the second glyph.
+        let index = pdf_char_at(&text, bounds, point(px(25.), px(35.)));
+        assert_eq!(index, Some(1));
+        assert_eq!(
+            pdf_char_at(&text, bounds, point(px(5.), px(5.))),
+            None,
+            "outside the sheet"
+        );
+    }
+
+    #[test]
+    fn selection_and_find_work_on_the_text_layer() {
+        let text = sample_page(0);
+        let all = pdf_selection_text(
+            &text,
+            PdfTextSelection {
+                anchor: 0,
+                focus: 1,
+            },
+        );
+        assert_eq!(all, "Hi");
+        assert_eq!(pdf_find_matches(&text, "hi").len(), 1);
+        assert_eq!(pdf_find_matches(&text, "").len(), 0);
+        let hit = pdf_find_matches(&text, "Hi")[0];
+        assert_eq!(hit.range(), (0, 2));
+        assert_eq!(pdf_find_matches(&text, "H").len(), 1);
     }
 }
 

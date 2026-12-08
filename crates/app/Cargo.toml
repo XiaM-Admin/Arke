@@ -45,8 +45,6 @@ zip.workspace = true
 [target.'cfg(windows)'.dependencies.windows]
 workspace = true
 features = [
-    # PDF previews (Windows.Data.Pdf renders a page into an in-memory stream)
-    "Data_Pdf",
     # Cloud sync roots (StorageProviderSyncRootManager)
     "Foundation_Collections",
     # Skip background update downloads on a metered connection (ConnectionCost)

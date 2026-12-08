@@ -154,11 +154,17 @@ fn render_page(shell: &dyn Shell, path: &Path, page: u32, target: (u32, u32)) ->
     match shell.render_pdf(path, page, target) {
         Ok(render) => {
             let (width, height, pages) = (render.image.width, render.image.height, render.pages);
+            let text = render.text.map(std::sync::Arc::new);
+            let labels = std::sync::Arc::new(render.labels);
+            let outline = std::sync::Arc::new(render.outline);
             crate::media::to_render_image(render.image).map(|image| PdfPage {
                 image,
                 width,
                 height,
                 pages,
+                text,
+                labels,
+                outline,
             })
         }
         Err(e) => {

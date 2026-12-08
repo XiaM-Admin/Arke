@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "Native test isolation and baseline failure handling"}
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Regression contracts for preview state and teardown"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Protocol and cross-layer ownership"}
+{"file": ".trellis/tasks/12-08-pdf-quicklook-pdfjs-alignment/research/engine-routes.md", "reason": "Verify payload, licence and API claims against pinned artifacts"}
+{"file": ".trellis/tasks/12-08-pdf-quicklook-pdfjs-alignment/research/benchmarks.md", "reason": "Verify latency and size claims rather than metadata-only results"}
+{"file": ".trellis/tasks/12-08-pdf-quicklook-pdfjs-alignment/research/arke-pdf-baseline.md", "reason": "Verify regressions against current Quick Look behavior"}

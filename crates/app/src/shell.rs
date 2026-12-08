@@ -1484,6 +1484,12 @@ pub(crate) struct PdfRender {
     /// Pages in the document.
     pub(crate) pages: u32,
     pub(crate) image: arke_core::thumbs::Thumbnail,
+    /// The page's characters and their positions, when the engine could extract them.
+    pub(crate) text: Option<crate::pdf_session::PageText>,
+    /// Every page's label (`/PageLabels`), empty entries when the PDF has none.
+    pub(crate) labels: Vec<String>,
+    /// The document outline (bookmarks), empty when it has none.
+    pub(crate) outline: Vec<crate::pdfium::OutlineItem>,
 }
 
 /// What [`Shell::cloud_scan`] found for a folder.

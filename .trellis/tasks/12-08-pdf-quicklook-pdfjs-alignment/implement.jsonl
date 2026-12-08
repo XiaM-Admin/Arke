@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "Application scope and guideline routing"}
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Process isolation, timeouts and lifecycle contracts"}
+{"file": ".trellis/tasks/12-08-pdf-quicklook-pdfjs-alignment/research/arke-pdf-baseline.md", "reason": "Current PDF pipeline and Quick Look evidence"}
+{"file": ".trellis/tasks/12-08-pdf-quicklook-pdfjs-alignment/research/pdfjs-6.5.438-baseline.md", "reason": "Pinned reference features and limits"}
+{"file": ".trellis/tasks/12-08-pdf-quicklook-pdfjs-alignment/research/engine-routes.md", "reason": "Route comparison, PDFium APIs and payload facts"}
+{"file": ".trellis/tasks/12-08-pdf-quicklook-pdfjs-alignment/research/benchmarks.md", "reason": "Measured first-page latency and bundle sizes"}

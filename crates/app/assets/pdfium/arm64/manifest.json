@@ -1,0 +1,7 @@
+{
+  "version": "160.0.8193.0",
+  "arch": "arm64",
+  "source": "https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium/8193",
+  "args": "pdf_enable_v8=false; pdf_enable_xfa=false; pdf_is_standalone=true",
+  "dll_sha256": "0f779e546b5675aa00044a43b8cbf96158f4f4e5d996a3ca0e73be64c9245567"
+}

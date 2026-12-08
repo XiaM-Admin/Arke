@@ -24,6 +24,23 @@ gpui-pre) and at <https://www.apache.org/licenses/LICENSE-2.0>
 Used unmodified from crates.io for fuzzy matching. MPL-2.0 is a file-level copyleft and is
 compatible with Arke's AGPL-3.0 license. Source is available at the link above or on crates.io.
 
+## PDFium (160.0.8193.0, Quick Look PDF engine)
+
+- License: BSD 3-Clause
+- Copyright © The PDFium Authors
+- Source: <https://pdfium.googlesource.com/pdfium/> (Chromium 8193)
+- Binary source and build metadata:
+  <https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium/8193>
+- Build args: `pdf_enable_v8=false`, `pdf_enable_xfa=false`,
+  `pdf_is_standalone=true` (no JavaScript or XFA runtime)
+- Pinned payload: `crates/app/assets/pdfium/{x64,arm64}/payload.zip`; x64
+  `pdfium.dll` SHA-256 `c77f05e64e9f096bf2f1259cb0223510463c895232e4aa4eca210a4f5c972341`,
+  ARM64 `0f779e546b5675aa00044a43b8cbf96158f4f4e5d996a3ca0e73be64c9245567`.
+
+Only the PDF host process loads `pdfium.dll`, from a per-user private directory after
+SHA-256 verification. The BSD license text and PDFium's own `licenses/` folder travel
+inside each payload zip; the release process must also surface them in the About notices.
+
 ## libVLC 3.0.24 and its plugins (video playback candidate)
 
 The video integration embeds an architecture-specific private VideoLAN VLC 3.0.24 runtime.

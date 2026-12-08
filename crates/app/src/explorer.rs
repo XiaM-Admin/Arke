@@ -1133,6 +1133,8 @@ pub(crate) struct Explorer {
     /// Left column of the column view (parent folder).
     parent_column: Option<columns::ParentColumn>,
     pub(crate) preview_gen: u64,
+    /// Quick Look's PDF find bar while it is open (`explorer_preview.rs`).
+    pub(crate) pdf_find: Option<preview::PdfFind>,
     /// The Quick Look video player (`explorer_preview.rs`): its generation and running session.
     pub(crate) video_gen: u64,
     pub(crate) video_session: Option<preview::VideoSession>,
@@ -1557,6 +1559,7 @@ impl Explorer {
             preview: None,
             parent_column: None,
             preview_gen: 0,
+            pdf_find: None,
             video_gen: 0,
             video_session: None,
             video_seek_drag: std::rc::Rc::default(),
@@ -3559,6 +3562,15 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // In Quick Look on a PDF, Ctrl+F finds in the page instead of filtering the folder.
+        if self.quick_look
+            && self.preview.as_ref().is_some_and(|preview| {
+                matches!(&preview.body, preview::PreviewBody::Pdf(view) if view.render.text.is_some())
+            })
+        {
+            self.open_pdf_find(window, cx);
+            return;
+        }
         // Already in the box while searching subfolders or this PC (Ctrl+K, Ctrl+Shift+F): Ctrl+F
         // goes back to this folder, the typed text kept (#388).
         let in_box = self
@@ -4051,6 +4063,9 @@ impl Explorer {
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.cancel_typeahead();
+        if self.pdf_select_all(cx) {
+            return;
+        }
         if self.search_mode {
             self.search_select_all();
             cx.notify();
@@ -4094,6 +4109,15 @@ impl Explorer {
             return;
         }
         if self.close_view_options(cx) || self.close_sort_options(cx) {
+            return;
+        }
+        if self.pdf_find.is_some() {
+            self.close_pdf_find(window, cx);
+            return;
+        }
+        // A PDF text selection is the first thing Esc clears; the next Esc closes Quick Look.
+        // The contents panel, when open, goes before the selection.
+        if self.close_pdf_outline(cx) || self.clear_pdf_selection(cx) {
             return;
         }
         if self.quick_look {
