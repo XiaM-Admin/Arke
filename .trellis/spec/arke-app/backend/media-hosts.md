@@ -383,7 +383,7 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | `video_host::tests::a_frame_read_while_it_is_replaced_is_never_half_written` | ring seq guard: never a torn frame |
 | `video_host::tests::frames_fit_the_stage_without_upscaling` / `a_portrait_frame_keeps_its_height` / `fit_size_never_exceeds_the_slot` | `fit_size` never upscales, keeps 9:16, and the result always `fits` (exhaustive grid) |
 | `video_host::tests::a_portrait_frame_fits_a_slot` | a 1080 × 1920 frame writes and reads back; one over the area is refused without disturbing the last frame |
-| `tests_preview_video::a_portrait_video_gets_a_tall_card` / `a_landscape_video_keeps_the_wide_card` / `stepping_between_portrait_and_landscape_resizes_the_card` | `max_w == max_h` (the long side); the card is tall only after `Ready` with a portrait size, the controls sit in a strip under the picture; landscape and pictures keep the plain card |
+| `tests_preview_video::a_portrait_video_gets_a_tall_card` / `a_landscape_video_gets_a_card_that_follows_the_picture` / `stepping_between_portrait_and_landscape_resizes_the_card` | `max_w == max_h` (the long side); the card is tall only after `Ready` with a portrait size (the controls sit in a strip under the picture); a landscape card is fitted to the picture after `Ready` (its stage keeps 16:9, the plain card's extra width or height gone, the controls still float); pictures keep the plain card |
 | `tests_preview_video::the_controls_fade_when_the_pointer_leaves` / `paused_video_keeps_its_controls` / `dragging_the_seek_bar_keeps_the_controls` / `a_key_brings_the_controls_back` | linger then gone; pause / a real hold on the seek bar / a key keep or bring them back |
 | `video_host::tests::track_messages_round_trip` | track snapshots, `SelectSubtitle { id: -1 }` (off) and a CJK UNC subtitle path survive the pipe |
 | `video_host::tests::sidecars_are_the_videos_own_stem` | the exact stem only, ASS before SRT, either case, nothing from another folder |
@@ -462,19 +462,25 @@ emit(Event::TrackError { kind, reason });      // the request failed, nothing ch
   `--exact --ignored` and `ARKE_VIDEO_HOST_CHILD=1`).
 - **FakeShell fixtures by file name**: `unavailable*` → `Err(ShellError::Host(..))`, `broken*` →
   degraded result, anything else plays; mirror this for any new media fake.
-- **Quick Look card shape**: `explorer_preview::look_card_for(viewport, fit)` returns the plain
-  landscape card for everything except a portrait video whose size the player has reported
-  (`portrait_fit`: `Video` body, `meta.height > meta.width > 0`). A portrait card is as tall as
-  the plain one, the picture's width plus `pdf_pad()` on both sides, floored at
-  `look_hints_min_w()` (the key hints' width, which also fits the controls), capped at the plain
-  width. The size switches on the frame after `VideoEvent::Ready` with no animation (the `Open`
-  command is sent once, before the size is known, so the frame box is the stage's long side on
-  both axes). In a portrait card the stage is a column: the picture (`ql-video-picture`,
-  `flex_1`) over a strip of `video_bar_room()` holding the controls (`ql-video-bar`); the plain
-  card keeps `floating()`. `video_bar_room()` is the one number both the card width and the
-  stage layout use — change it in one place. Pills share their style through `pill()`; `floating()`
-  is `pill()` plus absolute placement at the stage's bottom. The video controls in a plain card
-  are the exception: placed and draggable (`Controls overlay` above), not `floating()`.
+- **Quick Look card shape**: `explorer_preview::look_card_for(viewport, fit)` shapes the card around
+  a video's reported picture (`video_fit`: `Video` body, `meta.width/height > 0`); everything else,
+  and the time before `VideoEvent::Ready`, takes the plain card. A portrait card is as tall as the
+  plain one, the picture's width plus `pdf_pad()` on both sides, floored at `look_hints_min_w()`
+  (the key hints' width, which also fits the controls), capped at the plain width. A landscape or
+  square picture is fitted (`fit_rect`) in the **plain** stage and `h_bar + h_ctx + 2` hairlines are
+  added back, so its card is the fitted width (same floor and cap) with the fitted height plus those
+  bars. `look_stage_for` turns that size into the stage and normal-mode `look_area()` uses it, so the
+  floating controls (`controls_placement`) and later frame boxes use the room actually drawn; the
+  first `Open` is sent before the size is known, still with the plain stage's long side on both axes
+  (`video_frame_size`), and `refresh_video_frame_size` re-opens only when the stage grows. A picture
+  narrower than the floor keeps a side margin; it is never cropped (`ObjectFit::Contain`). The size
+  switches on the frame after `Ready` with no animation. In a portrait card the stage is a column:
+  the picture (`ql-video-picture`, `flex_1`) over a strip of `video_bar_room()` holding the controls
+  (`ql-video-bar`); a landscape, square or plain card keeps `floating()`. `video_bar_room()` is the
+  one number both the card width and the stage layout use — change it in one place. Pills share their
+  style through `pill()`; `floating()` is `pill()` plus absolute placement at the stage's bottom. The
+  video controls in a plain card are the exception: placed and draggable (`Controls overlay` above),
+  not `floating()`.
 - **Windows interop lints**: workspace lints deny `undocumented_unsafe_blocks`; use `&raw mut` /
   `&raw const` for out-pointers, `.cast_signed()` for `u32 → i32` FFI casts, and keep
   `#[allow(.., reason = "..")]` attributes justified.

@@ -4452,14 +4452,14 @@ impl Explorer {
         let preview = self.preview.as_ref()?;
         let viewport = window.viewport_size();
         // Theater and fullscreen: the card is the window, squared off and without the key-hint
-        // strip; otherwise a portrait video gets a tall card once the player has reported its
-        // size, and everything else (and the time before it) the plain one.
+        // strip; otherwise a video's card follows the picture's ratio once the player has
+        // reported its size, and everything else (and the time before it) takes the plain one.
         let fill = self.look_mode.immersive();
-        let portrait = (!fill).then(|| portrait_fit(&preview.body)).flatten();
+        let fit = (!fill).then(|| video_fit(&preview.body)).flatten();
         let size = if fill {
             viewport
         } else {
-            look_card_for(viewport, portrait)
+            look_card_for(viewport, fit)
         };
         let card = div()
             .id("quick-look")
@@ -6713,13 +6713,17 @@ impl Explorer {
     }
 }
 
-/// Quick Look card size for a window, shaped for `fit` (width, height) when that is a portrait
-/// picture: as tall as the plain card, the picture's width plus room on both sides, at least wide
-/// enough for the controls and the key hints, never wider than the plain card. Anything else
-/// (landscape, square, not known yet) gets the plain card.
+/// Quick Look card size for a window, shaped for a video of `fit` (width, height): the card hugs
+/// the picture's own ratio so the whole frame shows without the stage's extra background. A
+/// portrait picture keeps the plain card's height and takes the picture's width plus room on both
+/// sides; a landscape or square one is fitted inside the plain card's stage, then the title bar,
+/// the key-hint strip and the two hairlines are added back around it.
 ///
 /// The plain card is most of the window, keeping a margin on every side, and no larger than
-/// [`theme::ql_max_w()`] × [`theme::ql_max_h()`] on big screens.
+/// [`theme::ql_max_w()`] × [`theme::ql_max_h()`] on big screens. Anything that isn't a video, a
+/// size without both sides, or a window too narrow for the hints gets the plain card (or a card
+/// clamped to the hints' width); a picture narrower than that keeps its background on both sides
+/// rather than being cropped.
 pub(crate) fn look_card_for(
     viewport: gpui::Size<Pixels>,
     fit: Option<(u32, u32)>,
@@ -6732,21 +6736,33 @@ pub(crate) fn look_card_for(
         side(viewport.width, theme::ql_max_w()),
         side(viewport.height, theme::ql_max_h()),
     );
-    // Only a picture taller than wide makes a tall card; a landscape or square one keeps the
-    // plain one, whatever its ratio.
-    let Some((width, height)) = fit.filter(|(w, h)| *h > *w && *w > 0) else {
+    let Some((width, height)) = fit.filter(|(w, h)| *w > 0 && *h > 0) else {
         return plain;
     };
-    let stage_h = (plain.height - theme::h_bar() - theme::h_ctx() - px(2.)).max(px(1.));
-    // The picture has the stage above the control bar's strip.
-    let picture_h = (stage_h - video_bar_room()).max(px(1.));
-    let picture_w = picture_h * width as f32 / height as f32;
+    let stage = look_stage(viewport);
+    if height > width {
+        // Portrait: the plain card's height, the picture's width plus room on both sides.
+        let picture_h = (stage.height - video_bar_room()).max(px(1.));
+        let picture_w = picture_h * width as f32 / height as f32;
+        return gpui::size(
+            (picture_w + pdf_pad() * 2.)
+                .max(look_hints_min_w())
+                .min(plain.width)
+                .max(px(1.)),
+            plain.height,
+        );
+    }
+    // Landscape or square: the picture fitted in the plain stage, the bars around it.
+    let picture = fit_rect(Bounds::new(Point::default(), stage), width, height).size;
     gpui::size(
-        (picture_w + pdf_pad() * 2.)
+        picture
+            .width
             .max(look_hints_min_w())
             .min(plain.width)
             .max(px(1.)),
-        plain.height,
+        (picture.height + theme::h_bar() + theme::h_ctx() + px(2.))
+            .min(plain.height)
+            .max(px(1.)),
     )
 }
 
@@ -6756,24 +6772,36 @@ pub(crate) fn look_card(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
     look_card_for(viewport, None)
 }
 
-/// (Width, height) of the portrait video Quick Look shows, once the player reported them; `None`
-/// for a landscape or square video, one whose size isn't known yet, and anything but a video.
-fn portrait_fit(body: &PreviewBody) -> Option<(u32, u32)> {
+/// (Width, height) of the video Quick Look shows, once the player reported them; `None` for
+/// anything but a video, one whose size isn't known yet, and a size without both sides.
+fn video_fit(body: &PreviewBody) -> Option<(u32, u32)> {
     let PreviewBody::Video(view) = body else {
         return None;
     };
     view.meta
         .map(|meta| (meta.width, meta.height))
-        .filter(|(w, h)| *h > *w && *w > 0)
+        .filter(|(w, h)| *w > 0 && *h > 0)
 }
 
-/// Quick Look's stage (between the title and bottom bars and their hairlines) for a window.
-fn look_stage(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
-    let card = look_card(viewport);
+/// [`video_fit`] when the picture is portrait, which is the card shape whose picture sits above
+/// the control bar's strip; `None` for a landscape or square video.
+fn portrait_fit(body: &PreviewBody) -> Option<(u32, u32)> {
+    video_fit(body).filter(|(w, h)| *h > *w)
+}
+
+/// Quick Look's stage (between the title and bottom bars and their hairlines) for a window, when
+/// the card is shaped for a video of `fit` (see [`look_card_for`]).
+fn look_stage_for(viewport: gpui::Size<Pixels>, fit: Option<(u32, u32)>) -> gpui::Size<Pixels> {
+    let card = look_card_for(viewport, fit);
     gpui::size(
         card.width,
         (card.height - theme::h_bar() - theme::h_ctx() - px(2.)).max(px(1.)),
     )
+}
+
+/// Quick Look's plain stage (between the title and bottom bars and their hairlines) for a window.
+fn look_stage(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
+    look_stage_for(viewport, None)
 }
 
 /// The stage when the card is the whole window (theater, fullscreen): the title bar above it and
@@ -7905,12 +7933,17 @@ impl Explorer {
 
     /// Quick Look's image area: the stage between the title and bottom bars (no bottom bar in
     /// theater or fullscreen). Computed from the window rather than measured, so the first frame
-    /// and the PDF render size already match.
+    /// and the PDF render size already match. A video's card follows its picture once the player
+    /// has reported the size, so the area the controls and the picture have is the fitted stage.
     fn look_area(&self) -> gpui::Size<Pixels> {
         if self.look_mode.immersive() {
             look_stage_fill(self.screen.0)
         } else {
-            look_stage(self.screen.0)
+            let fit = self
+                .preview
+                .as_ref()
+                .and_then(|preview| video_fit(&preview.body));
+            look_stage_for(self.screen.0, fit)
         }
     }
 
@@ -8900,9 +8933,7 @@ mod zoom_tests {
             tall,
             "not on the small one"
         );
-        // Anything not portrait, or unknown, is the plain card.
-        assert_eq!(look_card_for(viewport, Some((1920, 1080))), plain);
-        assert_eq!(look_card_for(viewport, Some((1, 1))), plain, "square");
+        // A size without both sides, or none, is the plain card.
         assert_eq!(
             look_card_for(viewport, Some((0, 1920))),
             plain,
@@ -8917,6 +8948,70 @@ mod zoom_tests {
             plain_small,
             "the plain card is already too narrow to shrink"
         );
+    }
+
+    /// A landscape or square video's card hugs its picture too: the picture is fitted in the
+    /// plain stage and the title bar and key-hint strip go back around it, so 16:9 loses the
+    /// stage's extra width, 4:3 is narrower still, 21:9 is shorter, and 1:1 is as wide as the
+    /// stage is tall (or the hints' minimum when that is narrower). The picture itself is never
+    /// cropped: the card's stage keeps its ratio.
+    #[test]
+    fn a_landscape_video_gets_a_card_that_follows_its_picture() {
+        let viewport = gpui::size(
+            crate::theme::scaled_px(1280.),
+            crate::theme::scaled_px(800.),
+        );
+        let plain = look_card(viewport);
+        let stage = look_stage(viewport);
+        let bars = theme::h_bar() + theme::h_ctx() + px(2.);
+        let expected = |w, h| {
+            let picture = fit_rect(Bounds::new(Point::default(), stage), w, h).size;
+            gpui::size(
+                picture.width.max(look_hints_min_w()).min(plain.width),
+                (picture.height + bars).min(plain.height),
+            )
+        };
+        let card = |w, h| look_card_for(viewport, Some((w, h)));
+
+        let wide = card(1920, 1080);
+        assert_eq!(wide, expected(1920, 1080));
+        assert_eq!(wide.height, plain.height, "16:9 fills the 4:3-ish stage");
+        assert!(wide.width < plain.width, "the stage's extra width is gone");
+
+        let four_three = card(1440, 1080);
+        assert_eq!(four_three, expected(1440, 1080));
+        assert_eq!(four_three.height, plain.height);
+        assert!(four_three.width < wide.width, "4:3 is narrower than 16:9");
+
+        let ultra = card(2560, 1080);
+        assert_eq!(ultra, expected(2560, 1080));
+        assert_eq!(ultra.width, plain.width, "21:9 runs out of width");
+        assert!(
+            ultra.height < plain.height,
+            "and is shorter than the plain card"
+        );
+
+        let square = card(1440, 1440);
+        assert_eq!(square, expected(1440, 1440));
+        assert_eq!(square.height, plain.height);
+        assert_eq!(
+            square.width,
+            look_hints_min_w(),
+            "the stage's height is under the hints' minimum here"
+        );
+        assert!(square.width < plain.width);
+
+        // The card's stage keeps the picture's ratio, so the frame is shown whole, not cropped.
+        for (w, h) in [(1920, 1080), (1440, 1080), (2560, 1080), (1440, 1440)] {
+            let size = card(w, h);
+            let ratio = size.width / (size.height - bars);
+            assert!(
+                (ratio - w as f32 / h as f32).abs() < 0.01
+                    || size.width == look_hints_min_w()
+                    || size.width == plain.width,
+                "{w}x{h} card {size:?} keeps the picture's ratio"
+            );
+        }
     }
 }
 

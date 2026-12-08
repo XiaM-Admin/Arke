@@ -881,10 +881,10 @@ fn a_portrait_video_gets_a_tall_card(cx: &mut TestAppContext) {
     );
 }
 
-/// A landscape video keeps the wide card and the controls floating over the stage's bottom, as
-/// before.
+/// A landscape video gets a card that hugs the picture: the stage keeps the picture's 16:9, the
+/// plain card's extra width is gone, and the controls still float over the stage's bottom.
 #[gpui::test]
-fn a_landscape_video_keeps_the_wide_card(cx: &mut TestAppContext) {
+fn a_landscape_video_gets_a_card_that_follows_the_picture(cx: &mut TestAppContext) {
     let (view, cx, shell) = folder(vec![file("clip.mp4", 4096)], cx);
     cx.simulate_keystrokes("down space");
     wait_until(cx, &view, "the player", |v| {
@@ -894,9 +894,24 @@ fn a_landscape_video_keeps_the_wide_card(cx: &mut TestAppContext) {
     wait_until(cx, &view, "playing", |v| {
         video_state(v) == Some(VideoUiState::Playing)
     });
-    let (card, _) = look_bounds(cx);
-    assert_eq!(card.size, plain_card(&view, cx).0);
+    let (card, stage) = look_bounds(cx);
+    let (plain, _) = plain_card(&view, cx);
+    assert_eq!(
+        card.size.width, plain.width,
+        "the 3:2 window runs out of width before 16:9 does"
+    );
+    assert!(
+        card.size.height < plain.height,
+        "the stage's extra height is gone: {:?} in {:?}",
+        card.size,
+        plain
+    );
     assert!(card.size.width > card.size.height, "wide: {:?}", card.size);
+    let ratio = stage.size.width / stage.size.height;
+    assert!(
+        (ratio - 16. / 9.).abs() < 0.01,
+        "the stage keeps the picture's ratio: {stage:?}"
+    );
     assert!(
         cx.debug_bounds("ql-video-bar").is_none(),
         "no strip: the controls float"
@@ -911,8 +926,8 @@ fn a_landscape_video_keeps_the_wide_card(cx: &mut TestAppContext) {
     );
 }
 
-/// Stepping down the list, the card follows each item: tall for a portrait video, wide again for
-/// a landscape one, and still wide for a picture.
+/// Stepping down the list, the card follows each item: tall for a portrait video, fitted to the
+/// picture again for a landscape one, and the plain card for a picture.
 #[gpui::test]
 fn stepping_between_portrait_and_landscape_resizes_the_card(cx: &mut TestAppContext) {
     let (view, cx, shell) = folder(
@@ -954,8 +969,21 @@ fn stepping_between_portrait_and_landscape_resizes_the_card(cx: &mut TestAppCont
     wait_until(cx, &view, "the next video's size", |v| {
         video_meta(v).is_some_and(|m| m.width > m.height)
     });
-    let (card, _) = look_bounds(cx);
-    assert_eq!(card.size, plain, "wide for a landscape video");
+    let (card, stage) = look_bounds(cx);
+    assert_eq!(
+        card.size.width, plain.width,
+        "the stage runs out of width before 16:9 does"
+    );
+    assert!(
+        card.size.height < plain.height,
+        "fitted to the picture, not the plain card: {:?} in {:?}",
+        card.size,
+        plain
+    );
+    assert!(
+        (stage.size.width / stage.size.height - 16. / 9.).abs() < 0.01,
+        "the stage keeps the picture's ratio: {stage:?}"
+    );
 
     cx.simulate_keystrokes("down");
     wait_until(cx, &view, "the picture previewed", |v| {
