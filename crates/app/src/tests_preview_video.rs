@@ -2147,6 +2147,66 @@ fn t_fills_the_window_and_gives_the_card_back(cx: &mut TestAppContext) {
     );
 }
 
+/// In theater the card is the window, so the header is its title bar: the icon/name part is a
+/// caption drag area, the buttons beside it are not, and the normal card and fullscreen stay
+/// client-only.
+#[gpui::test]
+fn theater_header_drags_the_window(cx: &mut TestAppContext) {
+    let (view, cx, _shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    assert!(
+        cx.debug_bounds("ql-header-static").is_some(),
+        "the normal card's header is no title bar"
+    );
+    assert!(
+        cx.debug_bounds("ql-header-drag").is_none(),
+        "and nothing in it drags"
+    );
+
+    cx.simulate_keystrokes("t");
+    assert_eq!(look_mode(&view, cx), LookMode::Theater);
+    let header = cx.debug_bounds("ql-header").expect("the header");
+    let drag = cx
+        .debug_bounds("ql-header-drag")
+        .expect("the theater header's drag area");
+    assert_eq!(
+        drag.origin.x, header.origin.x,
+        "it starts at the bar's edge"
+    );
+    assert_eq!(
+        drag.size.height, header.size.height,
+        "the whole bar is grabbable"
+    );
+    let open = cx.debug_bounds("ql-open").expect("Open");
+    assert!(
+        drag.right() < open.left(),
+        "the buttons are outside it: {drag:?} {open:?}"
+    );
+    assert!(
+        cx.debug_bounds("ql-header-static").is_none(),
+        "the drag area replaces the static one"
+    );
+
+    // A press on the bar is Quick Look's, not the veil's: the card stays open.
+    cx.simulate_click(drag.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        view.update(cx, |v, _| v.quick_look),
+        "a press on the title bar leaves Quick Look"
+    );
+
+    cx.simulate_keystrokes("f11");
+    assert_eq!(
+        look_mode(&view, cx),
+        LookMode::Fullscreen { from_theater: true }
+    );
+    assert!(
+        cx.debug_bounds("ql-header-drag").is_none(),
+        "fullscreen has no draggable title bar"
+    );
+    assert!(cx.debug_bounds("ql-header-static").is_some());
+}
+
 /// F puts the window itself fullscreen and back; F11 does the same, and the mode that was left
 /// (normal or theater) is the one returned to.
 #[gpui::test]

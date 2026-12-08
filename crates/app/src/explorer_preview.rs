@@ -51,7 +51,8 @@ use arke_core::exif::PhotoInfo;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, DispatchPhase, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent,
-    SharedString, Window, anchored, canvas, deferred, div, img, point, prelude::*, px,
+    SharedString, Window, WindowControlArea, anchored, canvas, deferred, div, img, point,
+    prelude::*, px,
 };
 use rust_i18n::t;
 
@@ -5652,7 +5653,8 @@ impl Explorer {
 
     /// Quick Look title bar: kind icon, name over a details line (type, size, modified...), then
     /// Open, Open with, Show in folder (search results) and Close. A name too long for the bar
-    /// shows whole on hover.
+    /// shows whole on hover. In theater the header's title part ([`Self::quick_look_title`]) is
+    /// the window's caption drag area.
     fn quick_look_header(&self, preview: &Preview, cx: &mut Context<Self>) -> impl IntoElement {
         let name = SharedString::from(arke_core::tree::leaf(&preview.entry.name).to_owned());
         let is_dir = preview.entry.is_dir_like();
@@ -5663,31 +5665,8 @@ impl Explorer {
             .flex()
             .items_center()
             .gap(theme::s_12())
-            .pl(theme::s_16())
             .pr(theme::s_8())
-            .child(kind_icon(file_kind(&preview.entry), theme::icon_lg()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .id("ql-name")
-                            .truncate()
-                            .font_weight(theme::FW_STRONG)
-                            .tooltip(super::tooltip(name.clone()))
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(theme::fs_12())
-                            .text_color(theme::text_subtle_raised())
-                            .child(self.look_meta(preview)),
-                    ),
-            )
+            .child(self.quick_look_title(name, preview))
             .child(
                 div()
                     .flex()
@@ -5742,6 +5721,57 @@ impl Explorer {
                         format!("{} (Esc)", t!("toast.close")),
                         cx.listener(|this, _: &ClickEvent, _, cx| this.close_quick_look(cx)),
                     )),
+            )
+    }
+
+    /// The header's left part: the kind icon, the name over its details line. In theater the card
+    /// is the window and this is its title bar, so the part drags the window as the top bar's
+    /// empty space does (the veil puts the top bar's own drag areas out of reach). The buttons
+    /// stay outside it, as siblings: the platform answers with the first caption area under the
+    /// pointer, so an ancestor would take their clicks.
+    fn quick_look_title(&self, name: SharedString, preview: &Preview) -> impl IntoElement {
+        // `WindowControlArea::Drag` is the app's caption mechanism; in fullscreen the platform
+        // ignores it, and in the normal card a press must stay a press on the card.
+        let theater = self.look_mode == LookMode::Theater;
+        div()
+            .id("ql-header-drag")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(theme::s_12())
+            .pl(theme::s_16())
+            .debug_selector(move || {
+                if theater {
+                    "ql-header-drag".to_owned()
+                } else {
+                    "ql-header-static".to_owned()
+                }
+            })
+            .when(theater, |d| d.window_control_area(WindowControlArea::Drag))
+            .child(kind_icon(file_kind(&preview.entry), theme::icon_lg()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("ql-name")
+                            .truncate()
+                            .font_weight(theme::FW_STRONG)
+                            .tooltip(super::tooltip(name.clone()))
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(theme::fs_12())
+                            .text_color(theme::text_subtle_raised())
+                            .child(self.look_meta(preview)),
+                    ),
             )
     }
 
