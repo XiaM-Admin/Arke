@@ -1363,7 +1363,10 @@ impl Explorer {
             // never found still open (and taking over clicks) on return. A video that's playing
             // goes on playing in the background, and its Quick Look stays for it.
             cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() && !this.quick_look_is_playing_video() {
+                if !window.is_window_active()
+                    && !this.quick_look_is_playing_video()
+                    && !this.video_subtitle_picker_active()
+                {
                     this.close_quick_look(cx);
                 }
             }),

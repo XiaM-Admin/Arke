@@ -66,7 +66,7 @@ mod pdf_pane;
 mod text;
 use crate::a11y::A11yExt as _;
 use crate::shell::{
-    Shell, VideoCommand, VideoEvent, VideoMeta, VideoOpenOptions, VideoPlayerHandle,
+    Shell, VideoCommand, VideoEvent, VideoMeta, VideoOpenOptions, VideoPlayerHandle, VideoTrackList,
 };
 use crate::splitter::{DragEnd, Splitter};
 use crate::theme::{self, UiFont as _};
@@ -345,6 +345,12 @@ pub(crate) struct VideoView {
     /// The speed the player is running at, as it reported it: the controls and the speed menu show
     /// this, never the speed asked for.
     pub(crate) rate: f64,
+    /// The audio and subtitle tracks the engine reports, with its own selections: the menu shows
+    /// this, never what a click asked for.
+    pub(crate) tracks: VideoTrackList,
+    /// A subtitle the engine refused, said once over the picture; cleared by the next successful
+    /// change or by playing on.
+    pub(crate) track_error: Option<String>,
     /// When the wait for the first frame began (the placeholder stays blank for a moment).
     since: std::time::Instant,
 }
@@ -359,6 +365,8 @@ impl VideoView {
             position_ms: 0,
             // What the player was asked to open at; its own report takes over from there.
             rate: crate::prefs::video_rate(),
+            tracks: VideoTrackList::default(),
+            track_error: None,
             since,
         }
     }
@@ -399,6 +407,49 @@ pub(crate) struct VideoSession {
     /// The speed the file was opened at: a speed chosen while the host is still starting is sent
     /// when `Ready` comes, if it differs from this.
     rate: f64,
+    /// The frame box the host was opened with. A stage that got much bigger (theater, fullscreen)
+    /// is a new box, so the picture is decoded at the size it is shown at instead of being
+    /// upscaled from a small preview.
+    open_box: (u32, u32),
+    /// Where to start when `Ready` comes, overriding the remembered spot: a re-open for a bigger
+    /// stage must resume at the picture the user was watching.
+    resume_ms: Option<u64>,
+    subtitle_picker: Option<SubtitlePicker>,
+    next_picker_request: u64,
+    /// Playback was paused when the stage forced a re-open.
+    paused: bool,
+    /// The audio track the user chose, by its engine description (ids are host-local).
+    audio_pick: Option<String>,
+    /// The subtitle the user chose: off, or a track by description.
+    subtitle_pick: Option<SubtitlePick>,
+    /// External subtitles the user loaded, re-attached after a re-open.
+    attached_subtitles: Vec<PathBuf>,
+    /// A chosen track name still to be resolved on the new host's snapshots.
+    restore_audio: Option<String>,
+    restore_subtitle: Option<String>,
+}
+
+/// The subtitle choice to carry across a same-media re-open; ids never are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SubtitlePick {
+    Off,
+    Track(String),
+}
+
+/// What a same-media re-open must preserve beyond the position.
+#[derive(Default)]
+struct VideoCarry {
+    paused: bool,
+    audio: Option<String>,
+    subtitle: Option<SubtitlePick>,
+    attachments: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SubtitlePicker {
+    generation: u64,
+    path: PathBuf,
+    request: u64,
 }
 
 /// Whether Quick Look's video controls are on screen. They go over the picture, where subtitles
@@ -456,6 +507,8 @@ pub(crate) struct ControlsState {
     pub(crate) menu: Option<RateMenu>,
     /// The volume panel above the speaker: open, or fading out.
     pub(crate) volume: VolumePanel,
+    #[cfg(test)]
+    pub(crate) picker_completions: usize,
 }
 
 /// The volume panel above Quick Look's speaker icon: shown on a hover after a moment, kept by a
@@ -491,6 +544,48 @@ pub(crate) struct RateMenu {
     /// Where it opened (the window's own pixels); turned into screen pixels when it is placed.
     position: Point<Pixels>,
     popup: crate::popup::Single,
+    focus: gpui::FocusHandle,
+    owner: gpui::AnyWindowHandle,
+    highlighted: Option<usize>,
+    scroll: gpui::ScrollHandle,
+}
+
+#[derive(Clone, Copy)]
+enum VideoMenuAction {
+    Rate(f64),
+    Audio(i64),
+    Subtitle(Option<i64>),
+    LoadSubtitle,
+}
+
+struct VideoMenuRow {
+    action: VideoMenuAction,
+    label: SharedString,
+    selector: String,
+    checked: bool,
+}
+
+/// A hairline between the video menu's sections.
+fn menu_separator() -> AnyElement {
+    div()
+        .h(gpui::px(1.))
+        .mx(theme::s_8())
+        .my(theme::s_4())
+        .bg(theme::line())
+        .into_any_element()
+}
+
+/// A section title in the video menu ("Audio", "Subtitles").
+fn menu_heading(text: String) -> AnyElement {
+    div()
+        .px(theme::s_8() + theme::s_8())
+        .pt(theme::s_4())
+        .pb(theme::s_2())
+        .text_size(theme::fs_12())
+        .text_color(theme::text_muted())
+        .truncate()
+        .child(text)
+        .into_any_element()
 }
 
 /// The speeds the menu offers.
@@ -1438,16 +1533,48 @@ impl Explorer {
             return;
         }
         self.stop_video_session(cx);
+        self.start_video_session(path, None, None, cx);
+    }
+
+    /// Starts the player for `path`, resuming at `resume_ms` when the session is a re-open (a
+    /// bigger stage) rather than a new item; `carry` restores pause and track choices that belong
+    /// to the same media across the host change.
+    fn start_video_session(
+        &mut self,
+        path: PathBuf,
+        resume_ms: Option<u64>,
+        carry: Option<VideoCarry>,
+        cx: &mut Context<Self>,
+    ) {
         self.video_gen += 1;
         let generation = self.video_gen;
         let rate = crate::prefs::video_rate();
+        let (max_w, max_h) = self.video_frame_size();
+        let carry = carry.unwrap_or_default();
         self.video_session = Some(VideoSession {
             generation,
             path: path.clone(),
             player: None,
             rate,
+            open_box: (max_w, max_h),
+            resume_ms,
+            subtitle_picker: None,
+            next_picker_request: 0,
+            paused: carry.paused,
+            audio_pick: carry.audio.clone(),
+            subtitle_pick: carry.subtitle.clone(),
+            attached_subtitles: carry.attachments,
+            restore_audio: carry.audio,
+            restore_subtitle: match carry.subtitle {
+                Some(SubtitlePick::Track(name)) => Some(name),
+                _ => None,
+            },
         });
-        let (max_w, max_h) = self.video_frame_size();
+        // Track ids and revisions belong to one host, even when the path stays the same.
+        if let Some(view) = self.video_view(&path) {
+            view.tracks = VideoTrackList::default();
+            view.track_error = None;
+        }
         let options = VideoOpenOptions {
             max_w,
             max_h,
@@ -1472,6 +1599,46 @@ impl Explorer {
         cx.notify();
     }
 
+    /// The stage changed size and now needs more pixels than the open box decodes: open the same
+    /// file again with the new box, at the picture the user was watching, with pause and track
+    /// choices preserved. Any growth re-opens (an upscaled picture is never kept); a smaller
+    /// stage waits for the next open instead of paying a re-open on every shrink.
+    pub(super) fn refresh_video_frame_size(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.video_session.as_ref() else {
+            return;
+        };
+        let (want_w, want_h) = self.video_frame_size();
+        let (have_w, have_h) = session.open_box;
+        let want = f64::from(want_w.max(want_h));
+        let have = f64::from(have_w.max(have_h));
+        if want <= have || have >= f64::from(crate::video_host::MAX_W) {
+            return;
+        }
+        let resume = self
+            .preview
+            .as_ref()
+            .and_then(|p| match &p.body {
+                PreviewBody::Video(view) if view.state != VideoUiState::Ended => {
+                    Some(view.position_ms)
+                }
+                _ => None,
+            })
+            .or(session.resume_ms)
+            .filter(|ms| *ms > 0);
+        let carry = VideoCarry {
+            paused: session.paused,
+            audio: session.audio_pick.clone(),
+            subtitle: session.subtitle_pick.clone(),
+            attachments: session.attached_subtitles.clone(),
+        };
+        let path = session.path.clone();
+        log::info!(
+            "video: the stage grew to {want_w}x{want_h}; opening the picture again at {resume:?} ms"
+        );
+        self.stop_video_session(cx);
+        self.start_video_session(path, resume, Some(carry), cx);
+    }
+
     /// Stops playback at once (Close silences the audio) and lets the player go. Does nothing when
     /// none is running.
     fn stop_video_session(&mut self, cx: &mut Context<Self>) {
@@ -1485,7 +1652,7 @@ impl Explorer {
         // The volume panel (and the timers keeping it) belongs to the controls that are going.
         self.video_controls.volume = VolumePanel::default();
         // The speed menu is about the player that is going (another item may not be a video).
-        self.video_controls.menu = None;
+        self.close_video_rate_menu(cx);
         if let Some(mut session) = self.video_session.take()
             && let Some(mut player) = session.player.take()
         {
@@ -1537,8 +1704,12 @@ impl Explorer {
     /// video's orientation isn't known when the player starts, and the host keeps the ratio and
     /// never scales up, so a landscape video is still bounded by the stage's width in practice and
     /// a portrait one by its height.
+    ///
+    /// The stage is the one the current mode shows ([`Self::look_area`]): theater and fullscreen
+    /// fill the window, so the picture is decoded for that size instead of being upscaled from the
+    /// normal card's smaller box.
     fn video_frame_size(&self) -> (u32, u32) {
-        let stage = look_stage(self.screen.0);
+        let stage = self.look_area();
         let scale = self.screen.1.max(1.);
         let long = (f32::from(stage.width.max(stage.height)) * scale)
             .round()
@@ -1605,6 +1776,10 @@ impl Explorer {
     }
 
     /// One thing the player reported. Returns whether to keep listening.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per player event: keeping them together shows the state machine at once"
+    )]
     fn handle_video_event(
         &mut self,
         generation: u64,
@@ -1636,8 +1811,21 @@ impl Explorer {
                 // somewhere worth going back to (and still inside the file: it may have been
                 // replaced by a shorter one). The bar shows that spot at once, before the first
                 // state report.
-                let resume = crate::video_positions::VideoPositions::resume_at(&path, cx)
-                    .filter(|p| *p < meta.duration_ms.saturating_sub(RESUME_MIN_MS));
+                // A re-open for a bigger stage resumes at the picture the user was watching; a
+                // new item resumes at the spot it stopped at last time, if that is worth going
+                // back to (and still inside the file: it may have been replaced by a shorter one).
+                let explicit = self
+                    .video_session
+                    .as_mut()
+                    .filter(|s| s.generation == generation)
+                    .and_then(|s| s.resume_ms.take());
+                // A re-open of the same media resumes exactly at the picture the user was on,
+                // even close to the end; the historical "not worth resuming" rule only applies
+                // to a fresh item's remembered spot.
+                let resume = explicit.filter(|p| *p < meta.duration_ms).or_else(|| {
+                    crate::video_positions::VideoPositions::resume_at(&path, cx)
+                        .filter(|p| *p < meta.duration_ms.saturating_sub(RESUME_MIN_MS))
+                });
                 if let Some(p) = resume
                     && let Some(view) = self.video_view(&path)
                 {
@@ -1651,6 +1839,19 @@ impl Explorer {
                 if resend && let Some(session) = self.video_session.as_mut() {
                     session.rate = wanted;
                 }
+                // A re-open restores what the same media was doing: pause, re-attached external
+                // subtitles and an explicit "off" (track names resolve on the snapshots below).
+                let (paused, attachments, subtitle_off) = self
+                    .video_session
+                    .as_ref()
+                    .filter(|s| s.generation == generation)
+                    .map_or((false, Vec::new(), false), |s| {
+                        (
+                            s.paused,
+                            s.attached_subtitles.clone(),
+                            s.subtitle_pick == Some(SubtitlePick::Off),
+                        )
+                    });
                 if let Some(player) = self.video_player() {
                     if resend {
                         player.control(VideoCommand::SetRate(wanted));
@@ -1659,6 +1860,15 @@ impl Explorer {
                         player.control(VideoCommand::Seek(p));
                     }
                     player.control(VideoCommand::Play);
+                    if paused {
+                        player.control(VideoCommand::Pause);
+                    }
+                    for subtitle in attachments {
+                        player.control(VideoCommand::AttachSubtitle(subtitle));
+                    }
+                    if subtitle_off {
+                        player.control(VideoCommand::SelectSubtitle(None));
+                    }
                 }
             }
             VideoEvent::State {
@@ -1677,6 +1887,13 @@ impl Explorer {
                     if !scrubbing {
                         view.position_ms = position_ms;
                     }
+                }
+                if let Some(session) = self
+                    .video_session
+                    .as_mut()
+                    .filter(|s| s.generation == generation)
+                {
+                    session.paused = !playing;
                 }
             }
             VideoEvent::Frame { image, position_ms } => {
@@ -1706,9 +1923,66 @@ impl Explorer {
                     view.rate = rate;
                 }
             }
+            VideoEvent::Tracks(tracks) => {
+                let accepted = if let Some(view) = self.video_view(&path) {
+                    // The engine's snapshot replaces the old one; a later revision never loses to
+                    // an older one that arrived late.
+                    if tracks.revision >= view.tracks.revision {
+                        view.tracks = tracks.clone();
+                        view.track_error = None;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if accepted {
+                    self.restore_track_choices(generation, &tracks);
+                }
+            }
+            VideoEvent::TrackError { subtitle, reason } => {
+                log::info!(
+                    "the video engine refused a track for {}: {reason}",
+                    path.display()
+                );
+                if subtitle && let Some(view) = self.video_view(&path) {
+                    // Playback and the confirmed selection carry on: this is a notice, not a stop.
+                    view.track_error = Some(reason);
+                }
+            }
         }
         cx.notify();
         true
+    }
+
+    /// Applies a re-open's saved audio/subtitle choices to the new host by track description;
+    /// raw engine ids from the old host are never reused.
+    fn restore_track_choices(&mut self, generation: u64, tracks: &VideoTrackList) {
+        let mut commands = Vec::new();
+        if let Some(session) = self
+            .video_session
+            .as_mut()
+            .filter(|s| s.generation == generation)
+        {
+            if let Some(name) = session.restore_audio.clone()
+                && let Some(track) = tracks.audio.iter().find(|t| t.name == name)
+            {
+                commands.push(VideoCommand::SelectAudio(track.id));
+                session.restore_audio = None;
+            }
+            if let Some(name) = session.restore_subtitle.clone()
+                && let Some(track) = tracks.subtitles.iter().find(|t| t.name == name)
+            {
+                commands.push(VideoCommand::SelectSubtitle(Some(track.id)));
+                session.restore_subtitle = None;
+            }
+        }
+        if let Some(player) = self.video_player() {
+            for command in commands {
+                player.control(command);
+            }
+        }
     }
 
     /// The video view of the item at `path`, made from the loading body when the player's first
@@ -1730,6 +2004,14 @@ impl Explorer {
         match self.preview.as_mut().map(|p| &mut p.body) {
             Some(PreviewBody::Video(view)) => Some(view),
             _ => None,
+        }
+    }
+
+    /// The tracks the engine reports for the video on screen (empty before the first snapshot).
+    pub(crate) fn current_video_tracks(&self) -> VideoTrackList {
+        match self.preview.as_ref().map(|p| &p.body) {
+            Some(PreviewBody::Video(view)) => view.tracks.clone(),
+            _ => VideoTrackList::default(),
         }
     }
 
@@ -2038,8 +2320,173 @@ impl Explorer {
         self.touch_controls(cx);
     }
 
-    /// Opens the speed menu at `position`: a right-click on the picture, or the speed chip.
-    fn open_video_rate_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+    /// The menu chose an audio track: sent to the player, whose own snapshot is what the check
+    /// mark follows. A rejected selection keeps the picture and sound as they are. The track's
+    /// description is remembered so a same-media re-open can pick it again on the new host.
+    fn select_video_audio(&mut self, id: i64, cx: &mut Context<Self>) {
+        let name = self
+            .current_video_tracks()
+            .audio
+            .iter()
+            .find(|track| track.id == id)
+            .map(|track| track.name.clone());
+        if let Some(session) = self.video_session.as_mut() {
+            session.audio_pick = name;
+            session.restore_audio = None;
+        }
+        if let Some(player) = self.video_player() {
+            player.control(VideoCommand::SelectAudio(id));
+        }
+        self.close_video_rate_menu(cx);
+        self.touch_controls(cx);
+    }
+
+    /// The menu chose a subtitle track, or "Off" (`None`); remembered by description for a
+    /// same-media re-open.
+    fn select_video_subtitle(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
+        let pick = match id {
+            None => Some(SubtitlePick::Off),
+            Some(id) => self
+                .current_video_tracks()
+                .subtitles
+                .iter()
+                .find(|track| track.id == id)
+                .map(|track| SubtitlePick::Track(track.name.clone())),
+        };
+        if let Some(session) = self.video_session.as_mut() {
+            session.subtitle_pick = pick;
+            session.restore_subtitle = None;
+        }
+        if let Some(player) = self.video_player() {
+            player.control(VideoCommand::SelectSubtitle(id));
+        }
+        if let Some(view) = self.current_video_mut() {
+            // The engine confirms through `Tracks`; this only clears a stale notice.
+            view.track_error = None;
+        }
+        self.close_video_rate_menu(cx);
+        self.touch_controls(cx);
+    }
+
+    /// "Load subtitle…": Windows' file picker on a background thread, then the player attaches
+    /// what came back. Cancelling changes nothing; a file the engine refuses keeps the picture,
+    /// the sound and the subtitle that was showing, and says so over the picture.
+    fn load_video_subtitle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self
+            .video_session
+            .as_mut()
+            .filter(|s| s.player.is_some() && s.subtitle_picker.is_none())
+        else {
+            return;
+        };
+        session.next_picker_request += 1;
+        let scope = SubtitlePicker {
+            generation: session.generation,
+            path: session.path.clone(),
+            request: session.next_picker_request,
+        };
+        session.subtitle_picker = Some(scope.clone());
+        let request = crate::shell::PickRequest {
+            title: t!("preview.video_subtitle_load").into_owned(),
+            filter_name: t!("preview.video_subtitle_files").into_owned(),
+            patterns: "*.srt;*.ass;*.ssa".to_owned(),
+            folder: scope.path.parent().map(Path::to_path_buf),
+            target: crate::shell::PickTarget::SingleFile,
+        };
+        // Dismiss this menu before the native dialog deactivates its owner. Completion must not
+        // dismiss a menu opened later, or restore focus to a replaced session.
+        self.close_video_rate_menu(cx);
+        let shell = Arc::clone(&self.services.shell);
+        let owner = Self::owner_from(window);
+        let (tx, rx) = flume::bounded(1);
+        if let Err(error) = std::thread::Builder::new()
+            .name("ql-video-pick-subtitle".into())
+            .spawn(move || {
+                let _ = tx.send(shell.pick_file(&request, owner));
+            })
+        {
+            self.finish_video_subtitle_picker(&scope, Err(error.to_string()), cx);
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let picked = match rx.recv_async().await {
+                Ok(result) => result.map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            // A weak owner is intentional: releasing the tab also releases its picker scope.
+            let _ = this.update(cx, |this, cx| {
+                this.finish_video_subtitle_picker(&scope, picked, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_video_subtitle_picker(
+        &mut self,
+        scope: &SubtitlePicker,
+        picked: Result<Vec<PathBuf>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(test)]
+        {
+            self.video_controls.picker_completions += 1;
+        }
+        let Some(session) = self.video_session.as_mut().filter(|session| {
+            session.generation == scope.generation
+                && session.path == scope.path
+                && session.subtitle_picker.as_ref() == Some(scope)
+        }) else {
+            return;
+        };
+        session.subtitle_picker = None;
+        match picked {
+            Ok(paths) => {
+                if let Some(subtitle) = paths.into_iter().next() {
+                    // The attach selects the file; remembered so a re-open re-attaches it, and any
+                    // earlier explicit choice is superseded.
+                    session.attached_subtitles.push(subtitle.clone());
+                    session.subtitle_pick = None;
+                    session.restore_subtitle = None;
+                    if let Some(player) = session.player.as_ref() {
+                        player.control(VideoCommand::AttachSubtitle(subtitle));
+                    }
+                }
+            }
+            Err(reason) => {
+                log::info!(
+                    "the subtitle picker failed for {}: {reason}",
+                    scope.path.display()
+                );
+                if let Some(view) = self.video_view(&scope.path) {
+                    view.track_error = Some(reason);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn video_subtitle_picker_active(&self) -> bool {
+        self.quick_look
+            && self.video_session.as_ref().is_some_and(|session| {
+                session.subtitle_picker.as_ref().is_some_and(|scope| {
+                    scope.generation == session.generation
+                        && scope.path == session.path
+                        && self
+                            .preview
+                            .as_ref()
+                            .is_some_and(|preview| preview.path == scope.path)
+                })
+            })
+    }
+
+    /// Opens the video menu at `position`: a right-click on the picture, or the speed, subtitle or
+    /// audio chip.
+    fn open_video_rate_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.quick_look {
             return;
         }
@@ -2050,9 +2497,15 @@ impl Explorer {
         if view.state == VideoUiState::Unsupported {
             return;
         }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         self.video_controls.menu = Some(RateMenu {
             position,
             popup: crate::popup::Single::new(),
+            focus,
+            owner: window.window_handle(),
+            highlighted: None,
+            scroll: gpui::ScrollHandle::new(),
         });
         self.touch_controls(cx);
         cx.notify();
@@ -2061,9 +2514,18 @@ impl Explorer {
     /// Closes the speed menu; whether it was open. The controls then go a moment after the pointer
     /// leaves the card, as before the menu kept them.
     pub(super) fn close_video_rate_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.video_controls.menu.take().is_none() {
+        let Some(menu) = self.video_controls.menu.take() else {
             return false;
-        }
+        };
+        let focus = self.list_focus.clone();
+        let menu_focus = menu.focus.clone();
+        gpui::App::defer(cx, move |cx| {
+            let _ = menu.owner.update(cx, |_, window, cx| {
+                if menu_focus.is_focused(window) {
+                    window.focus(&focus, cx);
+                }
+            });
+        });
         if !self.video_controls.hovered {
             self.start_hide_countdown(cx);
         }
@@ -2080,6 +2542,57 @@ impl Explorer {
         if let Some(position_ms) = self.video_seek_target.take() {
             self.seek_video_to(position_ms, cx);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn load_video_subtitle_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.load_video_subtitle(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn video_picker_active_for_test(&self) -> bool {
+        self.video_subtitle_picker_active()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reopen_video_for_test(&mut self, cx: &mut Context<Self>) -> u64 {
+        let session = self.video_session.as_ref().expect("video session");
+        let generation = session.generation;
+        let path = session.path.clone();
+        self.stop_video_session(cx);
+        self.start_video_session(path, None, None, cx);
+        generation
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refresh_video_frame_size_for_test(&mut self, cx: &mut Context<Self>) {
+        self.refresh_video_frame_size(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn video_event_for_test(
+        &mut self,
+        generation: u64,
+        event: VideoEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.handle_video_event(generation, event, cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn video_menu_scroll_for_test(
+        &self,
+    ) -> Option<(usize, Option<usize>, Point<Pixels>)> {
+        let menu = self.video_controls.menu.as_ref()?;
+        Some((
+            self.video_menu_rows().len(),
+            menu.highlighted,
+            menu.scroll.offset(),
+        ))
     }
 
     /// Tests: the player for the item on screen has started, so commands reach it.
@@ -2315,6 +2828,8 @@ impl Explorer {
                 LookMode::Theater
             }
         };
+        self.screen = (window.viewport_size(), window.scale_factor());
+        self.refresh_video_frame_size(cx);
         cx.notify();
     }
 
@@ -2345,12 +2860,23 @@ impl Explorer {
                 };
             }
         }
+        self.screen = (window.viewport_size(), window.scale_factor());
+        self.refresh_video_frame_size(cx);
         cx.notify();
     }
 
     /// Esc in an immersive mode: out of fullscreen to where it started, out of theater to the
     /// normal card. False at the normal card (Esc goes on to close Quick Look).
     pub(super) fn unwind_look_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let unwound = self.unwind_look_mode_inner(window, cx);
+        if unwound {
+            self.screen = (window.viewport_size(), window.scale_factor());
+            self.refresh_video_frame_size(cx);
+        }
+        unwound
+    }
+
+    fn unwind_look_mode_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.look_mode {
             _ if !self.quick_look => false,
             LookMode::Fullscreen { from_theater } => {
@@ -4215,14 +4741,40 @@ impl Explorer {
             // The bar is dragged on the stage (see `controls_drag_on_stage`).
             stage = self.controls_drag_on_stage(stage, cx);
         }
+        // A subtitle the engine refused: a strip over the picture, above it in draw order, that
+        // takes no pointer (the click that plays or pauses still reaches the picture).
+        if view.track_error.is_some() {
+            stage = stage.child(
+                div()
+                    .debug_selector(|| "ql-video-subtitle-notice".into())
+                    .absolute()
+                    .top(theme::s_8())
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .max_w(crate::theme::scaled_px(420.))
+                            .px(theme::s_12())
+                            .py(theme::s_6())
+                            .rounded(theme::r_8())
+                            .bg(theme::alpha(theme::overlay(), 0.94))
+                            .shadow(theme::elev_2())
+                            .text_size(theme::fs_12())
+                            .text_color(theme::text())
+                            .child(t!("preview.video_subtitle_failed").into_owned()),
+                    ),
+            );
+        }
         stage
             .cursor_pointer()
             // A right-click on the picture offers the speeds; the bar keeps its own presses (it
             // occludes), so this is the picture, portrait or not.
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                    this.open_video_rate_menu(e.position, cx);
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    this.open_video_rate_menu(e.position, window, cx);
                     cx.stop_propagation();
                 }),
             )
@@ -4275,10 +4827,10 @@ impl Explorer {
         menu.popup.ensure(
             || crate::popup::Anchor::At(at.0, at.1),
             |this: &mut Self| this.video_controls.menu.as_mut().map(|m| &mut m.popup),
-            |this, _, _, cx| {
+            |this, max_h, window, cx| {
                 Some(
                     gpui::AnimationExt::with_animation(
-                        this.video_rate_menu_panel(cx),
+                        this.video_menu_panel(max_h, window, cx),
                         "ql-video-rate-menu-appear",
                         crate::motion::menu_enter(),
                         crate::motion::fade_in,
@@ -4298,6 +4850,38 @@ impl Explorer {
             anchored().position(point(px(0.), px(0.))).child(
                 div()
                     .id("ql-video-rate-menu-scrim")
+                    .key_context("ContextMenu")
+                    .track_focus(&self.video_controls.menu.as_ref()?.focus)
+                    .on_action(cx.listener(|this, _: &super::menu::MenuUp, _, cx| {
+                        this.move_video_menu_highlight(false, false, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::menu::MenuDown, _, cx| {
+                        this.move_video_menu_highlight(true, false, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::menu::MenuHome, _, cx| {
+                        this.move_video_menu_highlight(false, true, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::menu::MenuEnd, _, cx| {
+                        this.move_video_menu_highlight(true, true, cx);
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &super::menu::MenuConfirm, window, cx| {
+                            let action = this
+                                .video_controls
+                                .menu
+                                .as_ref()
+                                .and_then(|menu| menu.highlighted)
+                                .and_then(|ix| {
+                                    this.video_menu_rows().get(ix).map(|row| row.action)
+                                });
+                            if let Some(action) = action {
+                                this.run_video_menu_action(action, window, cx);
+                            }
+                        }),
+                    )
+                    .on_action(cx.listener(|this, _: &super::menu::MenuDismiss, _, cx| {
+                        this.close_video_rate_menu(cx);
+                    }))
                     .w(viewport.width)
                     .h(viewport.height)
                     .occlude()
@@ -4321,64 +4905,196 @@ impl Explorer {
         Some(scrim.into_any_element())
     }
 
-    /// The rows of the speed menu: `0.5×` to `2×`, the one playing checked.
-    fn video_rate_menu_panel(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let rate = self.current_video_rate();
-        let owner = self
-            .video_controls
-            .menu
-            .as_ref()
-            .and_then(|menu| menu.popup.owner());
-        let mut panel = div()
+    /// The menu's rows: the speeds, then the audio tracks, then the subtitles with Off and
+    /// "Load subtitle…". Every check mark and every "Off" follows the engine's own snapshot; the
+    /// rows are only how a choice is asked for.
+    fn video_menu_panel(
+        &self,
+        max_h: Pixels,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let Some(menu) = self.video_controls.menu.as_ref() else {
+            // The menu was closed between the popup's frame and this render.
+            return div().id("ql-video-rate-menu");
+        };
+        let tracks = self.current_video_tracks();
+        let mut rows: Vec<AnyElement> = self
+            .video_menu_rows()
+            .into_iter()
+            .enumerate()
+            .map(|(ix, row)| {
+                let heading = if ix == RATE_PRESETS.len() && !tracks.audio.is_empty() {
+                    Some(t!("preview.video_audio_track").into_owned())
+                } else if ix == RATE_PRESETS.len() + tracks.audio.len() {
+                    Some(t!("preview.video_subtitle_track").into_owned())
+                } else {
+                    None
+                };
+                div()
+                    .flex_none()
+                    .when_some(heading, |d, heading| {
+                        d.child(menu_separator()).child(menu_heading(heading))
+                    })
+                    .child(self.video_menu_row(ix, row, cx))
+                    .into_any_element()
+            })
+            .collect();
+        // As in the Explorer menu, each scrolling child is one selectable row; section labels
+        // travel with their first row. Off and Load stay visible in the fixed footer.
+        let footer = rows.split_off(rows.len() - 2);
+        div()
             .id("ql-video-rate-menu")
+            .debug_selector(|| "ql-video-rate-menu".into())
             .role(gpui::Role::Menu)
             .occlude()
-            .min_w(crate::theme::scaled_px(160.))
+            .min_w(theme::scaled_px(160.))
+            .max_w(theme::scaled_px(420.))
+            .max_h(max_h)
+            .flex()
+            .flex_col()
             .py(theme::s_4())
             .rounded(theme::r_12())
             .bg(theme::overlay())
             .shadow(theme::elev_menu())
             .ui_font()
             .text_size(theme::fs_14())
-            .text_color(theme::text());
-        for (ix, preset) in RATE_PRESETS.into_iter().enumerate() {
-            let number = format_speed(preset);
-            let label: SharedString = format_rate(preset).into();
-            let checked = (rate - preset).abs() < RATE_EPS;
-            panel = panel.child(
+            .text_color(theme::text())
+            .child(
                 div()
-                    .id(("ql-video-rate", ix))
-                    .debug_selector(move || format!("ql-video-rate-{number}"))
-                    .a11y_menu_item(label.clone(), true, checked, false)
-                    .h(theme::h_ctl_sm() + theme::s_4())
-                    .mx(theme::s_4())
-                    .px(theme::s_8())
-                    .flex()
-                    .items_center()
-                    .gap(theme::s_8())
-                    .rounded(theme::r_8())
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::wash()))
-                    .on_click(crate::popup::listener_in(
-                        owner,
-                        cx,
-                        move |this, _: &ClickEvent, _, cx| this.set_video_rate(preset, cx),
-                    ))
-                    .child(
-                        div()
-                            .size(theme::icon())
-                            .flex_none()
-                            .children(checked.then(|| {
-                                gpui::svg()
-                                    .path(crate::assets::Icon::Check.path())
-                                    .size(theme::icon())
-                                    .text_color(theme::text_muted())
-                            })),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().child(label)),
-            );
+                    .id("ql-video-menu-rows")
+                    .debug_selector(|| "ql-video-menu-rows".into())
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&menu.scroll)
+                    .children(rows),
+            )
+            .child(div().flex_none().children(footer))
+    }
+
+    fn video_menu_rows(&self) -> Vec<VideoMenuRow> {
+        let rate = self.current_video_rate();
+        let tracks = self.current_video_tracks();
+        let mut rows: Vec<_> = RATE_PRESETS
+            .into_iter()
+            .map(|preset| VideoMenuRow {
+                action: VideoMenuAction::Rate(preset),
+                label: format_rate(preset).into(),
+                selector: format!("ql-video-rate-{}", format_speed(preset)),
+                checked: (rate - preset).abs() < RATE_EPS,
+            })
+            .collect();
+        rows.extend(tracks.audio.iter().map(|track| VideoMenuRow {
+            action: VideoMenuAction::Audio(track.id),
+            label: track.name.clone().into(),
+            selector: format!("ql-video-audio-{}", track.id),
+            checked: track.selected,
+        }));
+        rows.extend(tracks.subtitles.iter().map(|track| VideoMenuRow {
+            action: VideoMenuAction::Subtitle(Some(track.id)),
+            label: track.name.clone().into(),
+            selector: format!("ql-video-subtitle-{}", track.id),
+            checked: track.selected,
+        }));
+        rows.push(VideoMenuRow {
+            action: VideoMenuAction::Subtitle(None),
+            label: t!("preview.video_subtitle_off").into_owned().into(),
+            selector: "ql-video-subtitle-off".into(),
+            checked: tracks.selected_subtitle().is_none(),
+        });
+        rows.push(VideoMenuRow {
+            action: VideoMenuAction::LoadSubtitle,
+            label: t!("preview.video_subtitle_load").into_owned().into(),
+            selector: "ql-video-subtitle-load".into(),
+            checked: false,
+        });
+        rows
+    }
+
+    fn move_video_menu_highlight(&mut self, forward: bool, edge: bool, cx: &mut Context<Self>) {
+        let len = self.video_menu_rows().len();
+        let Some(menu) = self.video_controls.menu.as_mut() else {
+            return;
+        };
+        let ix = match (edge, forward, menu.highlighted.filter(|ix| *ix < len)) {
+            (true, true, _) | (_, false, None) => len - 1,
+            (true, false, _) | (_, true, None) => 0,
+            (_, true, Some(ix)) => (ix + 1) % len,
+            (_, false, Some(ix)) => (ix + len - 1) % len,
+        };
+        menu.highlighted = Some(ix);
+        if ix < len - 2 {
+            menu.scroll.scroll_to_item(ix);
         }
-        panel
+        cx.notify();
+    }
+
+    fn run_video_menu_action(
+        &mut self,
+        action: VideoMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            VideoMenuAction::Rate(rate) => self.set_video_rate(rate, cx),
+            VideoMenuAction::Audio(id) => self.select_video_audio(id, cx),
+            VideoMenuAction::Subtitle(id) => self.select_video_subtitle(id, cx),
+            VideoMenuAction::LoadSubtitle => self.load_video_subtitle(window, cx),
+        }
+    }
+
+    fn video_menu_row(&self, ix: usize, row: VideoMenuRow, cx: &mut Context<Self>) -> AnyElement {
+        let Some(menu) = self.video_controls.menu.as_ref() else {
+            return div().into_any_element();
+        };
+        let VideoMenuRow {
+            action,
+            label,
+            selector,
+            checked,
+        } = row;
+        div()
+            .id(("ql-video-menu-row", ix))
+            .debug_selector(move || selector)
+            .a11y_menu_item(label.clone(), true, checked, false)
+            .h(theme::h_ctl_sm() + theme::s_4())
+            .mx(theme::s_4())
+            .px(theme::s_8())
+            .flex()
+            .items_center()
+            .gap(theme::s_8())
+            .rounded(theme::r_8())
+            .cursor_pointer()
+            .when(menu.highlighted == Some(ix), |d| d.bg(theme::wash()))
+            .hover(|s| s.bg(theme::wash()))
+            .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                if let Some(menu) = this.video_controls.menu.as_mut()
+                    && menu.highlighted != Some(ix)
+                {
+                    menu.highlighted = Some(ix);
+                    cx.notify();
+                }
+            }))
+            .on_click(crate::popup::listener_in(
+                menu.popup.owner(),
+                cx,
+                move |this, _: &ClickEvent, window, cx| {
+                    this.run_video_menu_action(action, window, cx);
+                },
+            ))
+            .child(
+                div()
+                    .size(theme::icon())
+                    .flex_none()
+                    .children(checked.then(|| {
+                        gpui::svg()
+                            .path(crate::assets::Icon::Check.path())
+                            .size(theme::icon())
+                            .text_color(theme::text_muted())
+                    })),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .into_any_element()
     }
 
     // ───────────────────── Video controls: fading and dragging ─────────────────────
@@ -4587,13 +5303,17 @@ impl Explorer {
                         .tooltip(super::tooltip(rate_tip))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                                this.open_video_rate_menu(e.position, cx);
+                            cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                                this.open_video_rate_menu(e.position, window, cx);
                                 cx.stop_propagation();
                             }),
                         )
                         .child(format_rate(view.rate)),
                 )
+                // Subtitles: the chip says whether the engine has one selected, and opens the
+                // menu that chooses one, turns them off or loads a file. Always there for a video
+                // that plays: it is where the feature is found.
+                .child(Self::video_subtitle_chip(view, cx))
                 // The two ways out of the card: the whole window, then the whole screen.
                 .child(super::ghost_button(
                     "ql-video-theater",
@@ -4620,6 +5340,36 @@ impl Explorer {
         } else {
             bar.into_any_element()
         }
+    }
+
+    /// The subtitle chip: "CC", emphasized while the engine has a subtitle selected. A click opens
+    /// the same menu as a right-click on the picture.
+    fn video_subtitle_chip(view: &VideoView, cx: &mut Context<Self>) -> AnyElement {
+        let on = view.tracks.selected_subtitle().is_some();
+        let tip: SharedString = t!("preview.video_subtitle_chip").into_owned().into();
+        div()
+            .id("ql-video-subtitle-chip")
+            .debug_selector(|| "ql-video-subtitle-chip".into())
+            .a11y_button(tip.clone())
+            .h(theme::h_ctl_sm())
+            .px(theme::s_6())
+            .flex()
+            .flex_none()
+            .items_center()
+            .rounded(theme::R_FULL)
+            .cursor_pointer()
+            .when(on, |el| el.text_color(theme::signal()).bg(theme::wash()))
+            .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
+            .tooltip(super::tooltip(tip))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    this.open_video_rate_menu(e.position, window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child("CC")
+            .into_any_element()
     }
 
     /// The speaker: always in the bar, click to silence or come back, the wheel turning the volume
@@ -5561,8 +6311,8 @@ fn video_controls_size() -> gpui::Size<Pixels> {
     gpui::size(
         theme::s_2() * 2.
             + theme::h_ctl() * 4.
-            + crate::theme::scaled_px(38. + 200. + 38. + 56.)
-            + theme::s_2() * 7.,
+            + crate::theme::scaled_px(38. + 200. + 38. + 56. + 30.)
+            + theme::s_2() * 8.,
         theme::h_ctl() + theme::s_4(),
     )
 }

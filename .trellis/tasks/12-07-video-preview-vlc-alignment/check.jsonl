@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "Native test isolation and baseline failure handling"}
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Regression contracts for preview state and teardown"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "IPC and derived-state consistency"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/libvlc-embedding.md", "reason": "Verify claims against pinned stable APIs and license evidence"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/arke-distribution.md", "reason": "Verify complete runtime delivery rather than installer-only changes"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/rendering-4k60.md", "reason": "Reject metadata-only or headless-only performance claims"}

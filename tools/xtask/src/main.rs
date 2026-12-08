@@ -915,11 +915,12 @@ fn main() -> ExitCode {
         }
         Some("i18n") => i18n::run(&root(), rest),
         Some("licenses") => cmd_licenses(),
+        Some("vlc-payload") => cmd_vlc_payload(rest),
         Some("build") => cmd_build(rest).map(|_| ()),
         Some("publish") => cmd_publish(rest),
         Some("sign-check") => cmd_sign_check(),
         _ => Err(anyhow!(
-            "usage: cargo xtask <change|status|version|release-version|i18n|licenses|build|publish|sign-check> ..."
+            "usage: cargo xtask <change|status|version|release-version|i18n|licenses|vlc-payload|build|publish|sign-check> ..."
         )),
     };
     match result {
@@ -931,7 +932,71 @@ fn main() -> ExitCode {
     }
 }
 
+fn validate_vlc_inputs(runtime: &Path) -> Result<()> {
+    for name in ["libvlc.dll", "libvlccore.dll", "COPYING.txt"] {
+        let path = runtime.join(name);
+        let meta = std::fs::symlink_metadata(&path).with_context(|| {
+            format!(
+                "required video runtime input is missing: {}",
+                path.display()
+            )
+        })?;
+        ensure!(
+            meta.is_file() && meta.len() > 0,
+            "required video runtime input is not a nonempty regular file: {}",
+            path.display()
+        );
+    }
+    ensure!(
+        runtime.join("plugins").is_dir(),
+        "the video runtime has no plugins directory"
+    );
+    Ok(())
+}
+
+fn validate_vlc_pe(bytes: &[u8], arch: &str) -> Result<()> {
+    let machine = match arch {
+        "x64" => 0x8664_u16,
+        "arm64" => 0xaa64,
+        _ => bail!("unsupported video runtime architecture: {arch}"),
+    };
+    ensure!(
+        bytes.get(..2) == Some(b"MZ"),
+        "runtime DLL has no DOS header"
+    );
+    let offset = bytes
+        .get(60..64)
+        .context("runtime DLL has a truncated DOS header")?;
+    let at = u32::from_le_bytes(offset.try_into()?) as usize;
+    let end = at
+        .checked_add(26)
+        .context("runtime DLL PE offset overflows")?;
+    let header = bytes
+        .get(at..end)
+        .context("runtime DLL has a truncated PE header")?;
+    ensure!(&header[..4] == b"PE\0\0", "runtime DLL has no PE signature");
+    let actual = u16::from_le_bytes(header[4..6].try_into()?);
+    ensure!(
+        actual == machine,
+        "runtime DLL machine {actual:#06x} does not match {arch}"
+    );
+    let characteristics = u16::from_le_bytes(header[22..24].try_into()?);
+    ensure!(
+        characteristics & 0x2000 != 0,
+        "runtime file is not a PE DLL"
+    );
+    ensure!(
+        u16::from_le_bytes(header[24..26].try_into()?) == 0x20b,
+        "runtime DLL is not PE32+"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
+#[allow(
+    clippy::items_after_test_module,
+    reason = "release-tool tests sit next to the changeset helpers they cover; the video payload section follows"
+)]
 #[allow(clippy::unwrap_used, reason = "a failing test should stop right there")]
 mod tests {
     use super::*;
@@ -1059,6 +1124,61 @@ mod tests {
     }
 
     #[test]
+    fn runtime_input_requires_both_libraries_and_notices() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "arke-payload-input-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(dir.join("plugins")).unwrap();
+        for name in ["libvlc.dll", "libvlccore.dll", "COPYING.txt"] {
+            assert!(
+                validate_vlc_inputs(&dir).is_err(),
+                "missing {name} must fail"
+            );
+            std::fs::write(dir.join(name), b"").unwrap();
+            assert!(validate_vlc_inputs(&dir).is_err(), "empty {name} must fail");
+            std::fs::write(dir.join(name), b"fixture").unwrap();
+        }
+        assert!(validate_vlc_inputs(&dir).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn runtime_pe_architecture_comes_from_bytes_not_the_argument() {
+        let mut pe = vec![0_u8; 256];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[60..64].copy_from_slice(&64_u32.to_le_bytes());
+        pe[64..68].copy_from_slice(b"PE\0\0");
+        pe[68..70].copy_from_slice(&0x8664_u16.to_le_bytes());
+        pe[86..88].copy_from_slice(&0x2000_u16.to_le_bytes());
+        pe[88..90].copy_from_slice(&0x20b_u16.to_le_bytes());
+        assert!(validate_vlc_pe(&pe, "x64").is_ok());
+        assert!(validate_vlc_pe(&pe, "arm64").is_err());
+        pe[68..70].copy_from_slice(&0xaa64_u16.to_le_bytes());
+        assert!(validate_vlc_pe(&pe, "arm64").is_ok());
+        assert!(validate_vlc_pe(&pe, "x64").is_err());
+        assert!(validate_vlc_pe(&pe, "unknown").is_err());
+        pe[86..88].copy_from_slice(&0_u16.to_le_bytes());
+        assert!(validate_vlc_pe(&pe, "arm64").is_err());
+    }
+
+    #[test]
+    fn truncated_or_malformed_runtime_pe_headers_fail_without_panicking() {
+        for length in 0..128 {
+            assert!(validate_vlc_pe(&vec![0; length], "x64").is_err());
+        }
+        let mut pe = vec![0_u8; 128];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[60..64].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(validate_vlc_pe(&pe, "x64").is_err());
+    }
+
+    #[test]
     fn notes_have_an_asset_per_language() {
         assert_eq!(notes_asset("0.9.0", "en"), "arke-0.9.0-notes.md");
         assert_eq!(
@@ -1070,4 +1190,265 @@ mod tests {
             "file:arke-0.9.0.exe version:0.9.0"
         );
     }
+}
+
+// ───────────────────────── the private video runtime ─────────────────────────
+
+/// Plugin folders the video engine never opens for local Quick Look playback. Everything else is
+/// kept; the trimmed tree is then played against the fixture matrix before it ships, because a
+/// missing module shows up as a codec failure, not as a size win.
+///
+/// `video_filter` is deliberately NOT skipped: its `libblend` module is what composites a subpicture
+/// (any subtitle, embedded or external) over the picture. Without it the video plays and the
+/// subtitle track is selected, but nothing is drawn — a silent failure, found by comparing a frame
+/// with the full runtime.
+const VLC_SKIPPED_DIRS: &[&str] = &[
+    "access_output",
+    "control",
+    "gui",
+    "keystore",
+    "logger",
+    "lua",
+    "meta_engine",
+    "mux",
+    "services_discovery",
+    "stream_extractor",
+    "stream_out",
+    "video_splitter",
+    "visualization",
+];
+
+/// Plugins that are encoders, network protocols, or features outside Quick Look's scope. Several
+/// are GPL-only; none is needed to decode, render subtitles or play audio for a local file.
+const VLC_SKIPPED_PLUGINS: &[&str] = &[
+    // Subtitle composition needs the blend filter; these are visual effects instead.
+    "libadjust_plugin.dll",
+    "libalphamask_plugin.dll",
+    "libanaglyph_plugin.dll",
+    "libantiflicker_plugin.dll",
+    "libball_plugin.dll",
+    "libblendbench_plugin.dll",
+    "libbluescreen_plugin.dll",
+    "libcanvas_plugin.dll",
+    "libcolorthres_plugin.dll",
+    "libdeinterlace_plugin.dll",
+    "libedgedetection_plugin.dll",
+    "liberase_plugin.dll",
+    "libextract_plugin.dll",
+    "libfps_plugin.dll",
+    "libfreeze_plugin.dll",
+    "libgaussianblur_plugin.dll",
+    "libgradfun_plugin.dll",
+    "libgradient_plugin.dll",
+    "libgrain_plugin.dll",
+    "libhqdn3d_plugin.dll",
+    "libinvert_plugin.dll",
+    "libmagnify_plugin.dll",
+    "libmirror_plugin.dll",
+    "libmotionblur_plugin.dll",
+    "libmotiondetect_plugin.dll",
+    "liboldmovie_plugin.dll",
+    "libposterize_plugin.dll",
+    "libpostproc_plugin.dll",
+    "libpsychedelic_plugin.dll",
+    "libpuzzle_plugin.dll",
+    "libripple_plugin.dll",
+    // librotate/libtransform are NOT skipped: the 3.0.24 video output inserts them to apply a
+    // stream's display matrix (rotation); without them such files renegotiate forever and never
+    // produce a picture through vmem.
+    "libscale_plugin.dll",
+    "libscene_plugin.dll",
+    "libsepia_plugin.dll",
+    "libsharpen_plugin.dll",
+    "libvhs_plugin.dll",
+    "libaom_plugin.dll",
+    "libbluray_plugin.dll",
+    "libcdg_plugin.dll",
+    "libdsm_plugin.dll",
+    "libdvdnav_plugin.dll",
+    "libdvdread_plugin.dll",
+    "libfluidsynth_plugin.dll",
+    "libgoom_plugin.dll",
+    "libkate_plugin.dll",
+    "liblive555_plugin.dll",
+    "libmicrodns_plugin.dll",
+    "libnfs_plugin.dll",
+    "libopencv_plugin.dll",
+    "libprojectm_plugin.dll",
+    "librist_plugin.dll",
+    "libshout_plugin.dll",
+    "libskins2_plugin.dll",
+    "libsmb_plugin.dll",
+    "libsrt_plugin.dll",
+    "libtheora_plugin.dll",
+    "libtwolame_plugin.dll",
+    "libupnp_plugin.dll",
+    "libvnc_plugin.dll",
+    "libx26410b_plugin.dll",
+    "libx264_plugin.dll",
+    "libx265_plugin.dll",
+    "libzvbi_plugin.dll",
+];
+
+/// `cargo xtask vlc-payload --runtime <extracted vlc> [--arch x64|arm64] [--version <libvlc>]
+/// [--out <dir>]`: writes the embedded payload (`payload.zip`, with `manifest.json` first) that
+/// ships inside Arke's executable for one architecture.
+///
+/// The input is a runtime whose upstream archive was verified by hand (the SHA-256 of
+/// `vlc-<version>-win<arch>.7z` from `download.videolan.org`); nothing is downloaded here.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one inventory pass: validate, measure, manifest, zip and inventory in order"
+)]
+fn cmd_vlc_payload(args: &[String]) -> Result<()> {
+    let runtime = args
+        .windows(2)
+        .find(|w| w[0] == "--runtime")
+        .map(|w| PathBuf::from(&w[1]))
+        .context("--runtime <extracted vlc directory> is required")?;
+    let version = args
+        .windows(2)
+        .find(|w| w[0] == "--version")
+        .map_or_else(|| "3.0.24 Vetinari".to_string(), |w| w[1].clone());
+    let arch = args
+        .windows(2)
+        .find(|w| w[0] == "--arch")
+        .map_or_else(|| "x64".to_string(), |w| w[1].clone());
+    if arch != "x64" && arch != "arm64" {
+        bail!("--arch must be x64 or arm64");
+    }
+    ensure!(
+        version == "3.0.24 Vetinari",
+        "the video runtime is pinned to 3.0.24 Vetinari"
+    );
+    validate_vlc_inputs(&runtime)?;
+    let out = args.windows(2).find(|w| w[0] == "--out").map_or_else(
+        || root().join("crates/app/assets/vlc").join(&arch),
+        |w| PathBuf::from(&w[1]),
+    );
+    std::fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
+
+    // What goes in: the two libraries, the runtime's own notices, and the plugin folders above.
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    for name in [
+        "libvlc.dll",
+        "libvlccore.dll",
+        "COPYING.txt",
+        "AUTHORS.txt",
+        "NEWS.txt",
+        "THANKS.txt",
+    ] {
+        let path = runtime.join(name);
+        if path.is_file() {
+            files.push((name.to_string(), path));
+        }
+    }
+    for entry in std::fs::read_dir(runtime.join("plugins"))? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let folder = entry.file_name().to_string_lossy().into_owned();
+        if VLC_SKIPPED_DIRS.contains(&folder.as_str()) {
+            continue;
+        }
+        for plugin in std::fs::read_dir(entry.path())? {
+            let plugin = plugin?;
+            let name = plugin.file_name().to_string_lossy().into_owned();
+            let is_dll = plugin
+                .path()
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"));
+            if !is_dll || VLC_SKIPPED_PLUGINS.contains(&name.as_str()) {
+                continue;
+            }
+            files.push((format!("plugins/{folder}/{name}"), plugin.path()));
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    // The manifest: version, architecture, provenance, the native licenses, and each file's size
+    // and hash. Both the application and this tool derive the cache identity from it.
+    let mut manifest_files = Vec::new();
+    let mut total: u64 = 0;
+    let mut rows: Vec<(String, Vec<u8>, u64, String)> = Vec::new();
+    for (relative, path) in &files {
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        if path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"))
+        {
+            validate_vlc_pe(&bytes, &arch)
+                .with_context(|| format!("checking {}", path.display()))?;
+        }
+        let size = bytes.len() as u64;
+        total = total
+            .checked_add(size)
+            .context("the runtime inventory is too large")?;
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        manifest_files.push(serde_json::json!({
+            "path": relative,
+            "size": size,
+            "sha256": hash,
+        }));
+        rows.push((relative.clone(), bytes, size, hash));
+    }
+    let manifest = serde_json::json!({
+        "version": version,
+        "arch": arch,
+        "source": format!(
+            "VideoLAN VLC {version} official Windows {arch} build (download.videolan.org/pub/videolan/vlc/3.0.24/win{}/)",
+            if arch == "arm64" { "arm64" } else { "64" }
+        ),
+        "licenses": [
+            {"component": "VLC core (libvlc, libvlccore)", "license": "LGPL-2.1-or-later",
+             "notice": "source: https://download.videolan.org/pub/videolan/vlc/3.0.24/; the COPYING.txt in this payload is the GPLv2 text, not the LGPL text"},
+            {"component": "VLC plugins (demux, codec wrappers, audio/video output, text renderer)",
+             "license": "mixed, audit pending: some modules and their linked dependencies are GPL-2.0-or-later (e.g. FAAD2 via libfaad_plugin)",
+             "notice": "exact component/source/build audit is a distribution gate; see THIRD_PARTY_NOTICES.md"},
+            {"component": "FFmpeg libavcodec/libavformat/libavutil", "license": "as compiled into the VLC 3.0.24 plugins (audit pending)",
+             "notice": "source: https://ffmpeg.org/download.html"},
+            {"component": "libass", "license": "ISC", "notice": "styled subtitle rendering"},
+            {"component": "FreeType", "license": "FreeType License (BSD-style)",
+             "notice": "text renderer and attached fonts"},
+            {"component": "fribidi, harfbuzz, fontconfig, freetype dependencies",
+             "license": "as compiled into the VLC 3.0.24 Windows build (audit pending)",
+             "notice": "shipped as part of the VLC 3.0.24 Windows build"}
+        ],
+        "files": manifest_files,
+    });
+    let manifest_text = serde_json::to_string_pretty(&manifest)?;
+
+    let zip_path = out.join("payload.zip");
+    {
+        use std::io::Write as _;
+        use zip::write::SimpleFileOptions;
+        let file = std::fs::File::create(&zip_path)
+            .with_context(|| format!("creating {}", zip_path.display()))?;
+        let mut zip = zip::ZipWriter::new(file);
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("manifest.json", options)?;
+        zip.write_all(manifest_text.as_bytes())?;
+        for (relative, bytes, _, _) in &rows {
+            zip.start_file(relative.clone(), options)?;
+            zip.write_all(bytes)?;
+        }
+        zip.finish()?;
+    }
+    let payload_len = std::fs::metadata(&zip_path)?.len();
+    let (payload_hash, _) = write_sha256(&zip_path)?;
+    let mut inventory = String::new();
+    for (relative, _, size, hash) in &rows {
+        let _ = writeln!(inventory, "{hash}  {size:>10}  {relative}");
+    }
+    std::fs::write(out.join("inventory.txt"), &inventory)?;
+    println!(
+        "{}: {} files, {:.1} MB extracted, {:.1} MB payload (SHA-256 {payload_hash})",
+        zip_path.display(),
+        rows.len(),
+        total as f64 / (1024.0 * 1024.0),
+        payload_len as f64 / (1024.0 * 1024.0),
+    );
+    Ok(())
 }

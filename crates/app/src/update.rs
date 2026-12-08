@@ -543,6 +543,25 @@ pub(crate) fn download_to(
     Ok(target)
 }
 
+/// Set while the running exe is being replaced: a video host must not launch from an exe that is
+/// mid-swap, and playback starts again after the restart.
+static REPLACING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the exe is being replaced right now.
+pub(crate) fn is_replacing() -> bool {
+    REPLACING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Marks the replacement window; cleared by the caller on failure (a successful replacement ends
+/// with a quit or an installer restart).
+pub(crate) fn begin_replacing() {
+    REPLACING.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn end_replacing() {
+    REPLACING.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Replace the running exe (background thread): `arke.exe` -> `arke.exe.old`, the new one becomes
 /// `arke.exe`. Returns the new exe's path.
 pub(crate) fn install(new_exe: &Path) -> Result<PathBuf, UpdateError> {
@@ -551,7 +570,13 @@ pub(crate) fn install(new_exe: &Path) -> Result<PathBuf, UpdateError> {
         return Ok(new_exe.to_path_buf());
     }
     let me = std::env::current_exe()?;
-    swap_in(new_exe, &me)?;
+    // Only the swap window itself is gated: no new video host may launch from an exe that is being
+    // renamed underneath it. The gate never outlives the swap, so a failed or finished swap can't
+    // leave the process refusing video.
+    begin_replacing();
+    let swapped = swap_in(new_exe, &me);
+    end_replacing();
+    swapped?;
     Ok(me)
 }
 

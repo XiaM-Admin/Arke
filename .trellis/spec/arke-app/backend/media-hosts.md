@@ -1,9 +1,60 @@
 # Out-of-Process Media Hosts & Player Contracts
 
 > Executable contracts for features that play or decode media in a separate process
-> (`thumb_host.rs`, `video_host.rs` + `win_video.rs`) and hand results to the UI through the
-> `Shell` trait. Learned from the Quick Look video preview task
-> (`.trellis/tasks/11-30-quick-look-video-preview/`).
+> (`thumb_host.rs`, `video_host.rs` + `vlc.rs`) and hand results to the UI through the `Shell`
+> trait. Learned from the Quick Look video preview task
+> (`.trellis/tasks/11-30-quick-look-video-preview/`) and rewritten for the libVLC engine
+> (`.trellis/tasks/12-07-video-vlc-*`).
+>
+> **Video plays through libVLC 3.0.24, not Media Foundation.** The engine is a private runtime the
+> application unpacks from its own executable (`vlc_runtime.rs`). Its picture goes into the shared
+> frame ring from libVLC's *own* output thread through the stable `vmem` callbacks (`vlc.rs`), so
+> subtitles are composited by the engine and there is exactly one CPU copy on the way to the UI.
+
+## Repaired contracts — 2026-12-08 (supersede contradictory text below)
+
+The independent audit's failures are repaired in code; the sections further down still contain the
+old (wrong) descriptions and must be read through these invariants:
+
+- **Geometry:** `vmem_setup` declares the selected track's visible size; pitch/lines are padded
+  separately and validated with checked byte capacity. `Ready` carries the source's visible size;
+  the shared slot carries the stage-fitted size. Callback display counts, successful publications
+  and the sampled playback position are separate counters (the position is not a frame PTS).
+- **Frame ring:** per-slot CAS leases (`SLOT_FREE/WRITING/READING`) with per-picture layout and
+  generation; a reader releases only after its copy; a slow reader blocks only the other slot;
+  wakeups are one-outstanding CAS notifications acknowledged by the reader. `vmem_lock` always
+  returns valid aligned backing (owned discard buffer while stopping or when both slots are held).
+- **Lifecycle:** `Player` owns instance/media/player once and releases each once (partial
+  construction included); only attached events are detached; callback state and buffers live
+  through synchronous `player_stop` AND `player_release`. A picture track reaching 5 s of playback
+  position with zero output callbacks is a session error ("produced no picture"), not a silent
+  poster.
+- **Runtime identity:** the app sends the prepared runtime's `libvlc.dll` SHA-256 (or
+  `user-supplied`) plus the pinned version in `Open`; the host hashes the configured directory's
+  DLL before opening media and the engine compares the loaded version prefix. A user-supplied
+  runtime is hashed but never loaded in Arke's process. `prepare()` caches success only: a failed
+  attempt retries on the next open (mutex-serialized, success published once).
+- **Runtime cache:** the payload is validated (paths, budgets, inventory, entry types) before any
+  write; publication is a handle rename that cannot replace an existing identity; a damaged or
+  unexpected cache is retained with a controlled error; only the exact legacy top-level
+  `inuse-<pid>.lock` with a dead pid is migrated; markers otherwise live outside the tree.
+- **Subtitles:** adjacent sidecars are offered only after playback started and the embedded
+  streams have settled; the confirmation baseline is taken at attach time. A user
+  Select/Attach/Off cancels an unconfirmed attach, so late growth can never override it.
+- **Same-media re-open (stage grew):** any growth that needs more pixels re-opens (smaller stages
+  wait); the new host resumes at the exact picture (near-EOF included), restores pause, re-attaches
+  user-loaded subtitle files, applies an explicit Off, and re-selects audio/subtitle tracks by
+  description (never raw ids).
+- **Update quiescence:** while an update is being applied, `update::is_replacing()` blocks new
+  video hosts; a failed apply reopens the gate.
+- **Loader:** `LOAD_WITH_ALTERED_SEARCH_PATH`, process isolation and the environment variables are
+  hardening, not proof of private dependency search; constraining DLL/plugin search further and
+  native dependency audits remain open items (see the runtime task).
+
+Native evidence for these invariants: `12-07-video-vlc-rendering-proof/evidence/remediation-20261208.md`
+and the v4 host driver results. Existing keyboard, theme, localization, isolation and native-test
+safety contracts still apply; unexecuted gates (physical UHD60, ARM64 hardware, display
+correlation, license closure) stay open.
 
 ## Scenario: Quick Look video preview / media host integration
 
@@ -12,8 +63,9 @@
 - Trigger: new cross-layer contract (UI ↔ Shell trait ↔ child process ↔ Media Foundation) plus
   new public trait methods. Any change to `Shell::open_video_player`, `video_host.rs` protocol,
   or the frame ring needs this spec kept in sync.
-- Applies to `crates/app`: `shell.rs`, `win.rs`, `video_host.rs`, `win_video.rs`,
-  `explorer_preview.rs`, `explorer.rs`, `prefs.rs`, `slider.rs`, `video_positions.rs`, `tests.rs`.
+- Applies to `crates/app`: `shell.rs`, `win.rs`, `video_host.rs`, `vlc.rs`, `vlc_runtime.rs`,
+  `explorer_preview.rs`, `explorer.rs`, `prefs.rs`, `slider.rs`, `video_positions.rs`, `tests.rs`,
+  `assets/vlc/<arch>/payload.zip`, and `tools/xtask`'s `vlc-payload` command.
 
 ### 2. Signatures
 
@@ -37,10 +89,19 @@ pub(crate) enum VideoEvent {
     Frame { image: Arc<gpui::RenderImage>, position_ms: u64 },
     /// The speed the engine settled on: the only source the controls show.
     Rate(f64),
+    /// The engine's audio and subtitle tracks with its own selections (`VideoTrackList`).
+    Tracks(VideoTrackList),
+    /// The engine refused a track request; playback and the confirmed selection carry on.
+    TrackError { subtitle: bool, reason: String },
     Error(String),
 }
 
-// VideoCommand also has `SetRate(f64)`; VideoOpenOptions also has `rate: f64`.
+// VideoCommand also has `SetRate(f64)`, `SelectAudio(i64)`, `SelectSubtitle(Option<i64>)` and
+// `AttachSubtitle(PathBuf)`; VideoOpenOptions also has `rate: f64`.
+
+// crates/app/src/vlc_runtime.rs
+pub(crate) struct Prepared { pub(crate) dir: PathBuf, /* version, manifest hash, official */ }
+pub(crate) fn prepare() -> Result<&'static Prepared, RuntimeError>; // background thread only
 
 // crates/app/src/slider.rs
 pub(crate) type OnRelease = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -55,23 +116,32 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 - **Host process**: `arke.exe --video-host` (`video_host::run`). Parent↔child speak JSON lines on
   stdin/stdout (`Command`/`Event`, serde default field names, snake_case fields). First command is
   `Open` carrying the shared-memory section name; a second `Open` is ignored.
-- **File URL**: `video_host::file_url` keeps non-ASCII characters raw (a BSTR is UTF-16); only the
-  ASCII characters that break a URL (`%`, `#`, `?`, space, controls) are percent-encoded. Media
-  Foundation decodes percent-escapes in the system ANSI code page, so UTF-8 escapes garble a CJK
-  path and the open fails with `the video could not be played`.
-- **Shared frames**: `MappedFrames` = header (`write_seq: AtomicU64`, `active_slot: AtomicU32`,
-  width/height/stride/pts) + 2 slots. Writer: write slot, then `active_slot.store(Release)`,
-  then `write_seq.fetch_add(1, Release)`. Reader: read seq (Acquire) → slot → copy → re-read seq;
-  retry once, then skip the frame. `read_frame` returns `None` until the first publish.
-- **Frame size limit (area, not a box)**: a frame fits a slot when `width × height ≤ 1920 × 1080`
-  and each side is in `2..=1920` (`video_host::fits`). The limit is an area so a 1080 × 1920
-  portrait frame passes at full size; `MAX_W`/`MAX_H` only size the slots. `fit_size` never
-  scales up, keeps odd sides when the video already fits, and always returns a size that `fits`
-  (it steps both sides down by 2 if rounding overshoots the area). `Command::Open` clamps
-  `max_w`/`max_h` to `2..=1920` each, so the UI may send the stage's long side on both axes
-  (`Explorer::video_frame_size`): the video's orientation isn't known when the host starts, and
-  `fit_size` bounds a landscape video by the box's width in practice and a portrait one by its
-  height.
+- **Runtime loading**: `vlc.rs::Lib::load` calls `LoadLibraryExW` on `<prepared dir>\libvlc.dll`
+  with `LOAD_WITH_ALTERED_SEARCH_PATH`, after checking `libvlc_get_version` against the version the
+  application recorded. Never a system VLC, never `PATH`, the current directory or the media's own
+  folder. `--video-host` learns the directory through `ARKE_VLC_RUNTIME` (set by `video_host::spawn`);
+  a user-supplied runtime comes from `ARKE_VLC_RUNTIME_DIR` and is reported as unofficial.
+- **File paths**: `vlc::file_uri` turns a path into the URI libVLC 3.x parses for a subtitle slave:
+  `file:///C:/…` with `/` separators, non-ASCII characters raw (the engine reads UTF-8), only `%`,
+  `#`, `?`, space and controls percent-encoded. `libvlc_media_new_path` gets the plain path.
+- **Isolation flags**: every instance starts with `--ignore-config --no-plugins-cache
+  --no-video-title-show --no-sub-autodetect-file --intf=dummy --no-embedded-video --no-video-deco`
+  and `VLC_PLUGIN_PATH` pointing at the prepared `plugins/`. A user's VLC settings never apply, and
+  Arke alone decides which sidecars load.
+- **Shared frames**: `MappedFrames` = header (`write_seq`, `active_slot`, width/height/stride/pts)
+  + 2 slots. The engine's output thread locks a slot (the one the reader is *not* on, `idle_slot`),
+  libVLC converts/scales/**composites subtitles** into it, and the display callback publishes with
+  `publish(slot, width, height, stride, lines, pts)` — writer side, no second copy. Reader: read
+  seq (Acquire) → slot → copy row by row at the published stride → re-read seq; retry once, then
+  skip. `read_frame` returns `None` until the first publish.
+- **Frame size (still an area, now UHD)**: `MAX_W × MAX_H` = 3840 × 2160, `SLOT_LINES` = 2176
+  because libVLC pads a picture's height to 16 lines (2160 → 2176) and the slot must address them.
+  `fit_size` never scales up, keeps odd sides when the video already fits, and always returns a
+  size that `fits`; `slot_fits_pixels(width, lines)` checks the *padded* rows against the slot's
+  bytes. `Command::Open` clamps `max_w`/`max_h` to `2..=3840`. `Explorer::video_frame_size` asks
+  for the current mode's stage (`look_area`, so theater/fullscreen ask for the window) on both axes;
+  `refresh_video_frame_size` re-opens the same file (resuming where it was) when the stage grew by
+  more than a quarter, which is how a 4K display gets a 4K picture instead of an upscaled preview.
 - **Timeouts**: local 5 s / UNC 8 s (`OPEN_TIMEOUT`, `OPEN_TIMEOUT_NETWORK`); both 1500 ms under
   `cfg(test)`. Watchdog posts `VideoEvent::Error` if no `Ready` before the deadline. Child EOF
   (crash or exit) posts `Error("the video host stopped")`.
@@ -81,11 +151,34 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   `toggle_quick_look`, `handle_preview`, and `set_preview`. A stop clears an in-flight seek drag
   and closes the handle; every `RenderImage` replaced or discarded goes through
   `crate::media::drop_image_later` on the UI thread.
-- **Start is the UI's, not the host's**: Quick Look opens the player with `autoplay: false`; the
-  host reports `Ready` (Media Foundation fires `LOADEDMETADATA` on `Load`, whatever `Play` does)
-  and the UI answers with `Seek(p)` + `Play` when the video has a remembered spot `p`, else
-  `Play`. Opening still is what lets a resumed video never show its first frames first. Tests of
-  keys and the bar use `FakeShell::video_commands_after_start`, which skips that answer.
+- **Start is the UI's, not the host's**: Quick Look opens the player with `autoplay: false`. The
+  media carries `:start-paused`, so the engine opens the input, decodes the first picture (which is
+  what tells `Ready` the picture size) and holds it; the UI answers `Ready` with `Seek(p)` + `Play`
+  when the video has a remembered spot `p`, else `Play`. Opening still is what lets a resumed video
+  never show its first frames first. Tests of keys and the bar use
+  `FakeShell::video_commands_after_start`, which skips that answer.
+- **Metadata before a frame**: `media_parse_with_options(PARSE_LOCAL)` gives the duration, the
+  picture size and whether there is sound from the file's own headers; `parsed_geometry` reads
+  `libvlc_media_tracks_get`. `Ready` uses the parser's answer when it came, else the vout's
+  negotiation (a container the parser gives up on still starts). An audio track in a video
+  container reports `Ready` with no picture, as before.
+- **Track protocol**: `Command::{SelectAudio,SelectSubtitle,AttachSubtitle}` carry **engine ids**
+  (opaque, media-scoped, never list indices); `SelectSubtitle` sends `-1` for off.
+  `Event::Tracks` is a complete snapshot built from `libvlc_audio_get_track_description` /
+  `libvlc_video_get_spu_description` plus the engine's own selected ids, republished whenever an
+  `ESAdded`/`ESDeleted`/`ESSelected`/`LengthChanged` event arrives. The UI's check mark and "Off"
+  row follow **that snapshot only** — a setter returning 0 is not proof. A refused request becomes
+  `Event::TrackError` (nonfatal: picture and sound carry on, a notice is shown).
+- **Attaching is confirmed by the engine**: `libvlc_media_player_add_slave` returning 0 means the
+  request was taken, not that a track exists — a binary file or a text file with no timing produces
+  no subtitle track. `vlc.rs` records the subtitle-track count before the call and `pump` waits
+  (bounded, 1.5 s) for it to grow; only then is the user's choice recorded, otherwise
+  `Event::TrackError` is emitted. Do not treat the return code as confirmation.
+- **Subtitles the user chose outrank discovery**: `vlc.rs` attaches the adjacent sidecars itself at
+  `start()` (`video_host::sidecar_subtitles`: the video's exact stem plus `.ass`/`.srt`, either
+  case, ASS first, no recursion, no download) and stops once a choice exists, so an explicit
+  select/off/attach made later is never overwritten. A new media session starts from the
+  deterministic default again; no per-file track preference is persisted.
 - **Remembered spots (`video_positions.rs`)**: `stop_video_session` is where playback ends, but
   the preview's `VideoView` is gone by the time `set_preview` reaches it (`self.preview.take()`
   runs first), so the stop is read by `Explorer::remember_video_stop`, called at the top of
@@ -203,7 +296,13 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | ------------------------------------------- | ------------------------------------------------------------- |
 | `open_video_player` on UI thread            | test fake panics; production must never do it                  |
 | host exe fails to spawn / no pipes          | `Err(ShellError::Host(..))` → `VideoUiState::Unsupported` pill |
-| file cannot be decoded (MF error)           | `Event::Error` → notice over poster, session stopped, no retry |
+| file cannot be decoded (engine `EncounteredError`) | `Event::Error` → notice over poster, session stopped, no retry |
+| no runtime payload in this build            | Quick Look's "this build has no video engine" notice, no retry |
+| runtime cache damaged (byte or file gone)   | re-hashed before use, fails, is rebuilt from the payload |
+| two Arke start at once on a cold cache      | one unpacks under the identity lock, the other verifies it |
+| track request refused by the engine         | `Event::TrackError`, picture/sound/selection unchanged |
+| subtitle file that is not a subtitle        | `add_slave` returns 0 but no track appears: after 1.5 s the attach is refused (`TrackError`), the notice shows, playback continues |
+| audio track in a video container            | `Ready` with no picture; controls work, no `0 × 0` row |
 | host never sends `Ready` before timeout     | watchdog `Error` after 5 s (8 s UNC), no retry                 |
 | host crashes / pipe closes                  | reader EOF → `Error("the video host stopped")`                 |
 | second `Open` while playing                 | ignored (host keeps the current file)                          |
@@ -253,7 +352,15 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | `video_host::tests::a_portrait_frame_fits_a_slot` | a 1080 × 1920 frame writes and reads back; one over the area is refused without disturbing the last frame |
 | `tests_preview_video::a_portrait_video_gets_a_tall_card` / `a_landscape_video_keeps_the_wide_card` / `stepping_between_portrait_and_landscape_resizes_the_card` | `max_w == max_h` (the long side); the card is tall only after `Ready` with a portrait size, the controls sit in a strip under the picture; landscape and pictures keep the plain card |
 | `tests_preview_video::the_controls_fade_when_the_pointer_leaves` / `paused_video_keeps_its_controls` / `dragging_the_seek_bar_keeps_the_controls` / `a_key_brings_the_controls_back` | linger then gone; pause / a real hold on the seek bar / a key keep or bring them back |
-| `video_host::tests::a_windows_path_becomes_a_file_url` | CJK path stays raw in the URL (no UTF-8 percent escapes); `%`/`#`/space still escaped |
+| `video_host::tests::track_messages_round_trip` | track snapshots, `SelectSubtitle { id: -1 }` (off) and a CJK UNC subtitle path survive the pipe |
+| `video_host::tests::sidecars_are_the_videos_own_stem` | the exact stem only, ASS before SRT, either case, nothing from another folder |
+| `vlc_runtime::tests::a_payload_cannot_write_outside_its_directory` | traversal, absolute/UNC, backslash, alternate-stream and root-escaping names are refused |
+| `vlc_runtime::tests::a_damaged_runtime_fails_verification_and_is_rebuilt` | one changed byte or a missing file fails verification |
+| `vlc_runtime::tests::two_processes_publish_one_runtime` | four processes: exactly one `prepared=true`, one identity directory, no staging left, one lease each |
+| `vlc_runtime::tests::the_cache_identity_changes_with_the_payload` | another version/architecture/file set gets another directory |
+| `tests_preview_video::the_subtitle_chip_follows_the_engines_selection` | the chip is in the fixed-width bar and follows `VideoEvent::Tracks` |
+| `tests_preview_video::choosing_an_audio_track_waits_for_the_engine` | the engine id is sent, no optimistic check mark, the check moves on the snapshot |
+| `tests_preview_video::subtitles_can_be_turned_off_and_a_refused_one_is_a_notice` | `SelectSubtitle(None)`, the picture keeps playing, a refused subtitle is a notice |
 | `tests_preview_video::the_controls_can_be_dragged_out_of_the_way` / `a_dragged_bar_stays_inside_the_stage` / `a_dragged_bar_stays_where_it_was_put` / `a_double_click_puts_the_bar_back` / `a_portrait_video_keeps_its_controls` | the fixed size is the drawn size; the handle drags, clamps to the room, is remembered across close/open, resets on a double click; portrait never fades |
 | `tests_preview_video::hovering_the_speaker_opens_the_volume_panel_above_it` / `dragging_the_volume_slider_keeps_the_panel_open` / `the_volume_panel_drops_below_a_bar_at_the_stages_top` | 120 ms hover opens a 28 px panel 6 px from the speaker (centered, above it), leaving closes after 250 ms + fade, a held slider survives the linger, a bar at the stage's top makes the panel drop below |
 | `tests_preview_video::clicking_the_speaker_mutes_and_restores_the_volume` / `dragging_to_zero_and_clicking_brings_the_volume_back` / `wheel_on_the_speaker_turns_the_volume_by_five_percent` | `SetMuted(true)` then `SetVolume(last)` + `SetMuted(false)`; 0 is silence without a mute and the speaker restores the last audible volume; one wheel notch is 5% |
@@ -275,28 +382,42 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 #### Wrong
 
 ```rust
-// 1. COM guard first: MFShutdown runs before the engine/textures are released.
-pub(crate) struct Player { _com: Com, engine: IMFMediaEngine, /* ... */ }
+// 1. Loading `libvlc.dll` by bare name: Windows would find a system VLC, PATH, or the media's own
+//    folder first, and a mismatched runtime would be driven by this build's protocol.
+let lib = LoadLibraryW(w!("libvlc.dll"))?;
 
-// 2. Seeking on every slider tick floods the host and stutters the picture.
-slider(pos, drag, Rc::new(move |f, _, cx| seek(cx, f)));
+// 2. Copying the picture out of the engine's buffer into another buffer before publishing it:
+//    the vout already wrote the slot the UI reads; a second full-frame copy per frame at 4K costs
+//    ~2 ms of a 16.7 ms budget for nothing.
+let frame = frames.read_frame()?; frames.write_frame(.., &frame.bgra);
 
-// 3. Dropping the handle right after open() kills the host (Drop = close).
-let (_, events) = open(&path, &options)?;
+// 3. Trusting a setter's return code as the selection the UI shows.
+player.control(VideoCommand::SelectSubtitle(Some(id)));
+view.selected = Some(id); // the engine may have refused it
+
+// 4. Trimming a plugin folder as "visual effects" without a picture comparison.
+//    Dropping `video_filter` removes `libblend`, and subtitles silently stop being drawn.
 ```
 
 #### Correct
 
 ```rust
-// 1. RAII guard is the LAST field: fields drop in declaration order, so the engine and
-//    textures are released before MFShutdown/CoUninitialize.
-pub(crate) struct Player { engine: IMFMediaEngine, /* ... */, _com: Com }
+// 1. An explicit directory, verified against the identity the application recorded.
+let (lib, version) = Lib::load(&prepared.dir)?;
+// ...
+let instance = libvlc_new(argv, "--ignore-config", "--no-plugins-cache", …);
 
-// 2. Scrub while dragging; send Seek once on release.
-slider_with_release(pos, drag, on_scrub, on_release_flush);
+// 2. The engine writes the slot; the display callback only publishes it.
+unsafe { vmem_lock(shared, planes) };   // idle slot
+// libVLC converts, scales and blends the subtitle into it
+unsafe { vmem_display(shared, picture) }; // publish(slot, w, h, stride, lines, pts)
 
-// 3. Keep the player alive as long as events are of interest.
-let (_player, events) = open(&path, &options)?;
+// 3. The snapshot is the truth; a refusal is a notice.
+emit(Event::Tracks { audio, subtitles, .. });  // from the engine's descriptions
+emit(Event::TrackError { kind, reason });      // the request failed, nothing changed
+
+// 4. Keep `video_filter` (its `libblend` composites subpictures) and compare frames from the
+//    trimmed and full runtimes before shipping a smaller payload.
 ```
 
 ## Conventions from this feature

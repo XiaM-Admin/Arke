@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "Disposable native tests and baseline validation"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Single manifest identity across build, loader and updater"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/arke-distribution.md", "reason": "Check offline portable/setup/update coverage"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/libvlc-embedding.md", "reason": "Check exact native inventory rather than Rust-only notices"}

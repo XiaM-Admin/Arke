@@ -299,6 +299,7 @@ struct FakeShell {
     /// What the next file dialogs return (`None` is Cancel), and the requests they got.
     picks: Mutex<Vec<Option<PathBuf>>>,
     pick_requests: Mutex<Vec<crate::shell::PickRequest>>,
+    pick_gate: Mutex<Option<flume::Receiver<Result<Vec<PathBuf>, ShellError>>>>,
     /// PDF pages rendered.
     pdf_renders: Mutex<Vec<PdfRenderCall>>,
     /// What `cloud_scan` reports, and the folders and items it was asked about.
@@ -1316,7 +1317,15 @@ impl Shell for FakeShell {
             !arke_core::fs::is_ui_thread(),
             "file dialog shown on the UI thread"
         );
+        let gate = self.pick_gate.lock().take();
         self.pick_requests.lock().push(request.clone());
+        if let Some(gate) = gate {
+            return gate
+                .recv_timeout(Duration::from_secs(20))
+                .unwrap_or_else(|error| {
+                    Err(ShellError::Io(std::io::Error::other(error.to_string())))
+                });
+        }
         let mut picks = self.picks.lock();
         Ok(if picks.is_empty() {
             Vec::new()

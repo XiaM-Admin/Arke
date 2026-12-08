@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Verify unchanged playback and teardown contracts"}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "Native test safety and honest environment limitations"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/rendering-4k60.md", "reason": "Check final-presentation evidence and GPUI integration assumptions"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/libvlc-embedding.md", "reason": "Check pinned API and callback lifetime claims"}

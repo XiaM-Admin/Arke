@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "Application and rendering guideline routing"}
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Host isolation, frame ownership and UI lifecycle"}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "Protect user profiles and native app instances during experiments"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/rendering-4k60.md", "reason": "Native HWND and memory-output evidence and proof scope"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/libvlc-embedding.md", "reason": "Stable 3.x callback/API and runtime baseline constraints"}

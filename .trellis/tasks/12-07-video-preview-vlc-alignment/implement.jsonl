@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "Application scope and guideline routing"}
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Existing process isolation, playback and lifecycle contracts"}
+{"file": ".trellis/spec/xtask/backend/index.md", "reason": "Distribution package scope and available guidelines"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Typed protocol and cross-layer ownership"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/libvlc-embedding.md", "reason": "Stable APIs, architecture availability and native license limits"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/arke-distribution.md", "reason": "Single EXE setup and updater evidence"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/rendering-4k60.md", "reason": "Output candidates and actual display proof gates"}

@@ -829,8 +829,36 @@ pub(crate) struct VideoOpenOptions {
     pub(crate) rate: f64,
 }
 
+/// One audio or subtitle track of the running video, as its engine reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VideoTrack {
+    /// The engine's id for this track inside this media; opaque, and never a list index.
+    pub(crate) id: i64,
+    /// The engine's own label ("Track 1", "English", the ASS title).
+    pub(crate) name: String,
+    /// Whether the engine has this track selected now.
+    pub(crate) selected: bool,
+}
+
+/// Every track the engine has for the running media, with its own selections. One audio track and
+/// one subtitle track are selected at a time; no subtitle track selected means subtitles are off.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct VideoTrackList {
+    /// Bumped on every snapshot, so late deliveries can be ordered.
+    pub(crate) revision: u64,
+    pub(crate) audio: Vec<VideoTrack>,
+    pub(crate) subtitles: Vec<VideoTrack>,
+}
+
+impl VideoTrackList {
+    /// The subtitle track the engine has selected, if any.
+    pub(crate) fn selected_subtitle(&self) -> Option<&VideoTrack> {
+        self.subtitles.iter().find(|t| t.selected)
+    }
+}
+
 /// What the user asked a running player to do.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum VideoCommand {
     Play,
     Pause,
@@ -842,6 +870,12 @@ pub(crate) enum VideoCommand {
     /// Play at `rate` times normal speed. The engine may correct it, and reports what it settled
     /// on with [`VideoEvent::Rate`].
     SetRate(f64),
+    /// Play this audio track, by the engine id from [`VideoEvent::Tracks`].
+    SelectAudio(i64),
+    /// Show this subtitle track by engine id, or `None` for subtitles off.
+    SelectSubtitle(Option<i64>),
+    /// Load an external subtitle file (a local or UNC path) and switch to it.
+    AttachSubtitle(PathBuf),
 }
 
 /// What a running player reports.
@@ -862,6 +896,15 @@ pub(crate) enum VideoEvent {
     /// The speed the engine is playing at now: the one it settled on, which may differ a little
     /// from the one asked for. The only source of the speed the controls show.
     Rate(f64),
+    /// The engine's audio and subtitle tracks with the selections it confirms. Sent whenever the
+    /// streams or the selection change: the only source of what the track menus show.
+    Tracks(VideoTrackList),
+    /// The engine refused a track request; playback and the confirmed selection carry on.
+    TrackError {
+        /// Which menu asked: a subtitle failure is reported as one.
+        subtitle: bool,
+        reason: String,
+    },
     /// Playback stopped for good; `reason` says why.
     Error(String),
 }

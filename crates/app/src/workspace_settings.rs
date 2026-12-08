@@ -2413,15 +2413,19 @@ fn about_link(
 }
 
 /// "Licenses": writes the embedded license texts to `%LOCALAPPDATA%\Arke` as a `.txt`, which every
-/// PC can open (Notepad by default), and opens it. On a background thread.
+/// PC can open (Notepad by default), and opens it. The native components Arke ships (the video
+/// engine's libVLC and its plugins) are not Rust crates, so the notices' summary is written after
+/// the generated crate texts. On a background thread.
 fn open_licenses() {
     crate::explorer::spawn_thread("open-licenses", || {
         let Some(dir) = crate::paths::local_dir() else {
             return;
         };
         let path = dir.join("THIRD_PARTY_LICENSES.txt");
-        let written = std::fs::create_dir_all(&dir)
-            .and_then(|()| std::fs::write(&path, crate::build_info::THIRD_PARTY_LICENSES));
+        let mut text = String::from(crate::build_info::THIRD_PARTY_LICENSES);
+        text.push_str("\n\n");
+        text.push_str(crate::build_info::THIRD_PARTY_NOTICES);
+        let written = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, text));
         match written {
             Ok(()) => {
                 let _ = std::process::Command::new("rundll32.exe")

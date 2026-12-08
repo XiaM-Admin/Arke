@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "Application conventions and additional guideline routing"}
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Ready/resume/play, controls, generation and process contracts"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Central typed track and IPC contracts"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/libvlc-embedding.md", "reason": "Stable track/subtitle APIs and native runtime requirements"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/rendering-4k60.md", "reason": "Prevent unproved renderer assumptions or output regressions"}

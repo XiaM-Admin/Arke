@@ -2335,3 +2335,781 @@ fn escape_leaves_a_fullscreen_with_no_preview(cx: &mut TestAppContext) {
         "Esc leaves a fullscreen no preview owns"
     );
 }
+
+// ───────────────────────── Subtitles and audio tracks ─────────────────────────
+
+/// What the engine reports for a file with three audio tracks and two subtitles, one of each
+/// selected.
+fn tracks_fixture() -> crate::shell::VideoTrackList {
+    use crate::shell::{VideoTrack, VideoTrackList};
+    let track = |id: i64, name: &str, selected: bool| VideoTrack {
+        id,
+        name: name.into(),
+        selected,
+    };
+    VideoTrackList {
+        revision: 1,
+        audio: vec![
+            track(1, "English stereo", true),
+            track(2, "AC-3 commentary", false),
+            // Escaped: UI text in a locale table, and the guard in `tests` rejects CJK literals.
+            track(3, "\u{56fd}\u{8bed} \u{5355}\u{58f0}\u{9053}", false),
+        ],
+        subtitles: vec![
+            track(4, "Embedded SRT", false),
+            track(5, "\u{5185}\u{5d4c} ASS \u{5b57}\u{5e55}", true),
+        ],
+    }
+}
+
+// ───────────────────────── Same-media re-open (the stage grew) ─────────────────────────
+
+/// Grew the window so the stage needs more pixels than the open box decodes, then asked for the
+/// re-open the way a mode change does.
+fn grow_and_reopen(
+    view: &Entity<Explorer>,
+    cx: &mut VisualTestContext,
+    shell: &FakeShell,
+    width: f32,
+) {
+    cx.simulate_resize(gpui::size(px(width), px(800.)));
+    view.update(cx, |v, cx| v.refresh_video_frame_size_for_test(cx));
+    wait_until(cx, view, "the replacement player", |_| {
+        shell.video_opens.lock().len() == 2
+    });
+}
+
+/// A paused video re-opened for a larger stage keeps pausing, resumes at the exact picture and
+/// re-attaches the external subtitle the user loaded.
+#[gpui::test]
+fn a_paused_reopen_keeps_pause_position_and_attachments(cx: &mut TestAppContext) {
+    let (view, cx, shell) = playing("clip.mkv", cx);
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    shell.send_video(VideoEvent::State {
+        playing: false,
+        ended: false,
+        position_ms: 4_000,
+    });
+    wait_until(cx, &view, "paused", |v| {
+        video_state(v) == Some(VideoUiState::Paused)
+    });
+    let gate = picker_gate(&shell);
+    click_load_subtitle(&view, cx, &shell, 1);
+    let subtitle = PathBuf::from(r"C:\clips\chosen.srt");
+    gate.send(Ok(vec![subtitle.clone()])).unwrap();
+    wait_until(cx, &view, "attached", |v| {
+        v.video_controls.picker_completions == 1
+    });
+    shell.clear_video_commands();
+
+    grow_and_reopen(&view, cx, &shell, 1_400.);
+    wait_until(
+        cx,
+        &view,
+        "the replacement player runs",
+        Explorer::video_player_ready_for_test,
+    );
+    shell.clear_video_commands();
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "paused again", |v| {
+        video_position(v) == Some(4_000) && video_state(v) == Some(VideoUiState::Paused)
+    });
+    assert_eq!(
+        shell.video_commands(),
+        [
+            VideoCommand::Seek(4_000),
+            VideoCommand::Play,
+            VideoCommand::Pause,
+            VideoCommand::AttachSubtitle(subtitle),
+        ],
+        "same picture, still paused, subtitle re-attached"
+    );
+}
+
+/// An explicit "Off" outranks the fresh host's sidecar autoload: the restored session hides
+/// subtitles again instead of letting the engine reselect one.
+#[gpui::test]
+fn an_explicit_off_survives_a_reopen(cx: &mut TestAppContext) {
+    let (view, cx, shell) = playing("clip.mkv", cx);
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    shell.send_video(VideoEvent::Tracks(tracks_fixture()));
+    wait_until(cx, &view, "the engine's tracks", |v| {
+        v.current_video_tracks().selected_subtitle().is_some()
+    });
+    right_click_picture(cx);
+    let mut menu = speed_menu(cx);
+    let off = menu
+        .debug_bounds("ql-video-subtitle-off")
+        .expect("the Off row");
+    menu.simulate_click(off.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    grow_and_reopen(&view, cx, &shell, 1_400.);
+    wait_until(
+        cx,
+        &view,
+        "the replacement player runs",
+        Explorer::video_player_ready_for_test,
+    );
+    shell.clear_video_commands();
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "subtitles off again", |_| {
+        shell
+            .video_commands()
+            .contains(&VideoCommand::SelectSubtitle(None))
+    });
+    shell.send_video(VideoEvent::Tracks(crate::shell::VideoTrackList {
+        revision: 0,
+        audio: tracks_fixture().audio,
+        subtitles: tracks_fixture()
+            .subtitles
+            .into_iter()
+            .map(|t| crate::shell::VideoTrack {
+                selected: false,
+                ..t
+            })
+            .collect(),
+    }));
+    wait_until(cx, &view, "no subtitle checked", |v| {
+        v.current_video_tracks().selected_subtitle().is_none()
+    });
+}
+
+/// The audio track chosen before a re-open is picked again on the new host by its description,
+/// never by the old host's id.
+#[gpui::test]
+fn an_audio_choice_survives_a_reopen_by_description(cx: &mut TestAppContext) {
+    let (view, cx, shell) = playing("clip.mkv", cx);
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    shell.send_video(VideoEvent::Tracks(tracks_fixture()));
+    wait_until(cx, &view, "the engine's tracks", |v| {
+        v.current_video_tracks().audio.len() == 3
+    });
+    right_click_picture(cx);
+    let mut menu = speed_menu(cx);
+    let row = menu.debug_bounds("ql-video-audio-2").expect("the AC-3 row");
+    menu.simulate_click(row.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    grow_and_reopen(&view, cx, &shell, 1_400.);
+    wait_until(
+        cx,
+        &view,
+        "the replacement player runs",
+        Explorer::video_player_ready_for_test,
+    );
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    shell.clear_video_commands();
+    // The new host numbers its tracks differently; the description is the same.
+    let mut fresh = tracks_fixture();
+    fresh.revision = 0;
+    for (offset, track) in fresh.audio.iter_mut().enumerate() {
+        track.id += 10 + offset as i64;
+        track.selected = offset == 0;
+    }
+    shell.send_video(VideoEvent::Tracks(fresh));
+    // Old id 2 ("AC-3 commentary") was renumbered to 2 + (10 + 1).
+    wait_until(cx, &view, "the same track again", |_| {
+        shell
+            .video_commands()
+            .contains(&VideoCommand::SelectAudio(13))
+    });
+}
+
+/// A same-session re-open near the end of the file still seeks exactly there; the "not worth
+/// resuming" rule only trims a fresh item's remembered spot.
+#[gpui::test]
+fn a_reopen_near_the_end_still_resumes(cx: &mut TestAppContext) {
+    let (view, cx, shell) = playing("clip.mkv", cx);
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    shell.send_video(VideoEvent::State {
+        playing: true,
+        ended: false,
+        position_ms: 88_500,
+    });
+    wait_until(cx, &view, "near the end", |v| {
+        video_position(v) == Some(88_500)
+    });
+
+    grow_and_reopen(&view, cx, &shell, 1_400.);
+    wait_until(
+        cx,
+        &view,
+        "the replacement player runs",
+        Explorer::video_player_ready_for_test,
+    );
+    shell.clear_video_commands();
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "resumed near the end", |v| {
+        video_position(v) == Some(88_500)
+    });
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::Seek(88_500), VideoCommand::Play]
+    );
+}
+
+/// Any growth that makes the open box smaller than the stage re-opens: the picture is decoded at
+/// the size it is shown at instead of being upscaled from a small preview.
+#[gpui::test]
+fn a_slightly_larger_stage_reopens_for_the_real_size(cx: &mut TestAppContext) {
+    let (view, cx, shell) = playing("clip.mkv", cx);
+    let (_, opened) = shell.video_opens.lock()[0].clone();
+    grow_and_reopen(&view, cx, &shell, 1_210.);
+    let (_, again) = shell.video_opens.lock()[1].clone();
+    assert!(
+        again.max_w > opened.max_w,
+        "decoded wider for the larger stage: {opened:?} -> {again:?}"
+    );
+}
+
+/// The camera makes the notes disappear: the tracked object settles at the bottom right.
+#[gpui::test]
+fn the_subtitle_chip_follows_the_engines_selection(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    let (view, cx, shell) = playing("clip.mkv", cx);
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "the video", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    // Before any snapshot: a subtitle track exists as far as the UI knows, none is selected.
+    assert!(
+        view.read_with(cx, |v, _| v.current_video_tracks().subtitles.is_empty()),
+        "no engine snapshot yet"
+    );
+    shell.send_video(VideoEvent::Tracks(tracks_fixture()));
+    wait_until(cx, &view, "the engine's tracks", |v| {
+        v.current_video_tracks().selected_subtitle().is_some()
+    });
+    let tracks = view.read_with(cx, |v, _| v.current_video_tracks());
+    assert_eq!(
+        tracks.audio.iter().find(|t| t.selected).map(|t| t.id),
+        Some(1)
+    );
+    assert_eq!(tracks.selected_subtitle().map(|t| t.id), Some(5));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ql-video-subtitle-chip").is_some(),
+        "the subtitle chip is in the bar"
+    );
+    // The bar's fixed width is decided before layout: the chip must fit inside it.
+    let bar = controls_bounds(cx).expect("the controls");
+    let chip = cx.debug_bounds("ql-video-subtitle-chip").expect("the chip");
+    assert!(chip.right() <= bar.right(), "{chip:?} fits {bar:?}");
+}
+
+/// Choosing an audio track sends its engine id; the check mark moves only when the engine's own
+/// snapshot says the selection changed.
+#[gpui::test]
+fn choosing_an_audio_track_waits_for_the_engine(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    let (view, cx, shell) = playing("clip.mkv", cx);
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    shell.send_video(VideoEvent::Tracks(tracks_fixture()));
+    wait_until(cx, &view, "the engine's tracks", |v| {
+        v.current_video_tracks().audio.len() == 3
+    });
+    shell.clear_video_commands();
+    right_click_picture(cx);
+    let mut menu = speed_menu(cx);
+    let row = menu.debug_bounds("ql-video-audio-2").expect("the AC-3 row");
+    menu.simulate_click(row.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        shell.video_commands_after_start(),
+        [VideoCommand::SelectAudio(2)],
+        "the engine's id travels, not a list index"
+    );
+    // The engine has not confirmed yet: the check mark is still on track 1.
+    assert_eq!(
+        view.read_with(cx, |v, _| v
+            .current_video_tracks()
+            .audio
+            .iter()
+            .find(|t| t.selected)
+            .map(|t| t.id)),
+        Some(1),
+        "no optimistic check mark"
+    );
+    shell.send_video(VideoEvent::Tracks(crate::shell::VideoTrackList {
+        revision: 2,
+        audio: tracks_fixture()
+            .audio
+            .into_iter()
+            .map(|t| crate::shell::VideoTrack {
+                selected: t.id == 2,
+                ..t
+            })
+            .collect(),
+        subtitles: tracks_fixture().subtitles,
+    }));
+    wait_until(cx, &view, "the engine's confirmation", |v| {
+        v.current_video_tracks()
+            .audio
+            .iter()
+            .find(|t| t.selected)
+            .map(|t| t.id)
+            == Some(2)
+    });
+}
+
+/// "Off" is a command of its own, and a subtitle the engine refuses is a notice: playback and the
+/// picture carry on.
+#[gpui::test]
+fn subtitles_can_be_turned_off_and_a_refused_one_is_a_notice(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    let (view, cx, shell) = playing("clip.mkv", cx);
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    shell.send_video(VideoEvent::Tracks(tracks_fixture()));
+    wait_until(cx, &view, "the engine's tracks", |v| {
+        v.current_video_tracks().selected_subtitle().is_some()
+    });
+    shell.clear_video_commands();
+    right_click_picture(cx);
+    let mut menu = speed_menu(cx);
+    let off = menu
+        .debug_bounds("ql-video-subtitle-off")
+        .expect("the Off row");
+    menu.simulate_click(off.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        shell.video_commands_after_start(),
+        [VideoCommand::SelectSubtitle(None)]
+    );
+    // The picture keeps playing while the engine has no subtitle selected.
+    assert_eq!(
+        view.read_with(cx, |v, _| video_state(v)),
+        Some(VideoUiState::Playing)
+    );
+    shell.send_video(VideoEvent::Tracks(crate::shell::VideoTrackList {
+        revision: 2,
+        audio: tracks_fixture().audio,
+        subtitles: tracks_fixture()
+            .subtitles
+            .into_iter()
+            .map(|t| crate::shell::VideoTrack {
+                selected: false,
+                ..t
+            })
+            .collect(),
+    }));
+    wait_until(cx, &view, "subtitles off", |v| {
+        v.current_video_tracks().selected_subtitle().is_none()
+    });
+    shell.send_video(VideoEvent::TrackError {
+        subtitle: true,
+        reason: "not a subtitle file".into(),
+    });
+    wait_until(cx, &view, "the notice", |v| {
+        v.preview.as_ref().is_some_and(|p| match &p.body {
+            PreviewBody::Video(view) => view.track_error.is_some(),
+            _ => false,
+        })
+    });
+    assert_eq!(
+        view.read_with(cx, |v, _| video_state(v)),
+        Some(VideoUiState::Playing),
+        "a refused subtitle does not stop the video"
+    );
+}
+
+fn picker_gate(shell: &FakeShell) -> flume::Sender<Result<Vec<PathBuf>, ShellError>> {
+    let (tx, rx) = flume::bounded(1);
+    assert!(shell.pick_gate.lock().replace(rx).is_none());
+    tx
+}
+
+fn click_load_subtitle(
+    view: &Entity<Explorer>,
+    cx: &mut VisualTestContext,
+    shell: &FakeShell,
+    count: usize,
+) {
+    right_click_picture(cx);
+    let mut menu = speed_menu(cx);
+    let load = menu
+        .debug_bounds("ql-video-subtitle-load")
+        .expect("Load is visible");
+    menu.simulate_click(load.center(), Modifiers::none());
+    wait_until(cx, view, "the subtitle picker", |v| {
+        v.video_picker_active_for_test() && shell.pick_requests.lock().len() == count
+    });
+}
+
+fn pause_video(view: &Entity<Explorer>, cx: &mut VisualTestContext, shell: &FakeShell) {
+    shell.send_video(VideoEvent::State {
+        playing: false,
+        ended: false,
+        position_ms: 4_000,
+    });
+    wait_until(cx, view, "paused", |v| {
+        video_state(v) == Some(VideoUiState::Paused)
+    });
+}
+
+fn picker_notice(v: &Explorer) -> bool {
+    matches!(v.preview.as_ref().map(|p| &p.body), Some(PreviewBody::Video(view)) if view.track_error.is_some())
+}
+
+fn paused_picker_completion(cx: &mut TestAppContext, fail: bool) {
+    let (view, cx, shell) = playing("clip.mkv", cx);
+    shell.send_video(VideoEvent::Tracks(tracks_fixture()));
+    pause_video(&view, cx, &shell);
+    let gate = picker_gate(&shell);
+    click_load_subtitle(&view, cx, &shell, 1);
+    // The duplicate uses the production entry, not another simulated picker.
+    cx.update(|window, cx| view.update(cx, |v, cx| v.load_video_subtitle_for_test(window, cx)));
+    switch_away(cx);
+    assert!(view.read_with(cx, |v, _| v.quick_look));
+    assert_eq!(shell.stopped_videos(), 0);
+    assert_eq!(shell.pick_requests.lock().len(), 1);
+    shell.clear_video_commands();
+    gate.send(if fail {
+        Err(ShellError::Io(std::io::Error::other("picker test failure")))
+    } else {
+        Ok(Vec::new())
+    })
+    .unwrap();
+    wait_until(cx, &view, "picker completion", |v| {
+        v.video_controls.picker_completions == 1
+    });
+    assert!(shell.video_commands().is_empty());
+    assert_eq!(
+        view.read_with(cx, |v, _| v.current_video_tracks()),
+        tracks_fixture()
+    );
+    assert_eq!(view.read_with(cx, |v, _| picker_notice(v)), fail);
+    assert!(!view.read_with(cx, |v, _| v.video_picker_active_for_test()));
+    assert!(view.read_with(cx, |v, _| v.quick_look));
+    assert_eq!(
+        view.read_with(cx, |v, _| video_state(v)),
+        Some(VideoUiState::Paused)
+    );
+    if fail {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ql-video-subtitle-notice").is_some());
+    }
+    // The exemption is gone: this later deactivation is not the dialog's own focus loss.
+    switch_back(cx);
+    switch_away(cx);
+    assert!(!view.read_with(cx, |v, _| v.quick_look));
+    assert_eq!(shell.stopped_videos(), 1);
+}
+
+#[gpui::test]
+fn a_paused_video_survives_its_picker_cancellation(cx: &mut TestAppContext) {
+    paused_picker_completion(cx, false);
+}
+
+#[gpui::test]
+fn a_paused_video_survives_its_picker_error_with_a_notice(cx: &mut TestAppContext) {
+    paused_picker_completion(cx, true);
+}
+
+fn late_picker_completion(
+    cx: &mut TestAppContext,
+    same_path: bool,
+    result: Result<Vec<PathBuf>, ShellError>,
+) {
+    let (view, cx, shell) = folder(vec![file("a.mkv", 4096), file("b.mkv", 4096)], cx);
+    cx.simulate_keystrokes("down space");
+    wait_until(
+        cx,
+        &view,
+        "the first player",
+        Explorer::video_player_ready_for_test,
+    );
+    let old = picker_gate(&shell);
+    click_load_subtitle(&view, cx, &shell, 1);
+    if same_path {
+        cx.simulate_keystrokes("space");
+        assert!(!view.read_with(cx, |v, _| v.quick_look));
+        cx.simulate_keystrokes("space");
+    } else {
+        cx.simulate_keystrokes("down");
+    }
+    wait_until(cx, &view, "the replacement player", |v| {
+        shell.video_opens.lock().len() == 2 && v.video_player_ready_for_test()
+    });
+    let new = picker_gate(&shell);
+    click_load_subtitle(&view, cx, &shell, 2);
+    right_click_picture(cx);
+    let focus = cx.update(|window, cx| window.focused(cx));
+    shell.clear_video_commands();
+    old.send(result).unwrap();
+    wait_until(cx, &view, "the retired picker result", |v| {
+        v.video_controls.picker_completions == 1
+    });
+    assert!(
+        shell.video_commands().is_empty(),
+        "no attachment to replacement media"
+    );
+    assert!(
+        view.read_with(cx, |v, _| v.video_picker_active_for_test()),
+        "new picker scope survives"
+    );
+    assert!(
+        view.read_with(cx, |v, _| v.video_controls.menu.is_some()),
+        "new menu survives"
+    );
+    assert!(!view.read_with(cx, |v, _| picker_notice(v)));
+    assert_eq!(
+        cx.update(|window, cx| window.focused(cx)),
+        focus,
+        "late result cannot steal focus"
+    );
+    new.send(Ok(Vec::new())).unwrap();
+    wait_until(cx, &view, "the current picker cancellation", |v| {
+        v.video_controls.picker_completions == 2
+    });
+    assert!(!view.read_with(cx, |v, _| v.video_picker_active_for_test()));
+    assert!(view.read_with(cx, |v, _| v.video_controls.menu.is_some()));
+}
+
+#[gpui::test]
+fn a_late_subtitle_cannot_attach_to_the_same_path_reopened(cx: &mut TestAppContext) {
+    late_picker_completion(cx, true, Ok(vec![PathBuf::from(r"C:\clips\old.srt")]));
+}
+
+#[gpui::test]
+fn a_late_subtitle_cannot_attach_to_a_different_video(cx: &mut TestAppContext) {
+    late_picker_completion(cx, false, Ok(vec![PathBuf::from(r"C:\clips\old.srt")]));
+}
+
+#[gpui::test]
+fn a_late_picker_cancel_cannot_clear_a_new_picker(cx: &mut TestAppContext) {
+    late_picker_completion(cx, true, Ok(Vec::new()));
+}
+
+#[gpui::test]
+fn a_late_picker_error_cannot_disturb_a_new_picker(cx: &mut TestAppContext) {
+    late_picker_completion(
+        cx,
+        true,
+        Err(ShellError::Io(std::io::Error::other("old failure"))),
+    );
+}
+
+#[gpui::test]
+fn a_current_picker_attaches_only_its_first_subtitle(cx: &mut TestAppContext) {
+    let (view, cx, shell) = playing("clip.mkv", cx);
+    let gate = picker_gate(&shell);
+    click_load_subtitle(&view, cx, &shell, 1);
+    shell.clear_video_commands();
+    let subtitle = PathBuf::from(r"C:\clips\chosen.ass");
+    gate.send(Ok(vec![subtitle.clone()])).unwrap();
+    wait_until(cx, &view, "attachment", |v| {
+        v.video_controls.picker_completions == 1
+    });
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::AttachSubtitle(subtitle)]
+    );
+    assert!(!view.read_with(cx, |v, _| v.video_picker_active_for_test()));
+}
+
+#[gpui::test]
+fn releasing_the_picker_owner_releases_the_video_session(cx: &mut TestAppContext) {
+    let (view, cx, shell) = playing("clip.mkv", cx);
+    let gate = picker_gate(&shell);
+    click_load_subtitle(&view, cx, &shell, 1);
+    let weak = view.downgrade();
+    cx.update(|window, _| window.remove_window());
+    drop(view);
+    cx.run_until_parked();
+    assert!(
+        weak.upgrade().is_none(),
+        "the picker must not retain its tab"
+    );
+    // The entity's fields (and so the player's stop) drop when the app flushes the release queue.
+    for _ in 0..100 {
+        if shell.stopped_videos() == 1 {
+            break;
+        }
+        cx.cx.update(|_| {});
+    }
+    assert_eq!(shell.stopped_videos(), 1);
+    shell.clear_video_commands();
+    gate.send(Ok(vec![PathBuf::from(r"C:\clips\late.srt")]))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(shell.video_commands().is_empty());
+}
+
+#[gpui::test]
+fn a_reopened_host_accepts_revision_zero_but_not_old_generation_tracks(cx: &mut TestAppContext) {
+    let (view, cx, shell) = playing("clip.mkv", cx);
+    let mut old_tracks = tracks_fixture();
+    old_tracks.revision = 50;
+    shell.send_video(VideoEvent::Tracks(old_tracks.clone()));
+    wait_until(cx, &view, "old revision", |v| {
+        v.current_video_tracks().revision == 50
+    });
+    let generation = view.update(cx, |v, cx| v.reopen_video_for_test(cx));
+    assert!(view.read_with(cx, |v, _| v.current_video_tracks().audio.is_empty()));
+    assert!(!view.update(cx, |v, cx| v.video_event_for_test(
+        generation,
+        VideoEvent::Tracks(old_tracks),
+        cx
+    )));
+    assert!(view.read_with(cx, |v, _| v.current_video_tracks().audio.is_empty()));
+    wait_until(cx, &view, "the new host", |v| {
+        shell.video_opens.lock().len() == 2 && v.video_player_ready_for_test()
+    });
+    let mut fresh = tracks_fixture();
+    fresh.revision = 0;
+    fresh.audio[0].name = "New host track".into();
+    shell.send_video(VideoEvent::Tracks(fresh.clone()));
+    wait_until(cx, &view, "revision zero", |v| {
+        v.current_video_tracks() == fresh
+    });
+    assert!(!view.update(cx, |v, cx| v.video_event_for_test(
+        generation,
+        VideoEvent::Tracks(tracks_fixture()),
+        cx
+    )));
+    assert_eq!(view.read_with(cx, |v, _| v.current_video_tracks()), fresh);
+}
+
+fn many_tracks() -> crate::shell::VideoTrackList {
+    use crate::shell::{VideoTrack, VideoTrackList};
+    let tracks = |start: i64| {
+        (0..40)
+            .map(|ix| VideoTrack {
+                id: start + ix,
+                name: format!("Track {ix}"),
+                selected: ix == 0,
+            })
+            .collect()
+    };
+    VideoTrackList {
+        revision: 1,
+        audio: tracks(100),
+        subtitles: tracks(200),
+    }
+}
+
+#[gpui::test]
+fn long_video_menus_are_bounded_scrollable_and_keyboard_reachable(cx: &mut TestAppContext) {
+    let work = crate::popup::ScreenRect::new(0, 0, 1600, 500);
+    crate::popup::set_test_monitors(vec![crate::popup::Monitor {
+        bounds: work,
+        work,
+        scale: 1.,
+    }]);
+    let (view, cx, shell) = playing("clip.mkv", cx);
+    shell.send_video(VideoEvent::Tracks(many_tracks()));
+    wait_until(cx, &view, "all 80 tracks", |v| {
+        v.current_video_tracks().audio.len() == 40 && v.current_video_tracks().subtitles.len() == 40
+    });
+    right_click_picture(cx);
+    let mut menu = speed_menu(cx);
+    let panel = menu.debug_bounds("ql-video-rate-menu").unwrap();
+    let scroll = menu.debug_bounds("ql-video-menu-rows").unwrap();
+    let off = menu.debug_bounds("ql-video-subtitle-off").unwrap();
+    let load = menu.debug_bounds("ql-video-subtitle-load").unwrap();
+    assert!(panel.size.height <= menu.update(|window, _| window.viewport_size().height));
+    assert!(
+        panel.size.height < px(500.),
+        "bounded by the supplied monitor height: {panel:?}"
+    );
+    assert!(scroll.size.height < crate::theme::h_ctl_sm() * 86.);
+    assert!(panel.contains(&off.center()) && panel.contains(&load.center()));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.video_menu_scroll_for_test().unwrap().0),
+        88
+    );
+    menu.simulate_event(ScrollEvent {
+        position: scroll.center(),
+        delta: ScrollDelta::Lines(point(0., -12.)),
+        modifiers: Modifiers::none(),
+        ..ScrollEvent::default()
+    });
+    menu.run_until_parked();
+    assert!(
+        view.read_with(cx, |v, _| v.video_menu_scroll_for_test().unwrap().2.y) < px(0.),
+        "wheel moves the actual scroll handle"
+    );
+    cx.simulate_keystrokes("end up up");
+    menu.update(|window, _| window.refresh());
+    menu.run_until_parked();
+    let (count, highlighted, offset) =
+        view.read_with(cx, |v, _| v.video_menu_scroll_for_test().unwrap());
+    assert_eq!((count, highlighted), (88, Some(85)));
+    assert!(offset.y < px(0.));
+    let last = menu.debug_bounds("ql-video-subtitle-239").unwrap();
+    assert!(
+        scroll.contains(&last.center()),
+        "keyboard reveals last subtitle: {last:?} in {scroll:?}"
+    );
+    shell.clear_video_commands();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::SelectSubtitle(Some(239))]
+    );
+    assert_eq!(
+        view.read_with(cx, |v, _| v
+            .current_video_tracks()
+            .selected_subtitle()
+            .map(|t| t.id)),
+        Some(200),
+        "checks still wait for the engine"
+    );
+
+    right_click_picture(cx);
+    cx.simulate_keystrokes("home");
+    for _ in 0..45 {
+        cx.simulate_keystrokes("down");
+    }
+    let mut menu = speed_menu(cx);
+    // The scroll container records its children and overflow one frame before a requested
+    // item can be revealed; paint a couple of frames so the reveal is real.
+    for _ in 0..3 {
+        menu.update(|window, _| window.refresh());
+        menu.run_until_parked();
+    }
+    let (count, highlighted, offset) =
+        view.read_with(cx, |v, _| v.video_menu_scroll_for_test().unwrap());
+    assert_eq!(count, 88);
+    // Deep in the audio section (one dispatched key can land while the menu is being focused;
+    // the exact count is proven above), so the highlighted row must be the one revealed.
+    let Some(row_ix) = highlighted.filter(|ix| (40..=50).contains(ix)) else {
+        panic!("the highlight should be deep in the audio tracks: {highlighted:?}");
+    };
+    assert!(
+        offset.y < px(0.),
+        "the list scrolled for the reveal: {offset:?}"
+    );
+    let audio = 100 + (row_ix - 6) as i64;
+    let selector: &'static str = Box::leak(format!("ql-video-audio-{audio}").into_boxed_str());
+    let rows = menu.debug_bounds("ql-video-menu-rows").unwrap();
+    let row = menu.debug_bounds(selector).expect("the highlighted row");
+    assert!(
+        rows.contains(&row.center()),
+        "highlight {row_ix} revealed: rows={rows:?} row={row:?}"
+    );
+    shell.clear_video_commands();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(shell.video_commands(), [VideoCommand::SelectAudio(audio)]);
+
+    right_click_picture(cx);
+    shell.clear_video_commands();
+    cx.simulate_keystrokes("end up enter");
+    cx.run_until_parked();
+    assert_eq!(shell.video_commands(), [VideoCommand::SelectSubtitle(None)]);
+    let gate = picker_gate(&shell);
+    right_click_picture(cx);
+    cx.simulate_keystrokes("end enter");
+    wait_until(cx, &view, "keyboard Load", |v| {
+        v.video_picker_active_for_test() && shell.pick_requests.lock().len() == 1
+    });
+    gate.send(Ok(Vec::new())).unwrap();
+    wait_until(cx, &view, "keyboard Load cancelled", |v| {
+        v.video_controls.picker_completions == 1
+    });
+}

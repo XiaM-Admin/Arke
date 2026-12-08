@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "Real-window test isolation and honest validation"}
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Existing interaction, state and lifecycle regression review"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Engine-confirmed selection and stale-event ownership"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/libvlc-embedding.md", "reason": "Verify IDs, subtitle support and pinned API behavior"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/rendering-4k60.md", "reason": "Verify selected route preserves final UHD60 presentation"}

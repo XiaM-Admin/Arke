@@ -1,0 +1,185 @@
+{
+  "architectures": {
+    "x64": {
+      "payload_sha256": "ad8f399f47b584c1f0d3c55b9e171c1219e1bca6fe1e5f1985623fffa26672c1",
+      "version": "3.0.24 Vetinari",
+      "source_manifest": "VideoLAN VLC 3.0.24 Vetinari official Windows x64 build (download.videolan.org/pub/videolan/vlc/3.0.24/win64/)",
+      "copying_txt_first_line": "GNU GENERAL PUBLIC LICENSE",
+      "copying_is_gplv2_text": true,
+      "files": 245,
+      "dlls": 241,
+      "pe_machines": {
+        "0x8664": 241
+      },
+      "plugin_directories": {
+        "access": 28,
+        "audio_filter": 25,
+        "audio_mixer": 2,
+        "audio_output": 7,
+        "codec": 46,
+        "d3d11": 1,
+        "d3d9": 1,
+        "demux": 47,
+        "misc": 10,
+        "packetizer": 14,
+        "spu": 7,
+        "stream_filter": 9,
+        "text_renderer": 3,
+        "video_chroma": 19,
+        "video_filter": 5,
+        "video_output": 15
+      },
+      "flagged_components": [
+        {
+          "file": "plugins/codec/libavcodec_plugin.dll",
+          "license": "FFmpeg as compiled into VLC (LGPL/GPL mix pending audit)",
+          "note": "audit pending"
+        },
+        {
+          "file": "plugins/codec/libfaad_plugin.dll",
+          "license": "GPL-2.0-or-later (FAAD2)",
+          "note": "GPL plugin kept in payload; wrapper warns the dependency governs the binary"
+        },
+        {
+          "file": "plugins/codec/liblibass_plugin.dll",
+          "license": "libass ISC + HarfBuzz/FreeType dependencies",
+          "note": "dependency texts assembled by upstream"
+        },
+        {
+          "file": "plugins/text_renderer/libfreetype_plugin.dll",
+          "license": "FreeType License (BSD-style)",
+          "note": "notice required"
+        }
+      ],
+      "gpl_named_modules_present": [
+        "plugins/codec/libfaad_plugin.dll"
+      ],
+      "licenses_declared_by_manifest": [
+        {
+          "component": "VLC core (libvlc, libvlccore)",
+          "license": "LGPL-2.1-or-later",
+          "notice": "source: https://download.videolan.org/pub/videolan/vlc/3.0.24/; the COPYING.txt in this payload is the GPLv2 text, not the LGPL text"
+        },
+        {
+          "component": "VLC plugins (demux, codec wrappers, audio/video output, text renderer)",
+          "license": "mixed, audit pending: some modules and their linked dependencies are GPL-2.0-or-later (e.g. FAAD2 via libfaad_plugin)",
+          "notice": "exact component/source/build audit is a distribution gate; see THIRD_PARTY_NOTICES.md"
+        },
+        {
+          "component": "FFmpeg libavcodec/libavformat/libavutil",
+          "license": "as compiled into the VLC 3.0.24 plugins (audit pending)",
+          "notice": "source: https://ffmpeg.org/download.html"
+        },
+        {
+          "component": "libass",
+          "license": "ISC",
+          "notice": "styled subtitle rendering"
+        },
+        {
+          "component": "FreeType",
+          "license": "FreeType License (BSD-style)",
+          "notice": "text renderer and attached fonts"
+        },
+        {
+          "component": "fribidi, harfbuzz, fontconfig, freetype dependencies",
+          "license": "as compiled into the VLC 3.0.24 Windows build (audit pending)",
+          "notice": "shipped as part of the VLC 3.0.24 Windows build"
+        }
+      ]
+    },
+    "arm64": {
+      "payload_sha256": "3c8afaf581fe15c98c7278f147b4b45310c28faafdc74badbc04231585a62eba",
+      "version": "3.0.24 Vetinari",
+      "source_manifest": "VideoLAN VLC 3.0.24 Vetinari official Windows arm64 build (download.videolan.org/pub/videolan/vlc/3.0.24/winarm64/)",
+      "copying_txt_first_line": "GNU GENERAL PUBLIC LICENSE",
+      "copying_is_gplv2_text": true,
+      "files": 234,
+      "dlls": 230,
+      "pe_machines": {
+        "0xaa64": 230
+      },
+      "plugin_directories": {
+        "access": 28,
+        "audio_filter": 25,
+        "audio_mixer": 2,
+        "audio_output": 7,
+        "codec": 45,
+        "d3d11": 1,
+        "d3d9": 1,
+        "demux": 47,
+        "misc": 10,
+        "packetizer": 14,
+        "spu": 7,
+        "stream_filter": 9,
+        "text_renderer": 3,
+        "video_chroma": 13,
+        "video_filter": 5,
+        "video_output": 11
+      },
+      "flagged_components": [
+        {
+          "file": "plugins/codec/libavcodec_plugin.dll",
+          "license": "FFmpeg as compiled into VLC (LGPL/GPL mix pending audit)",
+          "note": "audit pending"
+        },
+        {
+          "file": "plugins/codec/libfaad_plugin.dll",
+          "license": "GPL-2.0-or-later (FAAD2)",
+          "note": "GPL plugin kept in payload; wrapper warns the dependency governs the binary"
+        },
+        {
+          "file": "plugins/codec/liblibass_plugin.dll",
+          "license": "libass ISC + HarfBuzz/FreeType dependencies",
+          "note": "dependency texts assembled by upstream"
+        },
+        {
+          "file": "plugins/text_renderer/libfreetype_plugin.dll",
+          "license": "FreeType License (BSD-style)",
+          "note": "notice required"
+        }
+      ],
+      "gpl_named_modules_present": [
+        "plugins/codec/libfaad_plugin.dll"
+      ],
+      "licenses_declared_by_manifest": [
+        {
+          "component": "VLC core (libvlc, libvlccore)",
+          "license": "LGPL-2.1-or-later",
+          "notice": "source: https://download.videolan.org/pub/videolan/vlc/3.0.24/; the COPYING.txt in this payload is the GPLv2 text, not the LGPL text"
+        },
+        {
+          "component": "VLC plugins (demux, codec wrappers, audio/video output, text renderer)",
+          "license": "mixed, audit pending: some modules and their linked dependencies are GPL-2.0-or-later (e.g. FAAD2 via libfaad_plugin)",
+          "notice": "exact component/source/build audit is a distribution gate; see THIRD_PARTY_NOTICES.md"
+        },
+        {
+          "component": "FFmpeg libavcodec/libavformat/libavutil",
+          "license": "as compiled into the VLC 3.0.24 plugins (audit pending)",
+          "notice": "source: https://ffmpeg.org/download.html"
+        },
+        {
+          "component": "libass",
+          "license": "ISC",
+          "notice": "styled subtitle rendering"
+        },
+        {
+          "component": "FreeType",
+          "license": "FreeType License (BSD-style)",
+          "notice": "text renderer and attached fonts"
+        },
+        {
+          "component": "fribidi, harfbuzz, fontconfig, freetype dependencies",
+          "license": "as compiled into the VLC 3.0.24 Windows build (audit pending)",
+          "notice": "shipped as part of the VLC 3.0.24 Windows build"
+        }
+      ]
+    }
+  },
+  "notes": [
+    "COPYING.txt in both payloads is the GPLv2 text (not LGPL); the manifest notice and THIRD_PARTY_NOTICES.md state this discrepancy.",
+    "libfaad_plugin.dll ships in both architectures; FAAD2 is GPL-2.0-or-later, so the payload contains GPL code despite the older blanket \"LGPL\" wording (removed from the notice).",
+    "No source/build audit of FFmpeg/font/subtitle components inside the upstream build; corresponding-source and relinking obligations remain a distribution gate.",
+    "libtransform/librotate are required for display-matrix streams and are kept deliberately.",
+    "Skipped plugin folders/modules are listed in tools/xtask/src/main.rs (VLC_SKIPPED_DIRS, VLC_SKIPPED_PLUGINS); the trimmed set was exercised by the media matrix, not assumed."
+  ]
+}

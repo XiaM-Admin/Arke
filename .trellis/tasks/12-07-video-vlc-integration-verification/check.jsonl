@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "Evidence quality, isolation and unavailable-tool handling"}
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Cross-check playback and lifecycle matrix completeness"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/rendering-4k60.md", "reason": "Reject decoder-count substitutes for actual visible output"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/arke-distribution.md", "reason": "Check tested artifacts match delivery contracts"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/libvlc-embedding.md", "reason": "Check stable runtime and compliance claims remain evidence-backed"}

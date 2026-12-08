@@ -24,6 +24,41 @@ gpui-pre) and at <https://www.apache.org/licenses/LICENSE-2.0>
 Used unmodified from crates.io for fuzzy matching. MPL-2.0 is a file-level copyleft and is
 compatible with Arke's AGPL-3.0 license. Source is available at the link above or on crates.io.
 
+## libVLC 3.0.24 and its plugins (video playback candidate)
+
+The video integration embeds an architecture-specific private VideoLAN VLC 3.0.24 runtime.
+It requires no installed VLC or first-use download. This native payload is under remediation;
+its component-license and corresponding-source audit is not complete and distribution is not
+approved by this notice.
+
+- Project: <https://www.videolan.org/vlc/libvlc.html>
+- Pinned release and upstream source: <https://download.videolan.org/pub/videolan/vlc/3.0.24/>
+- The libVLC API/core source is LGPL-2.1-or-later. That does not establish the license of every
+  distributed plugin or its statically linked dependencies.
+- The candidate payload's `COPYING.txt` is the **GNU GPL version 2** text, not the LGPL text.
+- Both x64 and ARM64 candidates contain `plugins/codec/libfaad_plugin.dll`. The pinned wrapper
+  warns that FAAD2's GPLv2-or-later dependency typically governs the resulting binary. FAAD2 must
+  not be grouped with permissive audio decoders or treated as excluded merely because some
+  other GPL plugins were removed.
+
+The December 8, 2026 inventory found 241 native DLLs in the x64 candidate and 230 in ARM64 (the
+video-filter `libtransform`/`librotate` modules were restored so display-matrix streams render).
+The inspected payload SHA-256 values are respectively
+`ad8f399f47b584c1f0d3c55b9e171c1219e1bca6fe1e5f1985623fffa26672c1` and
+`3c8afaf581fe15c98c7278f147b4b45310c28faafdc74badbc04231585a62eba`.
+Changed payloads require a new audit. A filename skip list or Rust-only license check is not a
+native dependency/license inventory.
+
+Before distribution, the exact native closure must identify each module and its linked
+components, applicable license texts, source versions/build options and corresponding-source
+or other required delivery materials. In particular, the compiled FFmpeg and font/subtitle
+components must not inherit an assumed blanket LGPL/permissive classification.
+
+`ARKE_VLC_RUNTIME_DIR` is an explicit compatible-runtime replacement mechanism under repair.
+Dynamic loading, process isolation, that environment variable and a generic upstream source
+link alone do not certify compliance with all replacement, source or redistribution obligations.
+Any needed component-specific policy exception remains subject to separate approval.
+
 ## Other dependencies
 
 `image`, `zip`, `tar`, `flate2`, `sevenz-rust2`, `notify`, `flume`, `windows`, `russh` and

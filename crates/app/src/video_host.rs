@@ -1,5 +1,7 @@
 //! Video playback runs in a separate process, `arke.exe --video-host`: decoders crash and hang on
-//! damaged files, and the audio and CPU work stay out of Arke's process.
+//! damaged files, and the audio and CPU work stay out of Arke's process. The decoders themselves
+//! are the pinned libVLC runtime the application prepared (`vlc_runtime.rs`), loaded only from that
+//! private directory (`vlc.rs`).
 //!
 //! - One host plays one file; closing Quick Look ends it (the job object ends it with Arke even if
 //!   it is stuck in a decoder).
@@ -11,7 +13,6 @@
 //! - A host that doesn't answer within [`OPEN_TIMEOUT`] ([`OPEN_TIMEOUT_NETWORK`] on a share), or
 //!   that exits before the file is open (a crash), counts as unable to play the file.
 
-use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -30,21 +31,30 @@ use windows::Win32::System::Memory::{
 
 use crate::shell::{
     ShellError, VideoCommand, VideoEvent, VideoMeta, VideoOpenOptions, VideoPlayerHandle,
+    VideoTrack, VideoTrackList,
 };
 
 /// Starts arke.exe as a video host only: no window, no tray, no settings.
 pub(crate) const HOST_ARG: &str = "--video-host";
-/// Frames are fitted inside this, keeping their aspect ratio.
-const MAX_W: u32 = 1920;
-const MAX_H: u32 = 1080;
+/// Version of the command/event messages. A host refuses a different one: an older or newer
+/// `current_exe()` must not be driven by this build's protocol.
+pub(crate) const PROTOCOL: u32 = 3;
+/// Layout identity is checked before either process accesses slot metadata.
+const FRAME_LAYOUT: u32 = 0x4156_0003;
+/// Frames are fitted inside this, keeping their aspect ratio: UHD, the largest picture Quick Look
+/// presents. A smaller stage asks for a smaller frame; the video is never upscaled.
+pub(crate) const MAX_W: u32 = 3840;
+pub(crate) const MAX_H: u32 = 2160;
 /// The longest side a frame may have.
 const MAX_SIDE: u32 = MAX_W;
-/// The pixels a frame may have: a 1920 × 1080 landscape frame and a 1080 × 1920 portrait one
+/// The pixels a frame may have: a 3840 × 2160 landscape frame and a 2160 × 3840 portrait one
 /// both fit.
 const MAX_AREA: u64 = MAX_W as u64 * MAX_H as u64;
 /// Two slots: the host writes the one the reader isn't on.
 const SLOT_COUNT: usize = 2;
-const SLOT_BYTES: usize = (MAX_W as usize) * (MAX_H as usize) * 4;
+// Storage includes worst-case pitch (7 pixels) and line (31 rows) padding in either
+// orientation. This does not enlarge the visible-area limit.
+const SLOT_BYTES: usize = ((MAX_AREA as usize + 38 * MAX_SIDE as usize + 217) * 4 + 31) & !31;
 /// The header has its own page so the frame slots start aligned.
 const HEADER_BYTES: usize = 4096;
 const AREA_BYTES: usize = HEADER_BYTES + SLOT_COUNT * SLOT_BYTES;
@@ -61,6 +71,24 @@ const OPEN_TIMEOUT_NETWORK: Duration = Duration::from_millis(1500);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 
+/// The kind of track a selection command or a track error is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum TrackKind {
+    Audio,
+    Subtitle,
+}
+
+/// One audio or subtitle track, as the engine currently has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Track {
+    /// The engine's id for this track inside this media. Opaque: never an index into the list.
+    pub(crate) id: i64,
+    /// The engine's own label ("Track 1", "English", the ASS title).
+    pub(crate) name: String,
+    /// Whether the engine has this track selected right now.
+    pub(crate) selected: bool,
+}
+
 /// What Arke asks of the running host.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Command {
@@ -76,6 +104,11 @@ pub(crate) enum Command {
         /// speed set before it).
         rate: f64,
         frames: String,
+        /// Protocol version of this message (see [`PROTOCOL`]); a host refuses a mismatch.
+        protocol: u32,
+        /// The video runtime the application prepared, so the host can refuse a mixture.
+        runtime_version: String,
+        runtime_manifest: String,
     },
     Play,
     Pause,
@@ -90,6 +123,18 @@ pub(crate) enum Command {
     },
     SetRate {
         rate: f64,
+    },
+    /// Select an audio track by the engine id from [`Event::Tracks`].
+    SelectAudio {
+        id: i64,
+    },
+    /// Select a subtitle track by engine id, or `-1` for none.
+    SelectSubtitle {
+        id: i64,
+    },
+    /// Load an external subtitle file (local or UNC) into the running media.
+    AttachSubtitle {
+        path: PathBuf,
     },
     Close,
 }
@@ -114,40 +159,17 @@ pub(crate) enum Event {
     Frame { seq: u64, position_ms: u64 },
     /// The speed the engine plays at now (1 is normal), its own correction included.
     Rate { rate: f64 },
+    /// The engine's audio and subtitle tracks, with the ones it has selected. Sent whenever the
+    /// streams or the selection change; a setter returning success is not proof of either.
+    Tracks {
+        revision: u64,
+        audio: Vec<Track>,
+        subtitles: Vec<Track>,
+    },
+    /// A track request the engine refused; playback and the current selection carry on.
+    TrackError { kind: TrackKind, reason: String },
     /// Playback stopped for good; `reason` says why.
     Error { reason: String },
-}
-
-/// The URL Media Foundation opens for a Windows path: `C:\a b\c.mp4` becomes
-/// `file:///C:/a%20b/c.mp4` and `\\nas\share\c.mp4` becomes `file://nas/share/c.mp4`.
-///
-/// Only the characters that would break the URL are percent-encoded, and only ASCII ones
-/// (`%`, `#`, `?`, space, controls). Everything else, non-ASCII included, stays as it is:
-/// Media Foundation decodes percent-escapes in the system ANSI code page, so UTF-8 escapes
-/// turn a CJK path into mojibake and the file "cannot be played".
-pub(crate) fn file_url(path: &Path) -> String {
-    let text = path.as_os_str().to_string_lossy().replace('\\', "/");
-    let mut url = String::from("file://");
-    if let Some(share) = text.strip_prefix("//") {
-        url.push_str(share);
-    } else {
-        url.push('/');
-        url.push_str(text.trim_start_matches('/'));
-    }
-    let mut escaped = String::with_capacity(url.len());
-    for c in url.chars() {
-        let escape =
-            c.is_ascii() && (c == '%' || c == '#' || c == '?' || c == ' ' || c.is_ascii_control());
-        if !escape {
-            escaped.push(c);
-            continue;
-        }
-        let mut buf = [0u8; 4];
-        for b in c.encode_utf8(&mut buf).as_bytes() {
-            let _ = write!(escaped, "%{b:02X}");
-        }
-    }
-    escaped
 }
 
 /// The frame size for a `width` x `height` video fitted inside `max_w` x `max_h`: its own size when
@@ -186,19 +208,133 @@ const fn fits(width: u32, height: u32) -> bool {
         && (width as u64) * (height as u64) <= MAX_AREA
 }
 
+/// Immutable visible geometry and addressable storage of one output generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FrameLayout {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) stride: u32,
+    pub(crate) lines: u32,
+    pub(crate) generation: u64,
+}
+
+impl FrameLayout {
+    pub(crate) fn new(width: u32, height: u32, generation: u64) -> Result<Self, &'static str> {
+        let layout = Self {
+            width,
+            height,
+            stride: width
+                .checked_mul(4)
+                .and_then(|n| n.checked_add(31))
+                .ok_or("pitch overflow")?
+                & !31,
+            lines: height.checked_add(31).ok_or("line overflow")? & !31,
+            generation,
+        };
+        layout.byte_len()?;
+        Ok(layout)
+    }
+
+    pub(crate) fn byte_len(self) -> Result<usize, &'static str> {
+        let bytes = (self.stride as usize)
+            .checked_mul(self.lines as usize)
+            .ok_or("storage overflow")?;
+        if !fits(self.width, self.height)
+            || self.generation == 0
+            || self.stride < self.width * 4
+            || self.lines < self.height
+            || !self.stride.is_multiple_of(32)
+            || !self.lines.is_multiple_of(32)
+            || bytes > SLOT_BYTES
+        {
+            return Err("invalid visible geometry or aligned frame storage");
+        }
+        Ok(bytes)
+    }
+}
+
+/// The subtitle sidecars Quick Look offers by itself: files in the video's own folder whose name is
+/// exactly the video's stem plus `.ass` or `.srt` (either case), ASS first — the precedence the
+/// reviewed plan asks for. No recursion, no other folders, no download. An error (a share that is
+/// gone, a permission) is not a failure to play: the result is simply empty.
+///
+/// The list travels in the `Open` message, so the choice is made once, before the first frame, and
+/// the host never has to look at the media's folder itself.
+pub(crate) fn sidecar_subtitles(video: &Path) -> Vec<PathBuf> {
+    let (Some(folder), Some(stem)) = (video.parent(), video.file_stem()) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut ass = Vec::new();
+    let mut srt = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(ext) = path.extension() else {
+            continue;
+        };
+        let Some(name_stem) = path.file_stem() else {
+            continue;
+        };
+        if !name_stem.eq_ignore_ascii_case(stem) {
+            continue;
+        }
+        let ext = ext.to_string_lossy().to_ascii_lowercase();
+        match ext.as_str() {
+            "ass" => ass.push(path),
+            "srt" => srt.push(path),
+            _ => {}
+        }
+    }
+    // The extension match is case-insensitive, so `clip.SRT` and `clip.srt` both count; order the
+    // lists so the result is stable whatever the directory enumeration returns.
+    ass.sort();
+    srt.sort();
+    ass.extend(srt);
+    ass
+}
 // ───────────────────────── Shared frames ─────────────────────────
 
-/// The header of the shared buffer, read and written by both processes.
+const SLOT_FREE: u32 = 0;
+const SLOT_WRITING: u32 = 1;
+const SLOT_READING: u32 = 2;
+
+/// Only the lease holder accesses pixels. Metadata stays unchanged for that lease.
 #[repr(C)]
-struct Header {
-    /// Bumped after each frame is published; 0 until the first one.
-    write_seq: AtomicU64,
-    /// The slot holding the newest frame.
-    active_slot: AtomicU32,
+#[derive(Default)]
+struct SlotHeader {
+    lease: AtomicU32,
     width: AtomicU32,
     height: AtomicU32,
     stride: AtomicU32,
-    pts_ms: AtomicU64,
+    lines: AtomicU32,
+    generation: AtomicU64,
+    sequence: AtomicU64,
+    playback_position_ms: AtomicU64,
+}
+
+#[repr(C)]
+struct Header {
+    write_seq: AtomicU64,
+    active_slot: AtomicU32,
+    layout_identity: AtomicU32,
+    /// At most one pipe wakeup is outstanding, acknowledged after the reader handles it.
+    notification: AtomicU32,
+    slots: [SlotHeader; SLOT_COUNT],
+}
+
+struct ReadLease<'a> {
+    frames: &'a MappedFrames,
+    slot: usize,
+}
+
+impl Drop for ReadLease<'_> {
+    fn drop(&mut self) {
+        self.frames.header().slots[self.slot]
+            .lease
+            .store(SLOT_FREE, Ordering::Release);
+    }
 }
 
 /// One frame copied out of the shared buffer.
@@ -231,6 +367,10 @@ impl Drop for MappedFrames {
 
 impl MappedFrames {
     /// Creates the buffer Arke reads and names it for the host.
+    #[allow(
+        clippy::cast_ptr_alignment,
+        reason = "a mapped view starts at a page boundary, which satisfies Header's alignment"
+    )]
     pub(crate) fn create() -> std::io::Result<(String, Self)> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let name = format!(
@@ -255,14 +395,20 @@ impl MappedFrames {
                 let _ = CloseHandle(map);
                 return Err(std::io::Error::last_os_error());
             }
-            Ok((
-                name,
-                Self {
-                    map,
-                    base,
-                    view: base.Value.cast::<u8>(),
-                },
-            ))
+            let frames = Self {
+                map,
+                base,
+                view: base.Value.cast::<u8>(),
+            };
+            // SAFETY: this new section is exclusively initialized before its name is sent.
+            frames.view.cast::<Header>().write(Header {
+                write_seq: AtomicU64::new(0),
+                active_slot: AtomicU32::new(0),
+                layout_identity: AtomicU32::new(FRAME_LAYOUT),
+                notification: AtomicU32::new(0),
+                slots: std::array::from_fn(|_| SlotHeader::default()),
+            });
+            Ok((name, frames))
         }
     }
 
@@ -277,11 +423,18 @@ impl MappedFrames {
                 let _ = CloseHandle(map);
                 return Err(std::io::Error::last_os_error());
             }
-            Ok(Self {
+            let frames = Self {
                 map,
                 base,
                 view: base.Value.cast::<u8>(),
-            })
+            };
+            if frames.header().layout_identity.load(Ordering::Acquire) != FRAME_LAYOUT {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "video frame layout mismatch",
+                ));
+            }
+            Ok(frames)
         }
     }
 
@@ -294,81 +447,170 @@ impl MappedFrames {
         unsafe { &*self.view.cast::<Header>() }
     }
 
-    const fn slot(&self, slot: usize, len: usize) -> &[u8] {
-        // SAFETY: callers check the slot index and that `len` fits the slot.
-        unsafe { std::slice::from_raw_parts(self.view.add(HEADER_BYTES + slot * SLOT_BYTES), len) }
+    /// Try both slots without waiting for the UI. A slow reader keeps its lease across
+    /// arbitrarily many producer frames; the producer can reuse the other slot.
+    pub(crate) fn try_write(&self) -> Option<usize> {
+        let first = 1 - self.header().active_slot.load(Ordering::Acquire) as usize % SLOT_COUNT;
+        [first, 1 - first].into_iter().find(|&slot| {
+            let meta = &self.header().slots[slot];
+            if meta
+                .lease
+                .compare_exchange(
+                    SLOT_FREE,
+                    SLOT_WRITING,
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                )
+                .is_err()
+            {
+                return false;
+            }
+            meta.sequence.store(0, Ordering::Relaxed);
+            true
+        })
     }
 
-    /// Writes one frame (rows `src_stride` bytes apart in `src`) into the slot the reader isn't on,
-    /// then publishes it. Returns its sequence number.
-    pub(crate) fn write_frame(
+    /// # Safety
+    /// The caller holds this slot's writer lease through the last pixel access.
+    pub(crate) unsafe fn slot_data(&self, slot: usize) -> *mut u8 {
+        assert!(slot < SLOT_COUNT);
+        // SAFETY: the checked slot lies in this mapping.
+        unsafe { self.view.add(HEADER_BYTES + slot * SLOT_BYTES) }
+    }
+
+    pub(crate) fn cancel_write(&self, slot: usize) {
+        self.header().slots[slot]
+            .lease
+            .store(SLOT_FREE, Ordering::Release);
+    }
+
+    /// Publish only a completed, exclusively owned picture. Failure is never an old success.
+    pub(crate) fn publish(
+        &self,
+        slot: usize,
+        layout: FrameLayout,
+        playback_position_ms: u64,
+    ) -> Result<u64, &'static str> {
+        layout.byte_len()?;
+        let header = self.header();
+        let meta = header.slots.get(slot).ok_or("invalid frame slot")?;
+        if meta.lease.load(Ordering::Relaxed) != SLOT_WRITING {
+            return Err("frame publication without a writer lease");
+        }
+        meta.width.store(layout.width, Ordering::Relaxed);
+        meta.height.store(layout.height, Ordering::Relaxed);
+        meta.stride.store(layout.stride, Ordering::Relaxed);
+        meta.lines.store(layout.lines, Ordering::Relaxed);
+        meta.generation.store(layout.generation, Ordering::Relaxed);
+        meta.playback_position_ms
+            .store(playback_position_ms, Ordering::Relaxed);
+        let seq = header.write_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        meta.sequence.store(seq, Ordering::Relaxed);
+        header.active_slot.store(slot as u32, Ordering::Release);
+        meta.lease.store(SLOT_FREE, Ordering::Release);
+        Ok(seq)
+    }
+
+    pub(crate) fn request_notification(&self) -> bool {
+        self.header()
+            .notification
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    fn acknowledge_notification(&self) {
+        self.header().notification.store(0, Ordering::Release);
+    }
+
+    fn try_read(&self) -> Option<ReadLease<'_>> {
+        let header = self.header();
+        if header.write_seq.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let slot = header.active_slot.load(Ordering::Acquire) as usize;
+        let meta = header.slots.get(slot)?;
+        meta.lease
+            .compare_exchange(
+                SLOT_FREE,
+                SLOT_READING,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            )
+            .ok()?;
+        let lease = ReadLease { frames: self, slot };
+        if meta.sequence.load(Ordering::Relaxed) == 0 {
+            return None;
+        }
+        Some(lease)
+    }
+
+    #[cfg(test)]
+    fn write_frame(
         &mut self,
         width: u32,
         height: u32,
         src_stride: usize,
         src: &[u8],
-        pts_ms: u64,
-    ) -> u64 {
-        if !fits(width, height) {
-            return self.header().write_seq.load(Ordering::Relaxed);
+        position_ms: u64,
+    ) -> Result<Option<u64>, &'static str> {
+        let layout = FrameLayout::new(width, height, 1)?;
+        let row = width as usize * 4;
+        let required = src_stride
+            .checked_mul(height as usize - 1)
+            .and_then(|n| n.checked_add(row))
+            .ok_or("source overflow")?;
+        if src_stride < row || src.len() < required {
+            return Err("short source frame");
         }
-        let stride = width as usize * 4;
-        if src.len() < src_stride * (height as usize - 1) + stride {
-            return self.header().write_seq.load(Ordering::Relaxed);
-        }
-        let slot = 1 - (self.header().active_slot.load(Ordering::Acquire) as usize);
-        let view = self.view;
-        // SAFETY: the slot index is 0 or 1 and the slot holds `SLOT_BYTES`, at least
-        // `stride * height` with the size checks above.
-        let dst = unsafe {
-            std::slice::from_raw_parts_mut(
-                view.add(HEADER_BYTES + slot * SLOT_BYTES),
-                stride * height as usize,
-            )
+        let Some(slot) = self.try_write() else {
+            return Ok(None);
         };
-        for (dst_row, src_row) in dst
-            .chunks_exact_mut(stride)
-            .zip(src.chunks_exact(src_stride))
-        {
-            dst_row.copy_from_slice(&src_row[..stride]);
+        // SAFETY: the writer lease and validated layout cover every destination row.
+        unsafe {
+            for y in 0..height as usize {
+                std::ptr::copy_nonoverlapping(
+                    src.as_ptr().add(y * src_stride),
+                    self.slot_data(slot).add(y * layout.stride as usize),
+                    row,
+                );
+            }
         }
-        let header = self.header();
-        header.width.store(width, Ordering::Relaxed);
-        header.height.store(height, Ordering::Relaxed);
-        header.stride.store(stride as u32, Ordering::Relaxed);
-        header.pts_ms.store(pts_ms, Ordering::Relaxed);
-        header.active_slot.store(slot as u32, Ordering::Release);
-        header.write_seq.fetch_add(1, Ordering::Release) + 1
+        let result = self.publish(slot, layout, position_ms);
+        if result.is_err() {
+            self.cancel_write(slot);
+        }
+        result.map(Some)
     }
 
-    /// Copies the newest published frame, retrying once when the host replaced it mid-copy.
+    /// The reader lease, not a sequence retry, excludes writes until the copy is complete.
     pub(crate) fn read_frame(&mut self) -> Option<Frame> {
-        for _ in 0..2 {
-            let header = self.header();
-            let seq = header.write_seq.load(Ordering::Acquire);
-            if seq == 0 {
-                return None;
-            }
-            let slot = header.active_slot.load(Ordering::Acquire) as usize;
-            let (width, height) = (
-                header.width.load(Ordering::Relaxed),
-                header.height.load(Ordering::Relaxed),
-            );
-            if slot >= SLOT_COUNT || !fits(width, height) {
-                return None;
-            }
-            let bgra = self
-                .slot(slot, width as usize * height as usize * 4)
-                .to_vec();
-            if self.header().write_seq.load(Ordering::Acquire) == seq {
-                return Some(Frame {
-                    width,
-                    height,
-                    bgra,
-                });
-            }
+        let lease = self.try_read()?;
+        let meta = &self.header().slots[lease.slot];
+        let layout = FrameLayout {
+            width: meta.width.load(Ordering::Relaxed),
+            height: meta.height.load(Ordering::Relaxed),
+            stride: meta.stride.load(Ordering::Relaxed),
+            lines: meta.lines.load(Ordering::Relaxed),
+            generation: meta.generation.load(Ordering::Relaxed),
+        };
+        layout.byte_len().ok()?;
+        let row = layout.width as usize * 4;
+        let mut bgra = Vec::with_capacity(row * layout.height as usize);
+        // SAFETY: the read lease excludes writers and the validated layout bounds all rows.
+        let src = unsafe {
+            std::slice::from_raw_parts(
+                self.view.add(HEADER_BYTES + lease.slot * SLOT_BYTES),
+                layout.stride as usize * layout.height as usize,
+            )
+        };
+        for line in src.chunks_exact(layout.stride as usize) {
+            bgra.extend_from_slice(&line[..row]);
         }
-        None
+        Some(Frame {
+            width: layout.width,
+            height: layout.height,
+            bgra,
+        })
     }
 }
 
@@ -379,10 +621,38 @@ pub(crate) fn open(
     path: &Path,
     options: &VideoOpenOptions,
 ) -> Result<(Box<dyn VideoPlayerHandle>, flume::Receiver<VideoEvent>), ShellError> {
+    // The exe may be mid-swap for an update: a host launched from it could run mixed bytes.
+    // Playback starts again after the restart.
+    if crate::update::is_replacing() {
+        return Err(ShellError::Host(
+            "Arke is updating; video plays again after the restart".into(),
+        ));
+    }
+    // First use unpacks the bundled runtime; on every later start this is a verified directory
+    // lookup. Called here, on the background thread that opens the player, so the wait never
+    // reaches the UI thread.
+    let runtime = prepared_runtime()?;
+    open_with_runtime(path, options, Some(runtime))
+}
+
+/// Opens a player with the run-unpacked private runtime, waiting for it when this is the first use.
+/// The caller is a background thread, so unpacking never blocks the UI.
+fn prepared_runtime() -> Result<&'static crate::vlc_runtime::Prepared, ShellError> {
+    crate::vlc_runtime::prepare().map_err(|e| ShellError::Host(e.to_string()))
+}
+
+/// Starts a host that loads the video runtime at `runtime` (a directory holding `libvlc.dll`).
+/// `runtime` is `None` before the private runtime is ready: the host then reports that it can't
+/// open the file, which is a runtime-preparation failure, not a codec one.
+pub(crate) fn open_with_runtime(
+    path: &Path,
+    options: &VideoOpenOptions,
+    runtime: Option<&crate::vlc_runtime::Prepared>,
+) -> Result<(Box<dyn VideoPlayerHandle>, flume::Receiver<VideoEvent>), ShellError> {
     let (name, frames) = MappedFrames::create()
         .map_err(|e| ShellError::Host(format!("no shared memory for the video host: {e}")))?;
     let mut child =
-        spawn().map_err(|e| ShellError::Host(format!("video host can't start: {e}")))?;
+        spawn(runtime).map_err(|e| ShellError::Host(format!("video host can't start: {e}")))?;
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill();
         return Err(ShellError::Host("no pipes to the video host".into()));
@@ -396,6 +666,9 @@ pub(crate) fn open(
         muted: options.muted,
         rate: options.rate,
         frames: name,
+        protocol: PROTOCOL,
+        runtime_version: runtime.map_or_else(String::new, |r| r.version.clone()),
+        runtime_manifest: runtime.map_or_else(String::new, |r| r.manifest.clone()),
     };
     let line = serde_json::to_string(&request)
         .map_err(|e| ShellError::Host(format!("can't encode the video request: {e}")))?;
@@ -408,12 +681,21 @@ pub(crate) fn open(
     }
     let (tx, events) = flume::unbounded();
     let ready = Arc::new(AtomicBool::new(false));
-    let reader = start_reader(stdout, frames, tx.clone(), Arc::clone(&ready));
+    // The watchdog may only report on THIS session: a slow open whose Quick Look was already
+    // closed (or replaced) must die with its session instead of erroring into the next one.
+    let alive = Arc::new(AtomicBool::new(true));
+    let reader = start_reader(
+        stdout,
+        frames,
+        tx.clone(),
+        Arc::clone(&ready),
+        Arc::clone(&alive),
+    );
     if reader.is_err() {
         let _ = child.kill();
         return Err(ShellError::Host("no thread to read the video".into()));
     }
-    if start_watchdog(path, ready, tx).is_err() {
+    if start_watchdog(path, ready, tx, Arc::clone(&alive)).is_err() {
         let _ = child.kill();
         return Err(ShellError::Host("no thread to watch the video".into()));
     }
@@ -421,6 +703,7 @@ pub(crate) fn open(
         child,
         stdin: Mutex::new(Some(stdin)),
         closed: AtomicBool::new(false),
+        alive,
     };
     Ok((Box::new(player), events))
 }
@@ -430,6 +713,8 @@ struct Session {
     child: Child,
     stdin: Mutex<Option<ChildStdin>>,
     closed: AtomicBool,
+    /// Shared with the reader and watchdog threads; cleared when this session ends.
+    alive: Arc<AtomicBool>,
 }
 
 impl Session {
@@ -457,6 +742,11 @@ impl VideoPlayerHandle for Session {
             VideoCommand::SetVolume(volume) => Command::SetVolume { volume },
             VideoCommand::SetMuted(muted) => Command::SetMuted { muted },
             VideoCommand::SetRate(rate) => Command::SetRate { rate },
+            VideoCommand::SelectAudio(id) => Command::SelectAudio { id },
+            VideoCommand::SelectSubtitle(id) => Command::SelectSubtitle {
+                id: id.unwrap_or(-1),
+            },
+            VideoCommand::AttachSubtitle(path) => Command::AttachSubtitle { path },
         });
     }
 
@@ -464,6 +754,7 @@ impl VideoPlayerHandle for Session {
         if self.closed.swap(true, Ordering::Relaxed) {
             return;
         }
+        self.alive.store(false, Ordering::Relaxed);
         self.send(&Command::Close);
         *self.stdin.lock() = None;
         // The host ends on Close; killing it anyway means a stuck decoder can't keep playing audio.
@@ -478,11 +769,21 @@ impl Drop for Session {
     }
 }
 
+/// One engine track as the UI sees it.
+fn track_to_ui(track: Track) -> VideoTrack {
+    VideoTrack {
+        id: track.id,
+        name: track.name,
+        selected: track.selected,
+    }
+}
+
 fn start_reader(
     stdout: ChildStdout,
     mut frames: MappedFrames,
     tx: flume::Sender<VideoEvent>,
     ready: Arc<AtomicBool>,
+    alive: Arc<AtomicBool>,
 ) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("video-host-read".into())
@@ -520,7 +821,15 @@ fn start_reader(
                         })
                         .is_ok(),
                     Event::Frame { position_ms, .. } => {
-                        match frames.read_frame().and_then(|frame| {
+                        // One outstanding frame at most. Other events retain reliable ordering.
+                        // A busy UI skips this wakeup and reads the newest slot on the next one.
+                        let frame = if tx.is_empty() {
+                            frames.read_frame()
+                        } else {
+                            None
+                        };
+                        frames.acknowledge_notification();
+                        match frame.and_then(|frame| {
                             crate::media::bgra_to_render_image(
                                 frame.width,
                                 frame.height,
@@ -534,15 +843,34 @@ fn start_reader(
                         }
                     }
                     Event::Rate { rate } => tx.send(VideoEvent::Rate(rate)).is_ok(),
+                    Event::Tracks {
+                        revision,
+                        audio,
+                        subtitles,
+                    } => tx
+                        .send(VideoEvent::Tracks(VideoTrackList {
+                            revision,
+                            audio: audio.into_iter().map(track_to_ui).collect(),
+                            subtitles: subtitles.into_iter().map(track_to_ui).collect(),
+                        }))
+                        .is_ok(),
+                    Event::TrackError { kind, reason } => tx
+                        .send(VideoEvent::TrackError {
+                            subtitle: kind == TrackKind::Subtitle,
+                            reason,
+                        })
+                        .is_ok(),
                     Event::Error { reason } => tx.send(VideoEvent::Error(reason)).is_ok(),
                 };
                 if !keep_going {
                     break;
                 }
             }
-            // The host ended: a crash, or it was closed. A closed session has dropped its
-            // receiver, so only a real loss reaches the UI.
-            let _ = tx.send(VideoEvent::Error("the video host stopped".into()));
+            // The host ended: a crash, or it was closed. A session that was already closed (its
+            // Quick Look gone, or replaced by a newer one) stays silent.
+            if alive.load(Ordering::Relaxed) {
+                let _ = tx.send(VideoEvent::Error("the video host stopped".into()));
+            }
         })
         .map(|_| ())
 }
@@ -553,6 +881,7 @@ fn start_watchdog(
     path: &Path,
     ready: Arc<AtomicBool>,
     tx: flume::Sender<VideoEvent>,
+    alive: Arc<AtomicBool>,
 ) -> std::io::Result<()> {
     let timeout = if arke_core::path::is_unc(path) {
         OPEN_TIMEOUT_NETWORK
@@ -565,12 +894,12 @@ fn start_watchdog(
         .spawn(move || {
             let deadline = Instant::now() + timeout;
             while Instant::now() < deadline {
-                if ready.load(Ordering::Relaxed) {
+                if ready.load(Ordering::Relaxed) || !alive.load(Ordering::Relaxed) {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            if !ready.load(Ordering::Relaxed) {
+            if alive.load(Ordering::Relaxed) && !ready.load(Ordering::Relaxed) {
                 log::warn!(
                     "video host: {} did not open in {} ms",
                     path.display(),
@@ -604,11 +933,26 @@ fn host_command() -> std::io::Result<ProcessCommand> {
     Ok(command)
 }
 
-fn spawn() -> std::io::Result<Child> {
-    let child = host_command()?
+fn spawn(runtime: Option<&crate::vlc_runtime::Prepared>) -> std::io::Result<Child> {
+    let mut command = host_command()?;
+    if let Some(runtime) = runtime {
+        // The only place the host learns where its runtime is: it never searches for a VLC.
+        command.env("ARKE_VLC_RUNTIME", &runtime.dir);
+    }
+    // A diagnostic run can keep the host's own log: `ARKE_VIDEO_HOST_LOG=<file>` writes the
+    // decoder's stderr there instead of discarding it (acceptance runs need the negotiated output
+    // size and the engine's warnings). A normal run discards it.
+    let stderr = std::env::var_os("ARKE_VIDEO_HOST_LOG").map_or_else(Stdio::null, |path| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_or_else(|_| Stdio::null(), Stdio::from)
+    });
+    let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(stderr)
         .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
         .spawn()?;
     crate::thumb_host::end_with_arke(&child, "video");
@@ -620,6 +964,12 @@ fn spawn() -> std::io::Result<Child> {
 /// Entry point of `arke.exe --video-host`: waits for the Open command, plays until Close, and ends
 /// with the pipe.
 pub(crate) fn run() {
+    // The host's own log (the decoder's warnings, the negotiated picture size) goes to stderr,
+    // which the parent either discards or points at a file for a diagnostic run
+    // (`ARKE_VIDEO_HOST_LOG`). `warn` by default: a normal run stays quiet.
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+        .format_timestamp_millis()
+        .init();
     let (tx, rx) = flume::unbounded::<Command>();
     let _ = std::thread::Builder::new()
         .name("video-host-in".into())
@@ -643,10 +993,29 @@ pub(crate) fn run() {
         muted,
         rate,
         frames,
+        protocol,
+        runtime_version,
+        runtime_manifest,
     }) = rx.recv()
     else {
         return;
     };
+    if protocol != PROTOCOL {
+        send(
+            &mut out,
+            &Event::Error {
+                reason: "the video host is a different version".into(),
+            },
+        );
+        return;
+    }
+    let runtime_dir = std::env::var_os("ARKE_VLC_RUNTIME").map(PathBuf::from);
+    if let Err(reason) =
+        verify_runtime_identity(&runtime_version, &runtime_manifest, runtime_dir.as_deref())
+    {
+        send(&mut out, &Event::Error { reason });
+        return;
+    }
     let Ok(frames) = MappedFrames::attach(&frames) else {
         send(
             &mut out,
@@ -656,26 +1025,76 @@ pub(crate) fn run() {
         );
         return;
     };
-    let mut player = match Player::open(&path, max_w, max_h, rate, volume, muted, frames) {
+    let mut player = match Player::open(
+        &path,
+        max_w,
+        max_h,
+        rate,
+        volume,
+        muted,
+        frames,
+        &runtime_version,
+    ) {
         Ok(player) => player,
         Err(reason) => {
             send(&mut out, &Event::Error { reason });
             return;
         }
     };
-    if autoplay {
-        player.command(Command::Play);
-    }
+    player.start(autoplay);
     loop {
         match rx.recv_timeout(player.idle()) {
             Ok(Command::Close) | Err(flume::RecvTimeoutError::Disconnected) => break,
             // A second Open never comes; ignore it rather than starting over. A timeout just
-            // means no command arrived: pump the player below.
+            // means no command arrived: report and pump the player below.
             Ok(Command::Open { .. }) | Err(flume::RecvTimeoutError::Timeout) => {}
             Ok(command) => player.command(command),
         }
-        player.pump(&mut |event| send(&mut out, &event));
+        if let Some(event) = player.metadata() {
+            send(&mut out, &event);
+        }
+        let mut failed = false;
+        player.pump(&mut |event| {
+            failed |= matches!(event, Event::Error { .. });
+            send(&mut out, &event);
+        });
+        if failed {
+            break;
+        }
     }
+}
+
+/// The host checks, in the decoder process, that it was handed the runtime the application
+/// prepared. An empty pair is the diagnostic/test path; `user-supplied` is the explicit user
+/// replacement (its version is only logged); otherwise the configured directory's `libvlc.dll`
+/// must hash to the identity carried in the Open message, and the loaded version is checked
+/// against `runtime_version` by the engine before any media is opened.
+fn verify_runtime_identity(
+    version: &str,
+    manifest: &str,
+    runtime_dir: Option<&Path>,
+) -> Result<(), String> {
+    if version.is_empty() && manifest.is_empty() {
+        return Ok(());
+    }
+    if manifest == "user-supplied" {
+        return Ok(());
+    }
+    let hex = |text: &str| {
+        text.len() == 64
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    if version.is_empty() || !hex(manifest) {
+        return Err("unrecognized video runtime identity".into());
+    }
+    let dir = runtime_dir.ok_or_else(|| "no video runtime directory was provided".to_string())?;
+    let actual = crate::vlc_runtime::file_sha256(&dir.join("libvlc.dll"))?;
+    if actual != manifest {
+        return Err("the video runtime does not match the one this build prepared".into());
+    }
+    Ok(())
 }
 
 fn send(out: &mut impl Write, event: &Event) {
@@ -686,9 +1105,18 @@ fn send(out: &mut impl Write, event: &Event) {
 }
 
 #[cfg(not(test))]
-use crate::win_video::Player;
+use crate::vlc::Player;
 #[cfg(test)]
 use fake::Player;
+
+// Compile and test the real FFI/callback implementation as well as the protocol fake.
+#[cfg(test)]
+#[path = "vlc.rs"]
+#[allow(
+    dead_code,
+    reason = "production engine included for direct callback regression tests"
+)]
+mod production_vlc;
 
 /// Stands in for Media Foundation in the tests, which have no codecs to lean on: the file name
 /// chooses what happens and frames are plain colors at 30 fps for a minute.
@@ -728,6 +1156,7 @@ mod fake {
             _volume: f32,
             _muted: bool,
             frames: MappedFrames,
+            _expected_version: &str,
         ) -> Result<Self, String> {
             let name = path
                 .file_name()
@@ -763,13 +1192,32 @@ mod fake {
             })
         }
 
+        /// The stand-in has nothing to prepare: the file is already "open".
+        pub(crate) fn start(&mut self, autoplay: bool) {
+            if autoplay {
+                self.command(Command::Play);
+            }
+        }
+
+        /// No engine to ask: the size and length are the ones `open` decided on.
+        #[allow(
+            clippy::unused_self,
+            reason = "the engine's version reads the player; the stand-in has nothing to ask"
+        )]
+        pub(crate) fn metadata(&mut self) -> Option<Event> {
+            None
+        }
+
         pub(crate) fn command(&mut self, command: Command) {
             match command {
                 Command::Open { .. }
                 | Command::Close
                 | Command::SetVolume { .. }
                 | Command::SetMuted { .. }
-                | Command::SetRate { .. } => {}
+                | Command::SetRate { .. }
+                | Command::SelectAudio { .. }
+                | Command::SelectSubtitle { .. }
+                | Command::AttachSubtitle { .. } => {}
                 Command::Play => {
                     if self.ended {
                         self.position_ms = 0;
@@ -805,10 +1253,12 @@ mod fake {
                 self.last_frame = Instant::now();
                 self.position_ms = (self.position_ms + 33).min(self.duration_ms);
                 self.write_frame();
-                emit(Event::Frame {
-                    seq: self.seq,
-                    position_ms: self.position_ms,
-                });
+                if self.frames.request_notification() {
+                    emit(Event::Frame {
+                        seq: self.seq,
+                        position_ms: self.position_ms,
+                    });
+                }
                 if self.position_ms >= self.duration_ms {
                     self.playing = false;
                     self.ended = true;
@@ -840,13 +1290,19 @@ mod fake {
         fn write_frame(&mut self) {
             let bytes = (self.position_ms % 251) as u8;
             let pixels = vec![bytes; (self.width as usize) * (self.height as usize) * 4];
-            self.seq = self.frames.write_frame(
-                self.width,
-                self.height,
-                self.width as usize * 4,
-                &pixels,
-                self.position_ms,
-            );
+            if let Some(seq) = self
+                .frames
+                .write_frame(
+                    self.width,
+                    self.height,
+                    self.width as usize * 4,
+                    &pixels,
+                    self.position_ms,
+                )
+                .expect("valid fake frame")
+            {
+                self.seq = seq;
+            }
         }
     }
 }
@@ -888,13 +1344,68 @@ pub(crate) mod tests {
             .unwrap_or_else(|e| panic!("no {what}: {e}"))
     }
 
+    /// The host only accepts the runtime the application prepared: a wrong digest, a missing
+    /// directory or an unknown identity is refused before any media is opened.
+    #[test]
+    fn runtime_identities_are_verified_in_the_host() {
+        let temp = std::env::temp_dir().join(format!("arke-identity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).expect("a directory");
+        let dll = temp.join("libvlc.dll");
+        std::fs::write(&dll, b"libvlc").expect("a file");
+        assert!(
+            verify_runtime_identity("", "", Some(&temp)).is_ok(),
+            "test path"
+        );
+        assert!(
+            verify_runtime_identity("", "user-supplied", None).is_ok(),
+            "explicit user runtime"
+        );
+        let digest = crate::vlc_runtime::file_sha256(&dll).expect("hashed");
+        assert!(verify_runtime_identity("3.0.24", &digest, Some(&temp)).is_ok());
+        let wrong = "0".repeat(64);
+        assert!(
+            verify_runtime_identity("3.0.24", &wrong, Some(&temp)).is_err(),
+            "wrong digest"
+        );
+        assert!(
+            verify_runtime_identity("3.0.24", &digest, None).is_err(),
+            "no directory"
+        );
+        assert!(verify_runtime_identity("3.0.24", "not-a-digest", Some(&temp)).is_err());
+        assert!(
+            verify_runtime_identity("", &digest, Some(&temp)).is_err(),
+            "no version"
+        );
+        std::fs::write(&dll, b"other").expect("edited");
+        assert!(
+            verify_runtime_identity("3.0.24", &digest, Some(&temp)).is_err(),
+            "changed bytes"
+        );
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// During an update replacement no host may launch from the exe being swapped.
+    #[test]
+    fn opening_a_video_while_an_update_replaces_the_exe_is_refused() {
+        crate::update::begin_replacing();
+        let result = open(Path::new(r"C:\clips\holiday.mp4"), &options());
+        crate::update::end_replacing();
+        assert!(
+            matches!(result, Err(ShellError::Host(ref reason)) if reason.contains("updating")),
+            "refused: {:?}",
+            result.err()
+        );
+        assert!(!crate::update::is_replacing(), "the gate is cleared after");
+    }
+
     #[test]
     fn a_written_frame_reads_back_whole() {
         let (_, mut frames) = MappedFrames::create().expect("a buffer");
         assert!(frames.read_frame().is_none(), "no frame before the first");
         let pixels: Vec<u8> = (0..4 * 4 * 4).map(|i| i as u8).collect();
         let seq = frames.write_frame(4, 4, 16, &pixels, 40);
-        assert_eq!(seq, 1);
+        assert_eq!(seq, Ok(Some(1)));
         let frame = frames.read_frame().expect("the frame");
         assert_eq!((frame.width, frame.height), (4, 4));
         assert_eq!(frame.bgra, pixels);
@@ -913,7 +1424,9 @@ pub(crate) mod tests {
             let mut ink = 0u8;
             while !writing.load(Ordering::Relaxed) {
                 let pixels = vec![ink; (w * h * 4) as usize];
-                writer.write_frame(w, h, (w * 4) as usize, &pixels, 0);
+                writer
+                    .write_frame(w, h, (w * 4) as usize, &pixels, 0)
+                    .expect("valid frame");
                 ink = ink.wrapping_add(51);
             }
         });
@@ -959,6 +1472,104 @@ pub(crate) mod tests {
         ));
     }
 
+    /// Track snapshots and track requests survive the pipe, and "off" has its own wire form.
+    #[test]
+    fn track_messages_round_trip() {
+        let event = Event::Tracks {
+            revision: 3,
+            audio: vec![Track {
+                id: 2,
+                name: "English stereo".into(),
+                selected: true,
+            }],
+            subtitles: vec![
+                Track {
+                    id: 5,
+                    name: "\u{5185}\u{5d4c} ASS".into(),
+                    selected: false,
+                },
+                Track {
+                    id: 6,
+                    name: "Track 2".into(),
+                    selected: true,
+                },
+            ],
+        };
+        let line = serde_json::to_string(&event).expect("encoded");
+        let back: Event = serde_json::from_str(&line).expect("decoded");
+        match back {
+            Event::Tracks {
+                revision,
+                audio,
+                subtitles,
+            } => {
+                assert_eq!(revision, 3);
+                assert_eq!(audio[0].id, 2);
+                assert!(audio[0].selected);
+                assert_eq!(subtitles[0].name, "内嵌 ASS");
+                assert!(subtitles[1].selected);
+            }
+            _ => panic!("not a track snapshot"),
+        }
+        let off = serde_json::to_string(&Command::SelectSubtitle { id: -1 }).expect("encoded");
+        assert!(matches!(
+            serde_json::from_str::<Command>(&off),
+            Ok(Command::SelectSubtitle { id: -1 })
+        ));
+        let attach = serde_json::to_string(&Command::AttachSubtitle {
+            path: PathBuf::from(r"\\nas\share\影片.srt"),
+        })
+        .expect("encoded");
+        assert!(matches!(
+            serde_json::from_str::<Command>(&attach),
+            Ok(Command::AttachSubtitle { path }) if path == Path::new(r"\\nas\share\影片.srt")
+        ));
+        let error = serde_json::to_string(&Event::TrackError {
+            kind: TrackKind::Subtitle,
+            reason: "not a subtitle file".into(),
+        })
+        .expect("encoded");
+        assert!(matches!(
+            serde_json::from_str::<Event>(&error),
+            Ok(Event::TrackError {
+                kind: TrackKind::Subtitle,
+                ..
+            })
+        ));
+    }
+
+    /// The sidecars Quick Look offers by itself: the exact stem, `.ass` before `.srt`, either case,
+    /// and nothing from another folder or with a different stem.
+    #[test]
+    fn sidecars_are_the_videos_own_stem() {
+        let root = std::env::temp_dir().join(format!("arke-sidecars-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a temporary folder");
+        let video = root.join("Holiday 2026.mp4");
+        for name in [
+            "Holiday 2026.srt",
+            "Holiday 2026.ASS",
+            "Holiday 2026.zh.srt",
+            "Other.srt",
+        ] {
+            std::fs::write(root.join(name), b"1\n").expect("a fixture");
+        }
+        std::fs::create_dir_all(root.join("sub")).expect("a folder");
+        std::fs::write(root.join("sub").join("Holiday 2026.srt"), b"1\n").expect("a fixture");
+
+        let found = sidecar_subtitles(&video);
+        let names: Vec<String> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            ["Holiday 2026.ASS", "Holiday 2026.srt"],
+            "ASS first, then SRT, the exact stem only (either case), nothing from another folder"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A speed asked for reaches the host as its own command, and the speed it settled on comes
     /// back as an event: the UI shows only what the engine reports.
     #[test]
@@ -983,34 +1594,15 @@ pub(crate) mod tests {
             muted: false,
             rate: 2.,
             frames: "arke-video".into(),
+            protocol: PROTOCOL,
+            runtime_version: "3.0.24 Vetinari".into(),
+            runtime_manifest: "0123456789abcdef0123456789abcdef".into(),
         })
         .expect("encoded");
         assert!(matches!(
             serde_json::from_str::<Command>(&line),
             Ok(Command::Open { rate, .. }) if (rate - 2.).abs() < f64::EPSILON
         ));
-    }
-
-    #[test]
-    fn a_windows_path_becomes_a_file_url() {
-        let url = |path: &str| file_url(Path::new(path));
-        assert_eq!(url(r"C:\clips\holiday.mp4"), "file:///C:/clips/holiday.mp4");
-        assert_eq!(
-            url(r"C:\my clips\a#1 100%.mp4"),
-            "file:///C:/my%20clips/a%231%20100%25.mp4"
-        );
-        assert_eq!(url(r"\\nas\share\a b.mp4"), "file://nas/share/a%20b.mp4");
-        // Non-ASCII stays raw: MF decodes percent-escapes as ANSI, which would garble this.
-        assert_eq!(url("C:\\视频\\一.mp4"), "file:///C:/视频/一.mp4");
-    }
-
-    #[test]
-    fn frames_fit_the_stage_without_upscaling() {
-        assert_eq!(fit_size(1920, 1080, 1920, 1080), (1920, 1080));
-        assert_eq!(fit_size(3840, 2160, 1920, 1080), (1920, 1080));
-        assert_eq!(fit_size(1280, 720, 1920, 1080), (1280, 720));
-        assert_eq!(fit_size(1000, 2000, 1920, 1080), (540, 1080));
-        assert_eq!(fit_size(16, 9, 600, 400), (16, 9));
     }
 
     /// A portrait video in a box the stage's long side on both axes (the orientation isn't known
@@ -1032,14 +1624,14 @@ pub(crate) mod tests {
         );
     }
 
-    /// Whatever comes in, the size handed back fits a slot: never more than 1920 × 1080 pixels
-    /// and never a side over 1920, so a write can't run past the slot whatever the stage asks.
+    /// Whatever comes in, the size handed back fits a slot: never more than 3840 × 2160 pixels
+    /// and never a side over 3840, so a write can't run past the slot whatever the stage asks.
     #[test]
     fn fit_size_never_exceeds_the_slot() {
         let sides = [
-            1, 2, 3, 7, 16, 100, 1079, 1080, 1081, 1920, 1921, 2000, 3840, 4000,
+            1, 2, 3, 7, 16, 100, 1079, 1080, 1081, 1920, 1921, 2000, 2160, 2161, 3840, 4000, 7680,
         ];
-        let boxes = [1, 2, 100, 640, 1126, 1920, 4400];
+        let boxes = [1, 2, 100, 640, 1126, 1920, 2160, 2560, 3840, 4400, 7680];
         for &w in &sides {
             for &h in &sides {
                 for &mw in &boxes {
@@ -1065,19 +1657,111 @@ pub(crate) mod tests {
     #[test]
     fn a_portrait_frame_fits_a_slot() {
         let (_, mut frames) = MappedFrames::create().expect("a buffer");
-        let (w, h) = (1080u32, 1920u32);
+        let (w, h) = (2160u32, 3840u32);
         let seq = frames.write_frame(w, h, (w * 4) as usize, &vec![0; (w * h * 4) as usize], 0);
-        assert_eq!(seq, 1, "the portrait frame was written");
+        assert_eq!(seq, Ok(Some(1)), "the portrait frame was written");
         let frame = frames.read_frame().expect("the frame");
-        assert_eq!((frame.width, frame.height), (1080, 1920));
+        assert_eq!((frame.width, frame.height), (2160, 3840));
 
-        for (w, h) in [(1921u32, 1080u32), (1081, 1920), (1921, 1921)] {
+        // Over the slot now: more than 3840 pixels a side, or more than 3840 × 2160 of them.
+        for (w, h) in [(3842u32, 1080u32), (2162, 3840), (3842, 2170), (4096, 2160)] {
             let seq =
                 frames.write_frame(w, h, (w * 4) as usize, &vec![0; (w * h * 4) as usize], 10);
-            assert_eq!(seq, 1, "{w} × {h} was refused");
+            assert!(seq.is_err(), "{w} x {h} was refused");
         }
         let frame = frames.read_frame().expect("the frame is still there");
-        assert_eq!((frame.width, frame.height), (1080, 1920));
+        assert_eq!((frame.width, frame.height), (2160, 3840));
+    }
+
+    #[test]
+    fn aligned_storage_covers_uhd_portrait_and_odd_visible_edges() {
+        for (w, h) in [
+            (3840, 2160),
+            (2160, 3840),
+            (3839, 2159),
+            (2159, 3839),
+            (7, 3),
+        ] {
+            let layout = FrameLayout::new(w, h, 1).unwrap();
+            assert_eq!(layout.stride % 32, 0);
+            assert_eq!(layout.lines % 32, 0);
+            assert!(layout.byte_len().unwrap() <= SLOT_BYTES);
+            let (_, mut frames) = MappedFrames::create().unwrap();
+            let pixels = vec![0x5a; w as usize * h as usize * 4];
+            assert_eq!(
+                frames.write_frame(w, h, w as usize * 4, &pixels, 0),
+                Ok(Some(1))
+            );
+            let frame = frames.read_frame().unwrap();
+            assert_eq!((frame.width, frame.height), (w, h));
+            assert_eq!(frame.bgra, pixels);
+        }
+        assert!(FrameLayout::new(3840, 2176, 1).is_err());
+        let mut bad = FrameLayout::new(2, 2, 1).unwrap();
+        bad.stride = u32::MAX - 31;
+        assert!(bad.byte_len().is_err());
+    }
+
+    #[test]
+    fn a_slow_reader_keeps_exclusive_pixels_across_many_publications() {
+        let (name, mut writer) = MappedFrames::create().unwrap();
+        let reader = MappedFrames::attach(&name).unwrap();
+        writer.write_frame(7, 3, 28, &[0x11; 84], 0).unwrap();
+        let lease = reader.try_read().unwrap();
+        let held = lease.slot;
+        for ink in 2..20u8 {
+            assert!(
+                writer
+                    .write_frame(7, 3, 28, &[ink; 84], 0)
+                    .unwrap()
+                    .is_some()
+            );
+            assert_ne!(
+                writer.header().active_slot.load(Ordering::Acquire) as usize,
+                held
+            );
+        }
+        // SAFETY: the read lease still excludes the writer after eighteen publications.
+        let first_row = unsafe {
+            std::slice::from_raw_parts(reader.view.add(HEADER_BYTES + held * SLOT_BYTES), 28)
+        };
+        assert_eq!(first_row, &[0x11; 28]);
+        drop(lease);
+        let a = writer.try_write().unwrap();
+        let b = writer.try_write().unwrap();
+        assert_ne!(a, b);
+        assert!(writer.try_write().is_none());
+        writer.cancel_write(a);
+        writer.cancel_write(b);
+    }
+
+    #[test]
+    fn publication_errors_and_layout_mismatches_are_explicit() {
+        let (name, frames) = MappedFrames::create().unwrap();
+        let layout = FrameLayout::new(4, 4, 1).unwrap();
+        assert!(frames.publish(0, layout, 0).is_err());
+        let slot = frames.try_write().unwrap();
+        let mut invalid = layout;
+        invalid.lines = 2;
+        assert!(frames.publish(slot, invalid, 0).is_err());
+        assert_eq!(frames.header().write_seq.load(Ordering::Relaxed), 0);
+        frames.cancel_write(slot);
+        frames
+            .header()
+            .layout_identity
+            .store(FRAME_LAYOUT - 1, Ordering::Release);
+        assert!(MappedFrames::attach(&name).is_err());
+    }
+
+    #[test]
+    fn frame_wakeups_are_bounded_until_reader_acknowledges() {
+        let (_, frames) = MappedFrames::create().unwrap();
+        assert!(frames.request_notification());
+        for _ in 0..1000 {
+            assert!(!frames.request_notification());
+        }
+        frames.acknowledge_notification();
+        assert!(frames.request_notification());
     }
 
     /// A real host process opens a file, reports its metadata, sends frames, seeks and pauses.
@@ -1115,11 +1799,12 @@ pub(crate) mod tests {
         player.close();
     }
 
-    /// A host that exits before the file is open (a crash) is reported, not hung on.
+    /// A host that exits before the file is open (a crash) is reported, not hung on. The player
+    /// stays alive as in the app: dropping it closes the session, which deliberately stays silent.
     #[test]
     fn a_crashing_host_is_reported() {
         let path = PathBuf::from(r"C:\clips\crash.mp4");
-        let (_, events) = open(&path, &options()).expect("a host");
+        let (_player, events) = open(&path, &options()).expect("a host");
         assert!(matches!(wait(&events, "an error"), VideoEvent::Error(_)));
     }
 
@@ -1127,8 +1812,24 @@ pub(crate) mod tests {
     #[test]
     fn a_file_that_cannot_be_played_is_reported() {
         let path = PathBuf::from(r"C:\clips\error.mp4");
-        let (_, events) = open(&path, &options()).expect("a host");
+        let (_player, events) = open(&path, &options()).expect("a host");
         assert!(matches!(wait(&events, "an error"), VideoEvent::Error(_)));
+    }
+
+    /// Closing (or replacing) a session before its open finishes must not error into whatever
+    /// session comes next: the old watchdog dies with its own session.
+    #[test]
+    fn a_closed_session_never_errors_into_the_next_one() {
+        let (player, events) = open(Path::new(r"C:\clips\hang.mp4"), &options()).expect("a host");
+        drop(player);
+        // The old session's watchdog would fire after OPEN_TIMEOUT; the closed session keeps its
+        // mouth shut, so nothing arrives even once that deadline passes.
+        std::thread::sleep(OPEN_TIMEOUT + Duration::from_millis(300));
+        let quiet = matches!(
+            events.try_recv(),
+            Err(flume::TryRecvError::Empty | flume::TryRecvError::Disconnected)
+        );
+        assert!(quiet, "a closed session still sent an event");
     }
 
     /// A host stuck before the file opens is given up on after the timeout.

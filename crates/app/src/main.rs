@@ -118,6 +118,9 @@ mod update_route;
 mod update_sig;
 mod video_host;
 mod video_positions;
+#[cfg(not(test))]
+mod vlc;
+mod vlc_runtime;
 mod whats_new;
 mod win;
 mod win_bin_evict;
@@ -152,8 +155,6 @@ mod win_purge;
 mod win_recycle;
 mod win_registry;
 mod win_takeover;
-#[cfg(not(test))]
-mod win_video;
 mod win_viewsite;
 mod win_virtual_drop;
 mod workspace;

@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/xtask/backend/index.md", "reason": "Build and distribution package guidance"}
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Host lifecycle and off-UI-thread work"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Runtime manifest and handshake ownership"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/arke-distribution.md", "reason": "Current EXE, installer, updater and license enforcement evidence"}
+{"file": ".trellis/tasks/12-07-video-preview-vlc-alignment/research/libvlc-embedding.md", "reason": "Native package/plugin and license audit constraints"}

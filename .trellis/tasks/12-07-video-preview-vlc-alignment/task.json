@@ -1,0 +1,31 @@
+{
+  "id": "video-preview-vlc-alignment",
+  "name": "video-preview-vlc-alignment",
+  "title": "Align spacebar video preview with VLC",
+  "description": "Align local Quick Look playback with bundled fixed-version libVLC, subtitles, audio-track selection and 4K/60fps output in this iteration; preserve Arke interaction and cover portable/setup/update/license delivery. Planning only.",
+  "status": "in_progress",
+  "dev_type": "backend",
+  "scope": "crates/app, tools/xtask, crates/app/assets/vlc",
+  "package": "arke-app",
+  "priority": "P2",
+  "creator": "Mr.Xia",
+  "assignee": "Mr.Xia",
+  "createdAt": "2026-12-07",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-07-video-vlc-rendering-proof",
+    "12-07-video-vlc-runtime-delivery",
+    "12-07-video-vlc-player-integration",
+    "12-07-video-vlc-integration-verification"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "Children 01-04 implemented and verified to the extent this environment allows: x64 route/runtime/player/release build pass; installed-package, ARM64 hardware, physical 4K display and A/V drift remain pending. See each child evidence report.",
+  "meta": {}
+}

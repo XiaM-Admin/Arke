@@ -3788,7 +3788,13 @@ impl Explorer {
         }
         self.track_notice_exit(cx);
         self.track_progress_toasts(cx);
+        let size_before = self.screen;
         self.screen = (window.viewport_size(), window.scale_factor());
+        // A window that grew (a maximized window, a monitor move) shows the video at a bigger
+        // stage: the picture is decoded for it instead of being upscaled from the old box.
+        if self.screen != size_before {
+            self.refresh_video_frame_size(cx);
+        }
         let window_w = window.viewport_size().width;
         // A split tab's shared preview takes its room first; the panes share the rest.
         self.paper_width =

@@ -9432,6 +9432,62 @@ preview.video_unsupported:
   es: Este formato de vídeo no se puede reproducir internamente
   pt-BR: Este formato de vídeo não pode ser reproduzido internamente
   ja: この動画形式は内部で再生できません
+preview.video_subtitle_chip:
+  en: Subtitles
+  zh-TW: 字幕
+  zh-CN: 字幕
+  de: Untertitel
+  es: Subtítulos
+  pt-BR: Legendas
+  ja: 字幕
+preview.video_subtitle_track:
+  en: Subtitles
+  zh-TW: 字幕
+  zh-CN: 字幕
+  de: Untertitel
+  es: Subtítulos
+  pt-BR: Legendas
+  ja: 字幕
+preview.video_subtitle_off:
+  en: Off
+  zh-TW: 關閉
+  zh-CN: 关闭
+  de: Aus
+  es: Desactivados
+  pt-BR: Desativadas
+  ja: オフ
+preview.video_subtitle_load:
+  en: Load subtitle file…
+  zh-TW: 載入字幕檔…
+  zh-CN: 加载字幕文件…
+  de: Untertiteldatei laden…
+  es: Cargar archivo de subtítulos…
+  pt-BR: Carregar arquivo de legendas…
+  ja: 字幕ファイルを読み込む…
+preview.video_subtitle_files:
+  en: Subtitle files
+  zh-TW: 字幕檔
+  zh-CN: 字幕文件
+  de: Untertiteldateien
+  es: Archivos de subtítulos
+  pt-BR: Arquivos de legendas
+  ja: 字幕ファイル
+preview.video_subtitle_failed:
+  en: That subtitle could not be loaded
+  zh-TW: 無法載入該字幕
+  zh-CN: 无法加载该字幕
+  de: Dieser Untertitel konnte nicht geladen werden
+  es: No se pudo cargar ese subtítulo
+  pt-BR: Não foi possível carregar essa legenda
+  ja: この字幕を読み込めませんでした
+preview.video_audio_track:
+  en: Audio track
+  zh-TW: 音軌
+  zh-CN: 音轨
+  de: Tonspur
+  es: Pista de audio
+  pt-BR: Faixa de áudio
+  ja: 音声トラック
 preview.video_speed:
   en: Playback speed
   zh-TW: 播放速度
