@@ -348,3 +348,156 @@ fn dragging_pans_a_zoomed_pdf(cx: &mut TestAppContext) {
         "the page can't be dragged past its top"
     );
 }
+
+/// A click on the footer hint `id`, once it is drawn.
+fn click_hint(cx: &mut VisualTestContext, id: &'static str) {
+    cx.run_until_parked();
+    let bounds = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("{id} should be drawn"));
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// A folder of two text files and a subfolder, in a window with room for the hints.
+fn hints_folder(cx: &mut TestAppContext) -> (Entity<Explorer>, &mut VisualTestContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        r"C:\q",
+        vec![dir("sub"), file("a.txt", 5), file("b.txt", 5)],
+    );
+    fs.insert_dir(r"C:\q\sub", vec![file("inner.txt", 1)]);
+    fs.set_content(Path::new(r"C:\q\a.txt"), b"hello".to_vec());
+    fs.set_content(Path::new(r"C:\q\b.txt"), b"world".to_vec());
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\q");
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    wait_until(cx, &view, "load", loaded(r"C:\q"));
+    (view, cx)
+}
+
+fn showing(name: &'static str) -> impl Fn(&Explorer) -> bool {
+    move |v: &Explorer| {
+        v.preview
+            .as_ref()
+            .is_some_and(|p| p.entry.name.as_ref() == name)
+    }
+}
+
+/// The footer's hints are buttons: they step the list and open, "previous" is disabled on the
+/// first item, and the keys keep working after a click.
+#[gpui::test]
+fn footer_hints_step_and_open(cx: &mut TestAppContext) {
+    let (view, cx) = hints_folder(cx);
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "the folder's preview", showing("sub"));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ql-hint-open").is_some(),
+        "the hints are drawn"
+    );
+
+    // The first item: "previous" is drawn, dimmed, and does nothing.
+    click_hint(cx, "ql-hint-prev");
+    assert_eq!(view.update(cx, |v, _| selected_names(v)), ["sub"]);
+    assert!(view.update(cx, |v, _| v.quick_look));
+
+    click_hint(cx, "ql-hint-next");
+    wait_until(cx, &view, "the next file", showing("a.txt"));
+    assert_eq!(view.update(cx, |v, _| selected_names(v)), ["a.txt"]);
+    assert!(
+        view.update(cx, |v, _| v.quick_look),
+        "a hint click doesn't dismiss the card"
+    );
+
+    click_hint(cx, "ql-hint-prev");
+    wait_until(cx, &view, "back to the folder", showing("sub"));
+
+    // The keys still work after clicks.
+    cx.simulate_keystrokes("down");
+    wait_until(cx, &view, "down still steps", showing("a.txt"));
+    cx.simulate_keystrokes("up");
+    wait_until(cx, &view, "up still steps", showing("sub"));
+
+    // "open" enters the folder and Quick Look closes.
+    click_hint(cx, "ql-hint-open");
+    wait_until(cx, &view, "entered", loaded(r"C:\q\sub"));
+    assert!(!view.update(cx, |v, _| v.quick_look));
+}
+
+/// "close" is a button too: it closes Quick Look, and Space and Esc still open and close it.
+#[gpui::test]
+fn footer_hint_close_closes_quick_look(cx: &mut TestAppContext) {
+    let (view, cx) = hints_folder(cx);
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "the folder's preview", showing("sub"));
+    click_hint(cx, "ql-hint-close");
+    assert!(!view.update(cx, |v, _| v.quick_look));
+    cx.simulate_keystrokes("space");
+    assert!(view.update(cx, |v, _| v.quick_look), "Space still opens it");
+    cx.simulate_keystrokes("escape");
+    assert!(!view.update(cx, |v, _| v.quick_look), "Esc still closes it");
+}
+
+/// The hints stop left of the position, and a card too narrow for them draws none.
+#[gpui::test]
+fn footer_hints_fit_beside_the_position(cx: &mut TestAppContext) {
+    let (view, cx) = hints_folder(cx);
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "the folder's preview", showing("sub"));
+    cx.run_until_parked();
+    let hints = cx
+        .debug_bounds("ql-hint-close")
+        .expect("the last hint is drawn")
+        .right();
+    let steps = cx
+        .debug_bounds("ql-prev-item")
+        .expect("the step button is drawn")
+        .left();
+    assert!(
+        hints <= steps,
+        "the hints end at {hints:?}, the position starts at {steps:?}"
+    );
+
+    // Narrower than the hints' minimum: none are drawn, the step buttons keep their room.
+    cx.simulate_resize(gpui::size(px(700.), px(800.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ql-hints").is_none(), "no hints");
+    assert!(cx.debug_bounds("ql-prev-item").is_some(), "still the steps");
+
+    // The narrowest card that shows them: the card is `look_hints_min_w()` wide here, and the
+    // hints still stop short of the position.
+    cx.simulate_resize(gpui::size(px(728.), px(800.)));
+    cx.run_until_parked();
+    let hints = cx
+        .debug_bounds("ql-hint-close")
+        .expect("the hints are drawn at the minimum width")
+        .right();
+    let steps = cx
+        .debug_bounds("ql-prev-item")
+        .expect("the step button is drawn")
+        .left();
+    assert!(
+        hints <= steps,
+        "no clipping at the minimum: {hints:?} / {steps:?}"
+    );
+}
+
+/// A multi-page PDF's page hints turn pages, both ways.
+#[gpui::test]
+fn footer_hints_turn_pdf_pages(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![file("a.pdf", 100)]);
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\p");
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "the first page", |v| pdf_page(v) == Some(0));
+
+    click_hint(cx, "ql-hint-page-next");
+    wait_until(cx, &view, "the second page", |v| pdf_page(v) == Some(1));
+    click_hint(cx, "ql-hint-page-prev");
+    wait_until(cx, &view, "the first page again", |v| {
+        pdf_page(v) == Some(0)
+    });
+    assert!(view.update(cx, |v, _| v.quick_look));
+}

@@ -413,6 +413,57 @@ fn arrow_keys_seek_within_the_video(cx: &mut TestAppContext) {
     assert!(view.update(cx, |v, _| v.quick_look));
 }
 
+/// The footer's hints play, pause and seek: each click does what its key does, and the list stays
+/// where it is.
+#[gpui::test]
+fn footer_hints_play_and_seek(cx: &mut TestAppContext) {
+    let (view, cx, shell) = playing_with_typeahead_decoys(cx);
+    shell.send_video(VideoEvent::Ready(meta(12_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    shell.send_video(VideoEvent::State {
+        playing: true,
+        ended: false,
+        position_ms: 5_000,
+    });
+    wait_until(cx, &view, "where it is", |v| {
+        video_position(v) == Some(5_000)
+    });
+
+    let click = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("{id} should be drawn"));
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    };
+    click(cx, "ql-hint-play");
+    assert_eq!(
+        view.update(cx, |v, _| video_state(v)),
+        Some(VideoUiState::Paused),
+        "the play hint pauses"
+    );
+    click(cx, "ql-hint-play");
+    assert_eq!(
+        view.update(cx, |v, _| video_state(v)),
+        Some(VideoUiState::Playing)
+    );
+
+    click(cx, "ql-hint-seek-forward");
+    assert_eq!(view.update(cx, |v, _| video_position(v)), Some(10_000));
+    click(cx, "ql-hint-seek-back");
+    assert_eq!(view.update(cx, |v, _| video_position(v)), Some(5_000));
+
+    assert_eq!(
+        view.update(cx, |v, _| selected_name(v)),
+        Some(String::from("clip.mp4")),
+        "a hint click doesn't move the list"
+    );
+    assert!(view.update(cx, |v, _| v.quick_look));
+}
+
 /// Space and Esc close Quick Look and stop the player at once; nothing more is asked of it, and a
 /// video opened again gets a new one.
 #[gpui::test]

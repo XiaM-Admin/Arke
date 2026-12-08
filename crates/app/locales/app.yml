@@ -9319,22 +9319,38 @@ a11y.select_item:
   es: Seleccionar
   pt-BR: Selecionar
   ja: 選択
-preview.ql_key_move:
-  en: Previous / next
-  zh-TW: 上一個／下一個
-  zh-CN: 上一个/下一个
-  de: Vorheriges / nächstes
-  es: Anterior / siguiente
-  pt-BR: Anterior / próximo
-  ja: 前へ / 次へ
-preview.ql_key_pages:
-  en: Pages
-  zh-TW: 翻頁
-  zh-CN: 翻页
-  de: Seiten
-  es: Páginas
-  pt-BR: Páginas
-  ja: ページ
+preview.ql_hint_prev:
+  en: Previous
+  zh-TW: 上一個
+  zh-CN: 上一个
+  de: Vorheriges
+  es: Anterior
+  pt-BR: Anterior
+  ja: 前へ
+preview.ql_hint_next:
+  en: Next
+  zh-TW: 下一個
+  zh-CN: 下一个
+  de: Nächstes
+  es: Siguiente
+  pt-BR: Próximo
+  ja: 次へ
+preview.ql_hint_seek_back:
+  en: Back 5 s
+  zh-TW: 後退 5 秒
+  zh-CN: 后退 5 秒
+  de: 5 s zurück
+  es: 5 s atrás
+  pt-BR: 5 s atrás
+  ja: 5 秒戻す
+preview.ql_hint_seek_forward:
+  en: Forward 5 s
+  zh-TW: 前進 5 秒
+  zh-CN: 前进 5 秒
+  de: 5 s vor
+  es: 5 s adelante
+  pt-BR: 5 s à frente
+  ja: 5 秒進む
 preview.no_preview:
   en: No preview available
   zh-TW: 無法預覽
@@ -9375,14 +9391,6 @@ preview.ql_key_play:
   es: Reproducir / pausar
   pt-BR: Reproduzir / pausar
   ja: 再生 / 一時停止
-preview.ql_key_seek:
-  en: Seek
-  zh-TW: 跳轉
-  zh-CN: 跳转
-  de: Spulen
-  es: Desplazar
-  pt-BR: Avançar / voltar
-  ja: シーク
 # Quick Look's video controls
 preview.video_play:
   en: Play

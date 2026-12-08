@@ -3774,7 +3774,7 @@ impl Explorer {
         self.cancel_typeahead();
         // Quick Look on a video seeks first; a PDF turns pages; otherwise the Details tree
         // collapses.
-        if self.seek_quick_look_video(-5_000, cx)
+        if self.seek_quick_look_video(-preview::SEEK_STEP_MS, cx)
             || self.turn_pdf_page(preview::PageTurn::Prev, cx)
             || self.tree_left(cx)
         {
@@ -3790,7 +3790,7 @@ impl Explorer {
 
     fn move_right(&mut self, _: &MoveRight, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_typeahead();
-        if self.seek_quick_look_video(5_000, cx)
+        if self.seek_quick_look_video(preview::SEEK_STEP_MS, cx)
             || self.turn_pdf_page(preview::PageTurn::Next, cx)
             || self.tree_right(cx)
         {

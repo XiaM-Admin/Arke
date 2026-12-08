@@ -4425,7 +4425,7 @@ impl Explorer {
             .child(self.quick_look_header(preview, cx))
             .child(self.quick_look_middle(preview, window, cx))
             .when(!fill, |d| {
-                d.child(self.quick_look_footer(preview, size.width, cx))
+                d.child(self.quick_look_footer(preview, size.width, window, cx))
             });
         if let Some(id) = leaving {
             // Dismissed: veil and card fade out together. The veil lets clicks through to the list
@@ -5882,6 +5882,7 @@ impl Explorer {
         &self,
         preview: &Preview,
         width: Pixels,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let total = self.list_len();
@@ -5893,16 +5894,10 @@ impl Explorer {
         };
         // A video's ← and → seek, so their hint shows for every video, one page or many.
         let video = matches!(&preview.body, PreviewBody::Video(_));
-        let hint = |keys: &[&'static str], label: String| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(theme::s_4())
-                .children(keys.iter().copied().map(key_cap))
-                .child(div().ml(theme::s_2()).child(label))
-        };
         let up = -std::f32::consts::FRAC_PI_2;
+        let hints = (width >= look_hints_min_w())
+            .then(|| Self::look_hints(index, total, video, pages, width, window, cx))
+            .flatten();
         div()
             .debug_selector(|| "ql-footer".into())
             .h(theme::h_ctx())
@@ -5914,18 +5909,7 @@ impl Explorer {
             .pr(theme::s_8())
             .text_size(theme::fs_12())
             .text_color(theme::text_subtle_raised())
-            .when(width >= look_hints_min_w(), |d| {
-                d.child(hint(&["↑", "↓"], t!("preview.ql_key_move").into_owned()))
-                    .when(video, |d| {
-                        d.child(hint(&["P", "K"], t!("preview.ql_key_play").into_owned()))
-                            .child(hint(&["←", "→"], t!("preview.ql_key_seek").into_owned()))
-                    })
-                    .when(pages, |d| {
-                        d.child(hint(&["←", "→"], t!("preview.ql_key_pages").into_owned()))
-                    })
-                    .child(hint(&["Enter"], t!("menu.open").into_owned()))
-                    .child(hint(&["Esc"], t!("toast.close").into_owned()))
-            })
+            .children(hints)
             .child(div().flex_1())
             .child(
                 div()
@@ -5968,6 +5952,96 @@ impl Explorer {
                         ),
                     )),
             )
+    }
+
+    /// The footer's clickable key hints, fitted to `width`: the base four whenever they fit, and
+    /// the preview's own hints only while they fit beside the position and its step buttons, so no
+    /// language is ever clipped.
+    fn look_hints(
+        index: Option<usize>,
+        total: usize,
+        video: bool,
+        pages: bool,
+        width: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let available = width - theme::s_16() - theme::s_8() - look_hints_right_w() - theme::s_16();
+        let group_w = |group: &[LookHint]| {
+            group
+                .iter()
+                .map(|hint| hint_w(window, *hint))
+                .sum::<Pixels>()
+                + theme::s_2() * (group.len() as f32 - 1.)
+        };
+        let base =
+            group_w(&HINT_MOVE) + group_w(&HINT_OPEN) + group_w(&HINT_CLOSE) + theme::s_8() * 2.;
+        if base > available {
+            return None;
+        }
+        // A video's ← and → seek, so they come with play; a PDF or slide deck turns pages. Both
+        // only while the row still fits.
+        let mut candidates: Vec<&[LookHint]> = Vec::new();
+        if video {
+            candidates.push(&HINT_PLAY);
+            candidates.push(&HINT_SEEK);
+        }
+        if pages {
+            candidates.push(&HINT_PAGES);
+        }
+        let mut used = base;
+        let mut extras: Vec<&[LookHint]> = Vec::new();
+        for group in candidates {
+            let next = used + theme::s_8() + group_w(group);
+            if next > available {
+                break;
+            }
+            used = next;
+            extras.push(group);
+        }
+        let mut shown: Vec<&[LookHint]> = vec![&HINT_MOVE];
+        shown.extend(extras);
+        shown.push(&HINT_OPEN);
+        shown.push(&HINT_CLOSE);
+        let mut row = div()
+            .debug_selector(|| "ql-hints".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(theme::s_8());
+        for group in shown {
+            row = row.child(
+                div().flex().items_center().gap(theme::s_2()).children(
+                    group
+                        .iter()
+                        .map(|hint| hint_button(*hint, hint.enabled(index, total), cx)),
+                ),
+            );
+        }
+        Some(row.into_any_element())
+    }
+
+    /// A footer hint was clicked: the same action its key runs.
+    fn look_hint(&mut self, hint: LookHint, cx: &mut Context<Self>) {
+        match hint {
+            LookHint::PrevItem => self.look_step(false, cx),
+            LookHint::NextItem => self.look_step(true, cx),
+            LookHint::Play => self.toggle_video_playback(cx),
+            LookHint::SeekBack => {
+                self.seek_quick_look_video(-SEEK_STEP_MS, cx);
+            }
+            LookHint::SeekForward => {
+                self.seek_quick_look_video(SEEK_STEP_MS, cx);
+            }
+            LookHint::PagePrev => {
+                self.turn_pdf_page(PageTurn::Prev, cx);
+            }
+            LookHint::PageNext => {
+                self.turn_pdf_page(PageTurn::Next, cx);
+            }
+            LookHint::Open => self.look_open(cx),
+            LookHint::Close => self.close_quick_look(cx),
+        }
     }
 
     /// Quick Look's Open: enter a folder, or open a file with its default app; either way Quick
@@ -6364,6 +6438,141 @@ fn key_cap(key: &'static str) -> impl IntoElement {
 /// Smallest card width that still shows the key hints next to the position.
 fn look_hints_min_w() -> gpui::Pixels {
     crate::theme::scaled_px(640.)
+}
+
+/// Room the position and its two step buttons take at the right of the footer, leaving nothing
+/// for the hints to overlap.
+fn look_hints_right_w() -> gpui::Pixels {
+    theme::h_ctl() * 2. + crate::theme::scaled_px(56.) + theme::s_2() * 2.
+}
+
+/// How far ← and → (and their footer hints) move a video.
+pub(super) const SEEK_STEP_MS: i64 = 5_000;
+
+/// One clickable key hint in Quick Look's footer: the keys that do it, the verb it shows, and the
+/// action a click runs.
+#[derive(Clone, Copy)]
+enum LookHint {
+    PrevItem,
+    NextItem,
+    Play,
+    SeekBack,
+    SeekForward,
+    PagePrev,
+    PageNext,
+    Open,
+    Close,
+}
+
+impl LookHint {
+    /// The element id suffix, and the `ql-hint-*` selector tests click.
+    const fn slug(self) -> &'static str {
+        match self {
+            Self::PrevItem => "prev",
+            Self::NextItem => "next",
+            Self::Play => "play",
+            Self::SeekBack => "seek-back",
+            Self::SeekForward => "seek-forward",
+            Self::PagePrev => "page-prev",
+            Self::PageNext => "page-next",
+            Self::Open => "open",
+            Self::Close => "close",
+        }
+    }
+
+    /// The keys that do this, as drawn in the caps.
+    const fn keys(self) -> &'static [&'static str] {
+        match self {
+            Self::PrevItem => &["↑"],
+            Self::NextItem => &["↓"],
+            Self::Play => &["P", "K"],
+            // A video's ← and → seek, a PDF's or a slide deck's turn pages: the same keys.
+            Self::SeekBack | Self::PagePrev => &["←"],
+            Self::SeekForward | Self::PageNext => &["→"],
+            Self::Open => &["Enter"],
+            Self::Close => &["Esc"],
+        }
+    }
+
+    /// The verb, from the locales.
+    fn label(self) -> String {
+        match self {
+            Self::PrevItem => t!("preview.ql_hint_prev").into_owned(),
+            Self::NextItem => t!("preview.ql_hint_next").into_owned(),
+            Self::Play => t!("preview.ql_key_play").into_owned(),
+            Self::SeekBack => t!("preview.ql_hint_seek_back").into_owned(),
+            Self::SeekForward => t!("preview.ql_hint_seek_forward").into_owned(),
+            Self::PagePrev => t!("preview.prev_page").into_owned(),
+            Self::PageNext => t!("preview.next_page").into_owned(),
+            Self::Open => t!("menu.open").into_owned(),
+            Self::Close => t!("toast.close").into_owned(),
+        }
+    }
+
+    /// Whether the hint can act now: the same edge guards ↑ and ↓ have, so a click at the first or
+    /// last item does nothing.
+    fn enabled(self, index: Option<usize>, total: usize) -> bool {
+        match self {
+            Self::PrevItem => index.is_some_and(|i| i > 0),
+            Self::NextItem => index.is_some_and(|i| i + 1 < total),
+            _ => true,
+        }
+    }
+}
+
+const HINT_MOVE: [LookHint; 2] = [LookHint::PrevItem, LookHint::NextItem];
+const HINT_PLAY: [LookHint; 1] = [LookHint::Play];
+const HINT_SEEK: [LookHint; 2] = [LookHint::SeekBack, LookHint::SeekForward];
+const HINT_PAGES: [LookHint; 2] = [LookHint::PagePrev, LookHint::PageNext];
+const HINT_OPEN: [LookHint; 1] = [LookHint::Open];
+const HINT_CLOSE: [LookHint; 1] = [LookHint::Close];
+
+/// A footer hint as a button: its key caps, its verb, and the action its key does.
+fn hint_button(hint: LookHint, enabled: bool, cx: &mut Context<Explorer>) -> AnyElement {
+    let name = SharedString::from(format!("{} ({})", hint.label(), hint.keys().join(" ")));
+    let label = hint.label();
+    div()
+        .id(SharedString::from(format!("ql-hint-{}", hint.slug())))
+        .debug_selector(move || format!("ql-hint-{}", hint.slug()))
+        .a11y_button(name)
+        .a11y_disabled(!enabled)
+        .h(theme::h_ctl_sm())
+        .px(theme::s_4())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(theme::s_4())
+        .rounded(theme::r_4())
+        .when(enabled, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.look_hint(hint, cx)))
+        })
+        .when(!enabled, |d| d.text_color(theme::text_disabled()))
+        .children(hint.keys().iter().copied().map(key_cap))
+        .child(div().ml(theme::s_2()).child(label))
+        .into_any_element()
+}
+
+/// Width of the footer hint `hint` as a button.
+fn hint_w(window: &Window, hint: LookHint) -> Pixels {
+    let keys = hint.keys();
+    let caps = keys.iter().map(|key| cap_w(window, key)).sum::<Pixels>()
+        + theme::s_4() * (keys.len() as f32 - 1.);
+    caps + theme::s_4()
+        + theme::s_2()
+        + text_w(window, &hint.label(), theme::fs_12())
+        + theme::s_4() * 2.
+}
+
+/// Width of one key cap, as [`key_cap`] draws it: the key, its padding and the hairline border.
+fn cap_w(window: &Window, key: &str) -> Pixels {
+    (text_w(window, key, theme::fs_11()) + theme::s_4() * 2. + px(2.)).max(theme::s_16())
+}
+
+/// Width of `text` in the UI font at `size`.
+fn text_w(window: &Window, text: &str, size: Pixels) -> Pixels {
+    super::top_bar::text_width(text, size, gpui::FontWeight::NORMAL, window)
 }
 /// Share of the window Quick Look takes (before the margin and size caps).
 const LOOK_SHARE: f32 = 0.88;
