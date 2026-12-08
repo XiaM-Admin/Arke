@@ -348,3 +348,37 @@ Quick Look's theater mode moves the window by dragging its title bar. The header
 ### Status
 
 [OK] **Completed**
+
+
+## Session 14: Quick Look 底部按键提示可点击
+<!-- trellis-session: v=2 fp=986ac5f052850cb0 -->
+
+**Date**: 2026-12-08
+**Task**: Quick Look 底部按键提示可点击
+**Package**: arke-app
+**Branch**: `main`
+
+### Summary
+
+Quick Look's footer key hints became clickable buttons, one per direction (user chose the split model): up previous, down next, P/K play-pause, left/right seek 5 s (video) or turn pages, Enter open, Esc close. A click calls the same function its key calls (look_step, look_open, close_quick_look, toggle_video_playback, seek_quick_look_video(SEEK_STEP_MS), turn_pdf_page), never a synthetic key, so guards are shared: previous at the first item and next at the last are dimmed and have no listener. The row is fitted by measuring label widths through top_bar::text_width: the base four are drawn at look_hints_min_w() and only while they fit beside the position and its step buttons, the preview's own hints (play, seek, pages) follow in order only while they still fit, and nothing is drawn rather than clipped. Locale keys: four new (ql_hint_prev/next/seek_back/seek_forward) in seven languages, obsolete ql_key_move/ql_key_pages/ql_key_seek removed; SEEK_STEP_MS hoisted so explorer.rs's left/right use it too. media-hosts.md updated with the hint contract; minor changeset. 5 new GPUI tests (step/open, close, video play and ±5 s seek, PDF pages, fit at minimum width and no row below it).
+
+### Main Changes
+
+- Footer hints are buttons, one per direction, with ql-hint-* ids; clicks reuse the keys' own functions
+- Fit by measurement: base four plus preview hints only while they fit, never clipped
+- New hint locales in seven languages, obsolete ql_key_* keys removed, SEEK_STEP_MS shared
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6506953` | feat(preview): make Quick Look's key hints clickable |
+| `44be08f` | chore(task): archive 12-08-quick-look-clickable-hints |
+
+### Testing
+
+- [OK] [OK] quick_look 23/23; preview_video 74/74; ui_text_comes_from_locales, ui_code_uses_theme_tokens, every_control_is_named pass; fmt clean; clippy no new warnings on touched files; full app has 57 environment/concurrency failures that pass in isolation or per partition
+
+### Status
+
+[OK] **Completed**
