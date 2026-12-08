@@ -1215,6 +1215,112 @@ fn dragging_the_seek_bar_keeps_the_controls(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+/// The drag seeks as it goes: the picture follows the thumb in samples (a seek flushes the
+/// decoder, so a move inside the sample window only moves the time), and the release lands on
+/// the exact spot.
+#[gpui::test]
+fn dragging_the_seek_bar_seeks_the_picture(cx: &mut TestAppContext) {
+    let (view, cx, shell) = controls_shown(cx);
+    let seek = cx.debug_bounds("ql-video-seek").expect("the seek bar");
+    // The slider's own mapping: the knob's radius at either end lies outside the track.
+    let at = |share: f32| {
+        point(
+            seek.origin.x + seek.size.width * share,
+            seek.origin.y + seek.size.height / 2.,
+        )
+    };
+    let fraction =
+        |x: Pixels| ((x - seek.origin.x - px(9.)) / (seek.size.width - px(18.))).clamp(0., 1.);
+    let when = |share: f32| (f64::from(fraction(at(share).x)) * 90_000.).round() as u64;
+    let mid = at(0.5);
+    let three_quarters = at(0.75);
+    let near_the_end = at(0.9);
+
+    // A press goes there at once: the thumb, the time, and the picture.
+    shell.clear_video_commands();
+    cx.simulate_mouse_down(mid, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        view.update(cx, |v, _| v.video_seek_drag.get()),
+        "the bar is held"
+    );
+    assert!(
+        view.update(cx, |v, _| v.video_controls.drag.is_none()),
+        "a press on the seek bar does not start a drag of the bar itself"
+    );
+    assert_eq!(
+        shell.video_commands_after_start(),
+        [VideoCommand::Seek(45_000)],
+        "the press seeks the picture to the thumb"
+    );
+    assert_eq!(view.update(cx, |v, _| video_position(v)), Some(45_000));
+    assert!(
+        view.update(cx, |v, _| v.video_seek_sample.get()) == Some(45_000),
+        "the sampled seek waits for its picture"
+    );
+
+    // Inside the sample window the pointer moves the time but not the decoder: a second flush
+    // that soon would only stutter the picture.
+    shell.clear_video_commands();
+    cx.simulate_mouse_move(three_quarters, Some(MouseButton::Left), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        view.update(cx, |v, _| video_position(v)),
+        Some(when(0.75)),
+        "the thumb and the time follow at once"
+    );
+    assert!(
+        shell.video_commands_after_start().is_empty(),
+        "the sample window holds the next seek back"
+    );
+
+    // Past it but still without a picture, the next seek waits: sampling faster than the decoder
+    // would throw away pictures that were about to be shown.
+    view.update(cx, |v, _| {
+        v.video_seek_sent
+            .set(std::time::Instant::now().checked_sub(std::time::Duration::from_millis(200)));
+    });
+    let four_fifths = at(0.8);
+    cx.simulate_mouse_move(four_fifths, Some(MouseButton::Left), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        shell.video_commands_after_start().is_empty(),
+        "the seek still waiting for its picture holds the next one back"
+    );
+
+    // Its picture arrives: the drag may seek again.
+    shell.send_video(VideoEvent::Frame {
+        image: crate::media::bgra_to_render_image(4, 2, vec![0x40; 32]).expect("a frame"),
+        position_ms: 45_000,
+    });
+    cx.run_until_parked();
+    assert!(view.update(cx, |v, _| v.video_seek_sample.get()).is_none());
+    shell.clear_video_commands();
+    cx.simulate_mouse_move(near_the_end, Some(MouseButton::Left), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        shell.video_commands_after_start(),
+        [VideoCommand::Seek(when(0.9))],
+        "a sampled seek carries the picture on"
+    );
+
+    // Let go: the exact spot, even inside a sample window, and the next drag starts unsampled.
+    shell.clear_video_commands();
+    cx.simulate_mouse_up(near_the_end, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        shell.video_commands_after_start(),
+        [VideoCommand::Seek(when(0.9))],
+        "the release lands the drag"
+    );
+    assert!(!view.update(cx, |v, _| v.video_seek_drag.get()));
+    assert!(
+        view.update(cx, |v, _| v.video_seek_sent.get().is_none()),
+        "the next drag samples from its first move"
+    );
+    assert!(view.update(cx, |v, _| v.video_seek_sample.get()).is_none());
+}
+
 /// A key brings the controls back and restarts the linger.
 #[gpui::test]
 fn a_key_brings_the_controls_back(cx: &mut TestAppContext) {

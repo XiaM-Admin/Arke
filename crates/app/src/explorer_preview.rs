@@ -616,6 +616,15 @@ const VOLUME_CLOSE_DELAY: Duration = Duration::from_millis(250);
 /// (the theater mode). A slow double click, past this, is compensated when it lands: the first
 /// click's play or pause is taken back before the mode changes.
 const PICTURE_CLICK_DELAY: Duration = Duration::from_millis(300);
+/// The shortest time between the seeks a dragged seek bar sends. Every seek flushes the decoder,
+/// so the picture follows the thumb in samples; the release sends the exact spot.
+const SEEK_SAMPLE: Duration = Duration::from_millis(100);
+/// How long a sampled seek may wait for its picture before the drag moves on without it: a
+/// decoder that is slower than that must not stall the whole drag.
+pub(super) const SEEK_SETTLE: Duration = Duration::from_millis(400);
+/// How far from its target a picture may land and still count as the sampled seek's (engines seek
+/// to a keyframe and decode forward, so it is close, rarely exact).
+const SEEK_LANDED_MS: u64 = 1_200;
 
 /// The page a turn leads to, or `None` at the ends (and for single pages).
 pub(crate) const fn turned(page: u32, pages: u32, turn: PageTurn) -> Option<u32> {
@@ -1647,6 +1656,8 @@ impl Explorer {
         // A drag can end without its release when Quick Look closes; the next video starts clean.
         self.video_seek_drag.set(false);
         self.video_seek_target.set(None);
+        self.video_seek_sent.set(None);
+        self.video_seek_sample.set(None);
         self.video_volume_drag.set(false);
         // A click still waiting to become a play/pause goes with the video.
         self.video_click = None;
@@ -1798,7 +1809,8 @@ impl Explorer {
             }
             return false;
         };
-        // The thumb follows the pointer while it is dragged; only the release seeks.
+        // The thumb follows the pointer while it is dragged: the player's own reports must not
+        // pull it back to where the sampled seeks happen to be.
         let scrubbing = self.video_seek_drag.get();
         match event {
             VideoEvent::Ready(meta) => {
@@ -1898,6 +1910,12 @@ impl Explorer {
                 }
             }
             VideoEvent::Frame { image, position_ms } => {
+                // A picture landed on the sampled seek's target: the drag may send the next one.
+                if let Some(target) = self.video_seek_sample.get()
+                    && position_ms.abs_diff(target) <= SEEK_LANDED_MS
+                {
+                    self.video_seek_sample.set(None);
+                }
                 let old = if let Some(view) = self.video_view(&path) {
                     if !scrubbing {
                         view.position_ms = position_ms;
@@ -2118,6 +2136,9 @@ impl Explorer {
         if view.state == VideoUiState::Ended {
             view.state = VideoUiState::Paused;
         }
+        // A seek that lands is the end of a drag's sampled ones: the next drag starts unsampled.
+        self.video_seek_sent.set(None);
+        self.video_seek_sample.set(None);
         if let Some(player) = self.video_player() {
             player.control(VideoCommand::Seek(position_ms));
         }
@@ -2125,13 +2146,40 @@ impl Explorer {
         cx.notify();
     }
 
-    /// The seek bar's thumb was dragged: the time follows it and the player stays where it was.
+    /// The seek bar's thumb was dragged: the time follows it, and so does the picture, in seeks
+    /// sampled every [`SEEK_SAMPLE`] since each one flushes the decoder. The player's own reports
+    /// are ignored until the bar is let go ([`Self::flush_video_seek`] sends the exact spot).
     fn scrub_video_to(&mut self, position_ms: u64, cx: &mut Context<Self>) {
-        if let Some(view) = self.current_video_mut() {
-            let end = view.meta.map_or(u64::MAX, |meta| meta.duration_ms);
-            view.position_ms = position_ms.min(end);
-            cx.notify();
+        let Some(view) = self.current_video_mut() else {
+            return;
+        };
+        let end = view.meta.map_or(u64::MAX, |meta| meta.duration_ms);
+        let position_ms = position_ms.min(end);
+        view.position_ms = position_ms;
+        // A seek flushes the decoder, so the picture follows in samples: one at most every
+        // [`SEEK_SAMPLE`], and none while the last one still waits for its picture (unless the
+        // wait outlasts [`SEEK_SETTLE`]). Sampling faster than the decoder would only throw away
+        // pictures that were about to be shown, which is what stutters.
+        let sent = self.video_seek_sent.get();
+        let due = sent.is_none_or(|sent| sent.elapsed() >= SEEK_SAMPLE);
+        let stalled = sent.is_some_and(|sent| sent.elapsed() >= SEEK_SETTLE);
+        let clear = self.video_seek_sample.get().is_none() || stalled;
+        // Only a running player can follow: one that is still opening is seeked when it reports
+        // `Ready`, and a drag that got this far has no other player to talk to.
+        if due
+            && clear
+            && self
+                .video_session
+                .as_ref()
+                .is_some_and(|s| s.player.is_some())
+        {
+            self.video_seek_sent.set(Some(std::time::Instant::now()));
+            self.video_seek_sample.set(Some(position_ms));
+            if let Some(player) = self.video_player() {
+                player.control(VideoCommand::Seek(position_ms));
+            }
         }
+        cx.notify();
     }
 
     /// ← and →: seek the video Quick Look plays by `delta_ms`, without moving the list's cursor.
@@ -2535,11 +2583,13 @@ impl Explorer {
     }
 
     /// The seek bar was let go of: send where it was let go. While it is dragged, the picture and
-    /// the time follow the thumb and the player stays where it was.
+    /// the time follow the thumb (in sampled seeks), and the release lands on the exact spot.
     pub(super) fn flush_video_seek(&mut self, cx: &mut Context<Self>) {
         if self.video_seek_drag.get() {
             return;
         }
+        self.video_seek_sent.set(None);
+        self.video_seek_sample.set(None);
         if let Some(position_ms) = self.video_seek_target.take() {
             self.seek_video_to(position_ms, cx);
         }
@@ -5179,9 +5229,10 @@ impl Explorer {
     }
 
     /// The bar over the video: play, pause or replay, where playback is and how long it runs around
-    /// the seek bar, then mute, the volume bar and the speed chip. The seek is sent when the bar is
-    /// let go of (see [`Self::flush_video_seek`]). Floating over the stage's bottom with `float`,
-    /// else placed by the caller (a portrait card's strip).
+    /// the seek bar, then mute, the volume bar and the speed chip. The seek follows the thumb while
+    /// it is dragged (sampled, see [`Self::scrub_video_to`]) and lands on the release (see
+    /// [`Self::flush_video_seek`]). Floating over the stage's bottom with `float`, else placed by
+    /// the caller (a portrait card's strip).
     #[allow(
         clippy::too_many_lines,
         reason = "one short builder call per control in the bar"

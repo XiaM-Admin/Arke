@@ -229,8 +229,20 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   (1× included) and `video_controls_size()` includes its `scaled_px(56.)` width plus an `s_2`
   gap — enough for its widest label (`0.75×`, `1.25×`), since the bar's width is fixed before
   it is laid out.
-- **Deferred seek**: the seek slider scrubs UI state while dragging; the seek command is sent
-  only from `slider_with_release`'s release callback (`flush_video_seek`). Keep `slider()` for
+- **Sampled seek**: the seek slider follows the pointer while it is dragged (`scrub_video_to`
+  sets `VideoView.position_ms` and notifies on every move), and the picture follows too — but a
+  `Seek` is sent at most once per `SEEK_SAMPLE` (100 ms), since every seek flushes the decoder.
+  Sampling is paced by the decoder itself: `video_seek_sent` (an `Instant`, owned by `Explorer`
+  beside `video_seek_drag`) holds when the last sample went out, and `video_seek_sample` (the
+  target it asked for) is only cleared by a `VideoEvent::Frame` that lands within
+  `SEEK_LANDED_MS` (1.2 s) of it — so no sample goes out while the previous one still waits for
+  its picture, unless `SEEK_SETTLE` (400 ms) passes and the drag moves on regardless. A press on
+  the bar and ←/→ go through `seek_video_to`, which skips the sampler and seeks at once; a drag's
+  release (`flush_video_seek`) clears it and sends the exact spot, even inside the sample
+  window. While the bar is held, `VideoEvent::State` and `VideoEvent::Frame` positions are
+  ignored, so the player's sampled spot never pulls the thumb back under the pointer. Every
+  sample needs an open player (`VideoSession.player`); one still starting is seeked when it
+  reports `Ready`. `stop_video_session` clears the sampler with the drag. Keep `slider()` for
   sliders that act on every tick.
 - **Controls overlay (`ControlsState`)**: in a landscape card the bar is placed absolutely by
   `controls_placement(stage, video_controls_size(), at)`, where `at` is a share `(x, y)` of the
@@ -335,8 +347,8 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 
 - Good: Space on `clip.mp4` → one host spawn on a background thread (opened still) → `Ready` →
   the UI sends `Seek(p)` + `Play` if a spot is remembered, else `Play` → ≤30 fps frames → Esc
-  remembers where it stopped and kills the host synchronously; seek drag sends exactly one
-  `Seek` on release.
+  remembers where it stopped and kills the host synchronously; a drag of the seek bar samples a
+  `Seek` every 150 ms while the picture follows, and the release lands the exact spot.
 - Base: QL opens on a video whose poster is still loading; the player's first event converts the
   `Loading` body to `Video` without losing the poster.
 - Bad: constructing `win_video::Player` with the COM guard as the first field (shutdown before the
@@ -351,6 +363,7 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | `video_positions::tests::*` | key folding + remote refusal; 3 s / 95% / `ended` forget (and drop a stale entry); 500-item LRU; round-trip, BOM, bad JSON, foreign `version`, save→load |
 | `p_and_k_play_and_pause_the_video` / `m_toggles_the_mute...` | `VideoCommand::Play/Pause` order; M mutes with `SetMuted(true)` and restores with `SetVolume(last)`, then `SetMuted(false)`; case-insensitive keys |
 | `arrow_keys_seek_within_the_video` | `Seek` clamped to `[0, duration]`; cursor unchanged |
+| `dragging_the_seek_bar_seeks_the_picture` | the press seeks at once; a move inside `SEEK_SAMPLE` moves the time only; a sample still waiting for its picture holds the next one; its frame (on target) releases it; the release sends the exact spot and clears the sampler |
 | `closing_quick_look_stops_the_player_at_once` / `switching_items_stops_the_played_video` | `close` observed once; stale frames dropped later |
 | `a_damaged_video_falls_back_to_its_icon` / `a_player_that_cannot_start_is_not_retried` | `Unsupported`/icon fallback; no second open |
 | `video_host::tests::a_host_plays_a_file` / `a_crashing_host_is_reported` / `a_host_that_never_opens_is_given_up_on` | end-to-end protocol, EOF classification, watchdog timing (player handle kept alive!) |

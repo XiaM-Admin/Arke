@@ -1139,6 +1139,13 @@ pub(crate) struct Explorer {
     /// The video seek bar is dragged; where to seek to when it is let go.
     pub(crate) video_seek_drag: std::rc::Rc<std::cell::Cell<bool>>,
     pub(crate) video_seek_target: std::rc::Rc<std::cell::Cell<Option<u64>>>,
+    /// When the drag last sent a seek to the player: the picture follows the thumb in samples,
+    /// since every seek flushes the decoder.
+    pub(crate) video_seek_sent: std::rc::Rc<std::cell::Cell<Option<std::time::Instant>>>,
+    /// A sampled seek is waiting for its picture (its target, in ms): the next one is held back
+    /// until a frame lands on it (or [`preview::SEEK_SETTLE`] passes), so seeks never queue up on
+    /// a slow decoder.
+    pub(crate) video_seek_sample: std::rc::Rc<std::cell::Cell<Option<u64>>>,
     /// The volume bar is dragged.
     pub(crate) video_volume_drag: std::rc::Rc<std::cell::Cell<bool>>,
     /// Quick Look's card mode: the normal card, the theater card (the window) or fullscreen.
@@ -1554,6 +1561,8 @@ impl Explorer {
             video_session: None,
             video_seek_drag: std::rc::Rc::default(),
             video_seek_target: std::rc::Rc::default(),
+            video_seek_sent: std::rc::Rc::default(),
+            video_seek_sample: std::rc::Rc::default(),
             video_volume_drag: std::rc::Rc::default(),
             look_mode: preview::LookMode::default(),
             look_exit_pending: false,
