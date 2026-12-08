@@ -315,3 +315,36 @@ Quick Look's video card gains two bigger presentation modes. LookMode (Normal/Th
 ### Status
 
 [OK] **Completed**
+
+
+## Session 13: Quick Look 剧场模式拖动窗口
+<!-- trellis-session: v=2 fp=b61c7be640ac0418 -->
+
+**Date**: 2026-12-08
+**Task**: Quick Look 剧场模式拖动窗口
+**Package**: arke-app
+**Branch**: `main`
+
+### Summary
+
+Quick Look's theater mode moves the window by dragging its title bar. The header's title part (kind icon and the name over its details line) becomes a WindowControlArea::Drag caption area in LookMode::Theater only, the same mechanism as explorer_topbar::title_drag; the action buttons stay outside it as siblings so their clicks are never taken, and a double click maximises/restores. Normal mode and fullscreen keep client-only headers. The header was split into quick_look_header + quick_look_title to stay under clippy's line budget; a debug selector flips ql-header-drag/ql-header-static with the mode. media-hosts.md updated; changeset added. 1 new GPUI test (area only in theater, full-bar height, ends before Open, a press leaves Quick Look open, fullscreen has none); preview_video 72/72, quick_look 19/19; the new test 3x; fmt clean; clippy no new warnings on touched files.
+
+### Main Changes
+
+- In theater the header's title part drags the window (WindowControlArea::Drag); a double click maximizes/restores
+- Buttons stay outside the drag area; normal mode and fullscreen keep client-only headers
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d6e9df5` | feat(preview): Quick Look's theater title bar drags the window |
+| `3b2279a` | chore(task): archive 12-08-quick-look-theater-window-drag |
+
+### Testing
+
+- [OK] [OK] preview_video 72/72 serial; quick_look 19/19; theater_header_drags_the_window 3x; fmt clean; clippy only pre-existing warnings; OS-level drag needs a native check
+
+### Status
+
+[OK] **Completed**

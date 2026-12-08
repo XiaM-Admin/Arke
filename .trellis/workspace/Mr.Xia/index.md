@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 12
-- **Last Active**: 2026-12-07
+- **Total Sessions**: 13
+- **Last Active**: 2026-12-08
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~317 | Active |
+| `journal-1.md` | ~350 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 13 | 2026-12-08 | Quick Look 剧场模式拖动窗口 | `d6e9df5`, `3b2279a` | `main` |
 | 12 | 2026-12-07 | Quick Look 剧场与全屏模式 | `1229aa9`, `c4f5db0` | `main` |
 | 11 | 2026-12-07 | Quick Look 音量垂直浮层 | `c3e8f16`, `de770a9` | `main` |
 | 10 | 2026-12-07 | Quick Look 视频倍速播放 | `c3e8f16`, `c9f352c` | `main` |
