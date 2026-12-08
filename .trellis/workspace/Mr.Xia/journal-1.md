@@ -382,3 +382,41 @@ Quick Look's footer key hints became clickable buttons, one per direction (user 
 ### Status
 
 [OK] **Completed**
+
+
+## Session 15: Quick Look 横屏视频卡片贴合画面
+<!-- trellis-session: v=2 fp=21d4bfbff211ce5f -->
+
+**Date**: 2026-12-09
+**Task**: Quick Look 横屏视频卡片贴合画面
+**Package**: arke-app
+**Branch**: `main`
+
+### Summary
+
+Quick Look 的卡片在横屏/方形视频尺寸上报后也按画面比例收紧：画面仍完整 Contain，仅去掉 stage 多余背景；竖屏、剧场与全屏不变。
+
+### Main Changes
+
+- look_card_for 新增横屏/方形分支：fit_rect 在普通 stage 内取画面，再加回 h_bar/h_ctx/2px
+- 新增 video_fit；portrait_fit 保留给竖屏条带布局
+- look_area 使用 look_stage_for(fit)，浮动控制条与后续帧盒使用实际绘制区域
+- 更新卡片单元测试与横屏 UI 用例，新增 4:3/21:9/1:1 断言
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6cfe25d` | feat(preview): fit Quick Look's card to landscape and square videos |
+| `77485ef` | chore(task): archive 12-09-quick-look-landscape-card-fit |
+
+### Testing
+
+- [OK] cargo test -p arke-app --bin arke preview_video:: (74 passed)
+- [OK] cargo test -p arke-app --bin arke quick_look -- --test-threads=1 (23 passed)
+- [OK] cargo test -p arke-app --bin arke zoom_tests (5 passed)
+- [OK] cargo fmt --check
+
+### Status
+
+[OK] **Completed**
