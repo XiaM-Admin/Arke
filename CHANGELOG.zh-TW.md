@@ -2,6 +2,16 @@
 
 由 `cargo xtask version` 從 `.changeset/` 的檔案產生；英文版是 [CHANGELOG.md](CHANGELOG.md)。
 
+## 0.30.0 (2026-12-09)
+
+### 新功能
+
+- 快速預覽可用 Ctrl+Shift++ 與 Ctrl+Shift+- 將 PDF 和圖片旋轉 90 度，不會改動檔案
+
+### 修正
+
+- 合併產生的 PDF 不再把圖片鏡像翻轉，帶 EXIF 旋轉的照片也能正立顯示
+
 ## 0.29.0 (2026-12-09)
 
 ### 新功能
