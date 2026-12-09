@@ -590,3 +590,26 @@ Quick Look's PDF zoom ladder now ends at 800% (text stays at 300%). Past fitting
 ### Status
 
 [OK] **Completed**
+
+
+## Session 22: Quick Look picture copy
+<!-- trellis-session: v=2 fp=922b98c628f80c75 -->
+
+**Date**: 2026-12-09
+**Task**: Quick Look picture copy
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+Right-click on a picture in Quick Look opens a one-row menu; Copy puts the shown picture on the clipboard as PNG plus a 24-bit CF_DIB flattened on white, so Excel pastes it as an image. Esc closes the menu before Quick Look, click-away and right-click elsewhere close it, and the list selection/scroll stay put. The patched gpui-pre-windows clipboard gained the CF_DIB path; tests cover the menu, the copy and the escape order.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e83fe96` | feat(explorer): copy Quick Look pictures to the clipboard |
+
+### Status
+
+[OK] **Completed**
