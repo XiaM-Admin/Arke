@@ -567,3 +567,26 @@ Quick Look 的卡片在横屏/方形视频尺寸上报后也按画面比例收�
 ### Status
 
 [OK] **Completed**
+
+
+## Session 21: PDF Quick Look deep zoom
+<!-- trellis-session: v=2 fp=48ea1688850b4c41 -->
+
+**Date**: 2026-12-09
+**Task**: PDF Quick Look deep zoom
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+Quick Look's PDF zoom ladder now ends at 800% (text stays at 300%). Past fitting, PDFium renders only the visible window (FPDF_RenderPageBitmap with a clipped start/size) and the crop is drawn over the whole-page base: 25% margin, 8192 side and 24M px budget, 10% shrink slack, page/rotation/zoom invalidation, FakeShell window records plus pixel tests and quick_look tests.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ffa05eb` | feat(explorer): zoom Quick Look's PDF pages to 800 % with window renders |
+
+### Status
+
+[OK] **Completed**
