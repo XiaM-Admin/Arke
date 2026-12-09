@@ -503,3 +503,44 @@ Quick Look 的卡片在横屏/方形视频尺寸上报后也按画面比例收�
 ### Status
 
 [OK] **Completed**
+
+
+## Session 19: 修复快速预览旋转快捷键
+<!-- trellis-session: v=2 fp=ee731c3e558b5ed2 -->
+
+**Date**: 2026-12-09
+**Task**: 修复快速预览旋转快捷键
+**Package**: arke-app
+**Branch**: `main`
+
+### Summary
+
+快速预览里 Ctrl+Shift+= / Ctrl+Shift+- 在 Windows 上一直没反应：KeyBinding::new 绕过了平台键盘映射，而 Windows 会把 Shift+= 报成 Ctrl + '+'（Shift+- 报成 '_'）并丢掉 Shift。改为与视图快捷键同走 KeyBinding::load，上下文仍是 FileList，显示键位不变；补了 key-bindings.md 规范和 patch changeset。
+
+### Main Changes
+
+- 旋转键改走 KeyBinding::load，Ctrl+Shift+= / Ctrl+Shift+- 恢复；缩放键与旋转逻辑未动
+- 新增 spec key-bindings.md：new vs load、测试为何覆盖不到真实按键
+- patch changeset 一条，changeset 校验通过
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `3be0b29` | fix(explorer): Quick Look's rotate keys never matched on Windows |
+| `65d84fb` | chore(task): archive 12-09-quick-look-rotate-keys |
+
+### Testing
+
+- [OK] cargo test -p arke-app --bin arke quick_look: 25 passed
+- [OK] cargo test -p arke-app --bin arke folder_views: 22 passed
+- [OK] cargo test -p arke-app --bin arke tests::commands: 3 passed
+- [OK] clippy: explorer.rs 改动行无新增诊断（仓库既有 pdfium/print_stderr 报错与本次无关）
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 在运行中的 Arke（需重新编译）里按 Ctrl+Shift++ 确认真机生效
