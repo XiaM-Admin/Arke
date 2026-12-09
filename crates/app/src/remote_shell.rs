@@ -1466,6 +1466,20 @@ impl Shell for RemoteShell {
         }
         self.inner.render_pdf(path, page, max, rotate)
     }
+    fn render_pdf_window(
+        &self,
+        path: &Path,
+        page: u32,
+        page_box: (u32, u32),
+        window: [u32; 4],
+        rotate: u8,
+    ) -> Result<PdfRender, ShellError> {
+        if remote(path).is_some() {
+            return Err(ShellError::NotOnRemote);
+        }
+        self.inner
+            .render_pdf_window(path, page, page_box, window, rotate)
+    }
     fn cloud_scan(&self, dir: &Path, items: &[Arc<str>]) -> CloudScan {
         if remote(dir).is_some() {
             return CloudScan::default();

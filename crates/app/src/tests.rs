@@ -172,6 +172,8 @@ mod windows;
 type OpHook = Box<dyn Fn(&FileOp) + Send + Sync>;
 /// A PDF page render request: path, page, box.
 type PdfRenderCall = (PathBuf, u32, (u32, u32));
+/// A PDF window render request: path, page, page box, window `[x, y, w, h]`, rotation.
+type PdfWindowCall = (PathBuf, u32, (u32, u32), [u32; 4], u8);
 
 /// A data object for the fake clipboard to hand out.
 struct FakeClipboardData(::windows::Win32::System::Com::IDataObject);
@@ -310,6 +312,8 @@ struct FakeShell {
     pdf_renders: Mutex<Vec<PdfRenderCall>>,
     /// The rotation each PDF render asked for, in order.
     pdf_rotations: Mutex<Vec<u8>>,
+    /// PDF window renders (Quick Look's deep zoom).
+    pdf_windows: Mutex<Vec<PdfWindowCall>>,
     /// What `cloud_scan` reports, and the folders and items it was asked about.
     cloud: Mutex<crate::shell::CloudScan>,
     cloud_scans: Mutex<Vec<(PathBuf, Vec<Arc<str>>)>>,
@@ -1261,6 +1265,35 @@ impl Shell for FakeShell {
                 width,
                 height,
                 rgba: vec![200; (width * height * 4) as usize],
+            },
+            text: None,
+            labels: Vec::new(),
+            outline: Vec::new(),
+        })
+    }
+
+    fn render_pdf_window(
+        &self,
+        path: &Path,
+        page: u32,
+        page_box: (u32, u32),
+        window: [u32; 4],
+        rotate: u8,
+    ) -> Result<crate::shell::PdfRender, ShellError> {
+        assert!(
+            !arke_core::fs::is_ui_thread(),
+            "render_pdf_window called on the UI thread"
+        );
+        self.pdf_windows
+            .lock()
+            .push((path.to_path_buf(), page, page_box, window, rotate));
+        let (width, height) = (window[2].clamp(1, 40), window[3].clamp(1, 40));
+        Ok(crate::shell::PdfRender {
+            pages: 5,
+            image: arke_core::thumbs::Thumbnail {
+                width,
+                height,
+                rgba: vec![180; (width * height * 4) as usize],
             },
             text: None,
             labels: Vec::new(),

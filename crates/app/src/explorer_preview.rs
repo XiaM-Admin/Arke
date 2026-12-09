@@ -323,6 +323,12 @@ pub(crate) struct PdfView {
     pending: Option<(u32, (u32, u32), u8)>,
     /// Quarter turns clockwise on top of each page's own `/Rotate`, 0–3
     pub(crate) rotate: u8,
+    /// A sharper window of the page for Quick Look's deep zoom, over the whole-page image.
+    crop: Option<PdfCrop>,
+    /// The window render on its way, exactly as it was asked for.
+    crop_pending: Option<CropRequest>,
+    /// A window render the engine refused: not asked again while it is the same request.
+    crop_denied: Option<CropRequest>,
     /// The pane's own pages, scrolled through
     pane: pdf_pane::PanePages,
     /// Characters selected in the page's text layer, as indices into `render.text.chars`.
@@ -334,6 +340,85 @@ pub(crate) struct PdfView {
     bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// The outline panel is open over the page (only when the document has bookmarks).
     outline_open: bool,
+}
+
+/// A sharp window of a zoomed PDF page: the page laid out in `box_`, and the part of it
+/// (`window`, `[x, y, w, h]` device pixels) this image holds. Drawn over the whole-page image.
+pub(crate) struct PdfCrop {
+    pub(crate) page: u32,
+    pub(crate) rotate: u8,
+    /// The `Zoom.doc` step it was rendered for: another step has another scale.
+    pub(crate) zoom: usize,
+    pub(crate) box_: (u32, u32),
+    pub(crate) window: [u32; 4],
+    pub(crate) image: Arc<RenderImage>,
+}
+
+/// What a window render was asked for; a reply is taken only while it is still this one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CropRequest {
+    pub(crate) page: u32,
+    pub(crate) rotate: u8,
+    pub(crate) zoom: usize,
+    pub(crate) box_: (u32, u32),
+    pub(crate) window: [u32; 4],
+}
+
+/// A window render on its way to the UI thread.
+pub(crate) struct RenderedCrop {
+    pub(crate) generation: u64,
+    pub(crate) request: CropRequest,
+    /// `None`: the engine refused or failed.
+    pub(crate) image: Option<Arc<RenderImage>>,
+}
+
+/// The window render box for `visible` (device pixels): the viewport plus
+/// [`PDF_WINDOW_MARGIN`] each side, kept inside the page and the window caps.
+fn pdf_crop_window(box_: (u32, u32), visible: [u32; 4]) -> Option<[u32; 4]> {
+    let (bw, bh) = box_;
+    let [vx, vy, vw, vh] = visible;
+    if bw == 0 || bh == 0 || vw == 0 || vh == 0 || vx + vw > bw || vy + vh > bh {
+        return None;
+    }
+    let grow = 1. + 2. * PDF_WINDOW_MARGIN;
+    let max_w = bw.min(PDF_WINDOW_SIDE as u32);
+    let max_h = bh.min(PDF_WINDOW_SIDE as u32);
+    let w = ((vw as f32 * grow).round() as u32).min(max_w);
+    let h = ((vh as f32 * grow).round() as u32).min(max_h);
+    let x = vx.saturating_sub((w.saturating_sub(vw)) / 2).min(bw - w);
+    let y = vy.saturating_sub((h.saturating_sub(vh)) / 2).min(bh - h);
+    // Never past the pixel budget (a screen that alone exceeds it is cut to what is visible).
+    let (w, h) = if (w as f32 * h as f32) <= PDF_WINDOW_PIXELS {
+        (w, h)
+    } else {
+        let k = (PDF_WINDOW_PIXELS / (w as f32 * h as f32)).sqrt();
+        (
+            ((w as f32 * k).floor() as u32).max(vw.min(w)),
+            ((h as f32 * k).floor() as u32).max(vh.min(h)),
+        )
+    };
+    Some([x, y, w.min(bw - x), h.min(bh - y)])
+}
+
+/// Whether the window on hand still covers `visible` with [`PDF_WINDOW_SLACK`] to spare.
+fn pdf_crop_covers(crop: &PdfCrop, want: &CropRequest, visible: [u32; 4]) -> bool {
+    if crop.page != want.page || crop.rotate != want.rotate || crop.zoom != want.zoom {
+        return false;
+    }
+    if !close_enough(crop.box_, want.box_) {
+        return false;
+    }
+    let ix = (visible[2] as f32 * PDF_WINDOW_SLACK).round() as u32;
+    let iy = (visible[3] as f32 * PDF_WINDOW_SLACK).round() as u32;
+    let [x, y, w, h] = crop.window;
+    let x0 = x.saturating_add(ix);
+    let y0 = y.saturating_add(iy);
+    let x1 = x.saturating_add(w.saturating_sub(ix));
+    let y1 = y.saturating_add(h.saturating_sub(iy));
+    visible[0] >= x0
+        && visible[1] >= y0
+        && visible[0].saturating_add(visible[2]) <= x1
+        && visible[1].saturating_add(visible[3]) <= y1
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -593,6 +678,16 @@ pub(crate) struct RateMenu {
     owner: gpui::AnyWindowHandle,
     highlighted: Option<usize>,
     scroll: gpui::ScrollHandle,
+}
+
+/// Quick Look's picture menu, opened by a right-click on the picture: copy it to the clipboard.
+/// A menu level in a window of its own, as the text boxes' edit menu is (`popup.rs`).
+pub(crate) struct ImageCopyMenu {
+    /// Where it opened (the window's own pixels); turned into screen pixels when it is placed.
+    position: Point<Pixels>,
+    popup: crate::popup::Single,
+    focus: gpui::FocusHandle,
+    owner: gpui::AnyWindowHandle,
 }
 
 #[derive(Clone, Copy)]
@@ -1304,6 +1399,164 @@ impl Explorer {
             let page = view.page;
             self.request_pdf_page(page, cx);
         }
+        self.sync_pdf_crop(cx);
+    }
+
+    /// Quick Look's deep zoom: past 100 %, asks for a window render of what the stage shows, so
+    /// a 400–800 % page is drawn from its own pixels instead of one stretched whole-page bitmap.
+    /// Runs on every render; it only asks when the window on hand no longer covers the viewport.
+    fn sync_pdf_crop(&mut self, cx: &mut Context<Self>) {
+        if !self.quick_look {
+            return;
+        }
+        if self.doc_zoom() <= 1. {
+            // Back at fit: nothing on this stage uses a window.
+            if let Some(PreviewBody::Pdf(view)) = self.preview.as_mut().map(|p| &mut p.body)
+                && (view.crop.is_some()
+                    || view.crop_pending.is_some()
+                    || view.crop_denied.is_some())
+            {
+                Self::clear_pdf_crop(view, cx);
+            }
+            return;
+        }
+        let Some(view) = self
+            .preview
+            .as_ref()
+            .and_then(|preview| match &preview.body {
+                PreviewBody::Pdf(view) => Some(view),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        if view.pending.is_some() {
+            // The page's own render is on its way and will bring a new box.
+            return;
+        }
+        let Some((want, visible)) = self.pdf_crop_wanted(view) else {
+            return;
+        };
+        if view.crop_denied.as_ref() == Some(&want) || view.crop_pending.is_some() {
+            return;
+        }
+        if view
+            .crop
+            .as_ref()
+            .is_some_and(|crop| pdf_crop_covers(crop, &want, visible))
+        {
+            return;
+        }
+        self.request_pdf_crop(want, cx);
+    }
+
+    /// The window that covers what Quick Look shows of a zoomed page, and the visible part of
+    /// the page in device pixels. `None` while the stage has nothing to show.
+    fn pdf_crop_wanted(&self, view: &PdfView) -> Option<(CropRequest, [u32; 4])> {
+        let stage = self.look_area();
+        let page = fit_rect(
+            Bounds::new(Point::default(), self.look_pdf_area()),
+            view.render.width,
+            view.render.height,
+        )
+        .size;
+        if f32::from(stage.width) < 1. || f32::from(stage.height) < 1. || f32::from(page.width) < 1.
+        {
+            return None;
+        }
+        let content_w = (page.width + pdf_pad() * 2.).max(stage.width);
+        let offset = self.look_scroll.offset();
+        let vis_x = (px(0.) - offset.x - (content_w - page.width) / 2.).max(px(0.));
+        let vis_y = (px(0.) - offset.y - pdf_pad()).max(px(0.));
+        let vis_right = (vis_x + stage.width).min(page.width);
+        let vis_bottom = (vis_y + stage.height).min(page.height);
+        if vis_right <= vis_x || vis_bottom <= vis_y {
+            return None;
+        }
+        let vis_w = vis_right - vis_x;
+        let vis_h = vis_bottom - vis_y;
+        // The page's device box maps the display box exactly, capped or not.
+        let box_ = self.pdf_target();
+        let kx = box_.0 as f32 / f32::from(page.width).max(1.);
+        let ky = box_.1 as f32 / f32::from(page.height).max(1.);
+        let dev = |v: Pixels, k: f32| (f32::from(v) * k).round().max(0.) as u32;
+        let visible = [
+            dev(vis_x, kx),
+            dev(vis_y, ky),
+            dev(vis_w, kx).max(1),
+            dev(vis_h, ky).max(1),
+        ];
+        // A little more than the viewport, so panning a little asks for nothing; the margin
+        // gives way to the caps and to the page's own edges.
+        let window = pdf_crop_window(box_, visible)?;
+        Some((
+            CropRequest {
+                page: view.page,
+                rotate: view.rotate,
+                zoom: self.zoom.doc,
+                box_,
+                window,
+            },
+            visible,
+        ))
+    }
+
+    /// Asks for a window render of the page; the whole-page image stays up meanwhile.
+    fn request_pdf_crop(&mut self, want: CropRequest, cx: &mut Context<Self>) {
+        let generation = self.preview_gen;
+        let Some(preview) = self.preview.as_mut() else {
+            return;
+        };
+        let path = preview.path.clone();
+        let PreviewBody::Pdf(view) = &mut preview.body else {
+            return;
+        };
+        view.crop_pending = Some(want.clone());
+        let shell = Arc::clone(&self.services.shell);
+        let tx = self.events_tx.clone();
+        spawn_thread("pdf-crop", move || {
+            let image = shell
+                .render_pdf_window(&path, want.page, want.box_, want.window, want.rotate)
+                .ok()
+                .and_then(|render| crate::media::to_render_image(render.image));
+            let _ = tx.send(AppEvent::PdfCrop(RenderedCrop {
+                generation,
+                request: want,
+                image,
+            }));
+        });
+        cx.notify();
+    }
+
+    /// A window render landed: take it only while it is still the one asked for.
+    pub(super) fn handle_pdf_crop(&mut self, crop: RenderedCrop, cx: &mut Context<Self>) {
+        if crop.generation != self.preview_gen {
+            return;
+        }
+        let Some(PreviewBody::Pdf(view)) = self.preview.as_mut().map(|p| &mut p.body) else {
+            return;
+        };
+        if view.crop_pending.as_ref() != Some(&crop.request) {
+            return;
+        }
+        view.crop_pending = None;
+        match crop.image {
+            Some(image) => {
+                if let Some(old) = view.crop.replace(PdfCrop {
+                    page: crop.request.page,
+                    rotate: crop.request.rotate,
+                    zoom: crop.request.zoom,
+                    box_: crop.request.box_,
+                    window: crop.request.window,
+                    image,
+                }) {
+                    crate::media::drop_image_later(old.image, cx);
+                }
+            }
+            // The engine refused or failed: don't ask again for this very window.
+            None => view.crop_denied = Some(crop.request),
+        }
+        cx.notify();
     }
 
     /// Shows `entry` as loading and reads it in the background. A result of an earlier read (an
@@ -1336,6 +1589,9 @@ impl Explorer {
                         target: pdf_target,
                         pending: None,
                         rotate: 0,
+                        crop: None,
+                        crop_pending: None,
+                        crop_denied: None,
                         pane: pdf_pane::PanePages::default(),
                         selection: None,
                         find_matches: Vec::new(),
@@ -1429,6 +1685,8 @@ impl Explorer {
         if preview.is_none() {
             self.pdf_find = None;
         }
+        // The menu is about the picture on screen; another item's menu would copy the wrong one.
+        self.close_image_copy_menu(cx);
         // The item on screen is about to go: where its video stopped goes with it.
         self.remember_video_stop(cx);
         match self.preview.take() {
@@ -1554,6 +1812,9 @@ impl Explorer {
                         target,
                         pending: None,
                         rotate,
+                        crop: None,
+                        crop_pending: None,
+                        crop_denied: None,
                         pane: pdf_pane::PanePages::default(),
                         selection: None,
                         find_matches: Vec::new(),
@@ -2681,6 +2942,82 @@ impl Explorer {
         true
     }
 
+    /// Right-click on Quick Look's picture: the menu offers to copy the picture itself.
+    fn open_image_copy_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.quick_look
+            || !matches!(
+                self.preview.as_ref().map(|preview| &preview.body),
+                Some(PreviewBody::Image { .. })
+            )
+        {
+            return;
+        }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.image_menu = Some(ImageCopyMenu {
+            position,
+            popup: crate::popup::Single::new(),
+            focus,
+            owner: window.window_handle(),
+        });
+        cx.notify();
+    }
+
+    /// Closes the picture menu; whether it was open.
+    pub(super) fn close_image_copy_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.image_menu.take() else {
+            return false;
+        };
+        let focus = self.list_focus.clone();
+        let menu_focus = menu.focus.clone();
+        gpui::App::defer(cx, move |cx| {
+            let _ = menu.owner.update(cx, |_, window, cx| {
+                if menu_focus.is_focused(window) {
+                    window.focus(&focus, cx);
+                }
+            });
+        });
+        cx.notify();
+        true
+    }
+
+    /// Copies the picture on Quick Look's stage: its decoded preview pixels, turned as shown,
+    /// encoded to PNG on a background thread and put on the clipboard as an image. The platform
+    /// writer also puts the CF_DIB that Excel pastes from on the clipboard.
+    fn copy_look_image(&mut self, cx: &mut Context<Self>) {
+        let Some(PreviewBody::Image { image, .. }) = self.preview.as_ref().map(|p| &p.body) else {
+            return;
+        };
+        let Some(bgra) = image.as_bytes(0) else {
+            return;
+        };
+        let size = image.size(0);
+        let (Ok(width), Ok(height)) = (u32::try_from(size.width.0), u32::try_from(size.height.0))
+        else {
+            return;
+        };
+        let bgra = bgra.to_vec();
+        cx.spawn(async move |_this, cx| {
+            let png = cx
+                .background_spawn(async move { crate::media::bgra_to_png(&bgra, width, height) })
+                .await;
+            let Some(png) = png else {
+                return;
+            };
+            cx.update(|cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    png,
+                )));
+            });
+        })
+        .detach();
+    }
     /// The seek bar was let go of: send where it was let go. While it is dragged, the picture and
     /// the time follow the thumb (in sampled seeks), and the release lands on the exact spot.
     pub(super) fn flush_video_seek(&mut self, cx: &mut Context<Self>) {
@@ -2801,6 +3138,12 @@ impl Explorer {
         )
     }
 
+    /// Tests: the picture menu is open (right-click on a Quick Look image).
+    #[cfg(test)]
+    pub(crate) const fn image_copy_menu_open_for_test(&self) -> bool {
+        self.image_menu.is_some()
+    }
+
     /// Tests: the PDF's quarter turns, or 0 when something else is previewed.
     #[cfg(test)]
     pub(crate) fn pdf_rotate_for_test(&self) -> u8 {
@@ -2917,6 +3260,10 @@ impl Explorer {
     /// fade is over so the ghost doesn't change under it.
     pub(super) fn toggle_quick_look(&mut self, cx: &mut Context<Self>) {
         self.quick_look = !self.quick_look;
+        if !self.quick_look {
+            // The card is going: its picture menu goes with it.
+            self.close_image_copy_menu(cx);
+        }
         // The card is gone: a rename in its title has no box to be drawn in anymore.
         if !self.quick_look && self.renaming.as_ref().is_some_and(|r| r.look) {
             self.renaming = None;
@@ -3175,6 +3522,8 @@ impl Explorer {
         let PreviewBody::Pdf(view) = &mut preview.body else {
             return;
         };
+        // A new page (or a new box) has nothing in common with the old window.
+        Self::clear_pdf_crop(view, cx);
         let rotate = view.rotate;
         if let Some(render) = self.pdf_cache.get(&PdfKey::new(
             &preview.path,
@@ -3205,6 +3554,16 @@ impl Explorer {
         cx.notify();
     }
 
+    /// Drops the window render of a zoomed page (and anything asked for): a page turn, a new
+    /// box, a rotation or closing Quick Look has nothing in common with it.
+    fn clear_pdf_crop(view: &mut PdfView, cx: &mut Context<Self>) {
+        if let Some(crop) = view.crop.take() {
+            crate::media::drop_image_later(crop.image, cx);
+        }
+        view.crop_pending = None;
+        view.crop_denied = None;
+    }
+
     /// A page rendered for the PDF already on screen (page turn or new size). Returns whether
     /// `data` was that.
     fn handle_pdf_page(&mut self, data: &PreviewData, cx: &mut Context<Self>) -> bool {
@@ -3233,6 +3592,7 @@ impl Explorer {
                     view.pending = None;
                     view.selection = None;
                     view.find_matches.clear();
+                    Self::clear_pdf_crop(view, cx);
                     crate::media::drop_image_later(old.image, cx);
                     cx.notify();
                     self.pdf_find_refresh(cx);
@@ -4786,6 +5146,17 @@ impl Explorer {
         ))
     }
 
+    /// The crop to draw over this page, when it still belongs to the page on screen, this
+    /// rotation, this zoom step and this page box.
+    fn pdf_crop_shown<'a>(&self, view: &'a PdfView) -> Option<&'a PdfCrop> {
+        let crop = view.crop.as_ref()?;
+        (crop.page == view.page
+            && crop.rotate == view.rotate
+            && crop.zoom == self.zoom.doc
+            && close_enough(crop.box_, self.pdf_target()))
+        .then_some(crop)
+    }
+
     /// Quick Look's PDF page on the stage, with the page control. Zoomed past fitting, the page
     /// sits in a scroll view: the wheel scrolls it, a drag pans it, then the wheel turns the page.
     fn pdf_look(&self, view: &PdfView, cx: &mut Context<Self>) -> AnyElement {
@@ -4809,7 +5180,7 @@ impl Explorer {
             view.render.height,
         )
         .size;
-        let sheet = self.pdf_page_sheet(view, page, true, cx);
+        let sheet = self.pdf_page_sheet(view, page, true, self.pdf_crop_shown(view), cx);
         // Sized explicitly: centered while narrower than the stage, scrolling sideways when wider.
         let width = (page.width + pdf_pad() * 2.).max(self.look_area().width);
         let panning = self.zoom.pdf_press.is_some();
@@ -4990,17 +5361,19 @@ impl Explorer {
             .flex()
             .items_center()
             .justify_center()
-            .child(self.pdf_page_sheet(view, fit.size, raised, cx))
+            .child(self.pdf_page_sheet(view, fit.size, raised, None, cx))
             .into_any_element()
     }
 
     /// One PDF page as a sheet: the picture, selection highlights from the text layer, and the
-    /// pointer handling that turns a drag into a character range.
+    /// pointer handling that turns a drag into a character range. `crop` is a sharper window of
+    /// the page drawn over the whole-page picture (Quick Look's deep zoom).
     fn pdf_page_sheet(
         &self,
         view: &PdfView,
         size: gpui::Size<Pixels>,
         raised: bool,
+        crop: Option<&PdfCrop>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let bounds = Rc::clone(&view.bounds);
@@ -5009,6 +5382,20 @@ impl Explorer {
             .size_full();
         let highlights = pdf_selection_highlights(view, size);
         let interactive = view.render.text.is_some();
+        let crop = crop.map(|crop| {
+            // The window is placed by its share of the page's box, so rounding between the box
+            // and the sheet's size cannot shift it.
+            let fx = f32::from(size.width) / crop.box_.0.max(1) as f32;
+            let fy = f32::from(size.height) / crop.box_.1.max(1) as f32;
+            let [x, y, w, h] = crop.window;
+            div()
+                .absolute()
+                .left(px(x as f32 * fx))
+                .top(px(y as f32 * fy))
+                .w(px(w as f32 * fx))
+                .h(px(h as f32 * fy))
+                .child(img(Arc::clone(&crop.image)).size_full())
+        });
         div()
             .relative()
             .w(size.width)
@@ -5024,6 +5411,7 @@ impl Explorer {
                     .size_full()
                     .object_fit(ObjectFit::Contain),
             )
+            .children(crop)
             .children(highlights)
             .when(interactive, |d| {
                 d.on_mouse_down(
@@ -5771,6 +6159,124 @@ impl Explorer {
         )
         .with_priority(Self::RATE_MENU_PRIORITY);
         Some(scrim.into_any_element())
+    }
+
+    /// The picture menu over Quick Look: one row, `复制`, in a window of its own. A press anywhere
+    /// else only closes the menu; the card stays as it is.
+    pub(super) fn render_image_copy_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let menu = self.image_menu.as_mut()?;
+        let at = crate::popup::to_screen(window, menu.position);
+        menu.popup.ensure(
+            || crate::popup::Anchor::At(at.0, at.1),
+            |this: &mut Self| this.image_menu.as_mut().map(|m| &mut m.popup),
+            |this, _, _, cx| {
+                Some(
+                    gpui::AnimationExt::with_animation(
+                        this.image_copy_menu_panel(cx),
+                        "ql-image-copy-menu-appear",
+                        crate::motion::menu_enter(),
+                        crate::motion::fade_in,
+                    )
+                    .into_any_element(),
+                )
+            },
+            |this, _, cx| {
+                this.close_image_copy_menu(cx);
+            },
+            window,
+            cx,
+        );
+        let viewport = window.viewport_size();
+        let scrim = deferred(
+            anchored().position(point(px(0.), px(0.))).child(
+                div()
+                    .id("ql-image-copy-menu-scrim")
+                    .key_context("ContextMenu")
+                    .track_focus(&self.image_menu.as_ref()?.focus)
+                    .on_action(cx.listener(|this, _: &super::menu::MenuConfirm, _, cx| {
+                        this.copy_look_image(cx);
+                        this.close_image_copy_menu(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::menu::MenuDismiss, _, cx| {
+                        this.close_image_copy_menu(cx);
+                    }))
+                    .w(viewport.width)
+                    .h(viewport.height)
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.close_image_copy_menu(cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.close_image_copy_menu(cx);
+                        }),
+                    ),
+            ),
+        )
+        .with_priority(Self::RATE_MENU_PRIORITY);
+        Some(scrim.into_any_element())
+    }
+
+    fn image_copy_menu_panel(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let Some(menu) = self.image_menu.as_ref() else {
+            // The menu was closed between the popup's frame and this render.
+            return div().id("ql-image-copy-menu");
+        };
+        let owner = menu.popup.owner();
+        let label: SharedString = t!("preview.copy_image").into_owned().into();
+        div()
+            .id("ql-image-copy-menu")
+            .debug_selector(|| "ql-image-copy-menu".into())
+            .role(gpui::Role::Menu)
+            .occlude()
+            .min_w(theme::scaled_px(180.))
+            .py(theme::s_4())
+            .rounded(theme::r_12())
+            .bg(theme::overlay())
+            .shadow(theme::elev_menu())
+            .ui_font()
+            .text_size(theme::fs_14())
+            .text_color(theme::text())
+            .child(
+                div()
+                    .id("ql-image-copy")
+                    .debug_selector(|| "ql-image-copy".into())
+                    .a11y_menu_item(label.clone(), true, false, false)
+                    .h(theme::h_ctl_sm() + theme::s_4())
+                    .mx(theme::s_4())
+                    .px(theme::s_8())
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_8())
+                    .rounded(theme::r_8())
+                    .cursor_pointer()
+                    .hover(|this| this.bg(theme::wash()))
+                    .on_click(crate::popup::listener_in(
+                        owner,
+                        cx,
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.copy_look_image(cx);
+                            this.close_image_copy_menu(cx);
+                        },
+                    ))
+                    .child(
+                        gpui::svg()
+                            .path(crate::assets::Icon::Copy.path())
+                            .size(theme::icon())
+                            .text_color(theme::text_muted()),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(label)),
+            )
     }
 
     /// The menu's rows: the speeds, then the audio tracks, then the subtitles with Off and
@@ -7770,9 +8276,23 @@ impl Default for Zoom {
 /// Quick Look's document zoom steps (text size, or PDF page size relative to fitting the stage).
 const DOC_ZOOMS: [f32; 10] = [0.75, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2., 2.5, 3.];
 const DOC_ZOOM_NORMAL: usize = 2;
+/// PDFs zoom further than text: past the whole-page budget a window render keeps the visible
+/// part of the page sharp, so these steps stay usable at 800 % on any size of stage.
+const PDF_ZOOMS: [f32; 14] = [
+    0.75, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2., 2.5, 3., 4., 5., 6., 8.,
+];
 /// Longest side (device pixels) a zoomed PDF page is rendered at; past it the page is scaled up
-/// (a full-screen page at 300 % would otherwise be a 100 MB bitmap).
+/// (a full-screen page at 300 % would otherwise be a 100 MB bitmap). Past this line Quick Look
+/// asks for a window render of what is on screen instead.
 const PDF_ZOOM_SIDE: f32 = 4096.;
+/// Largest side a window render may have, and the most pixels it may hold (96 MB BGRA).
+const PDF_WINDOW_SIDE: f32 = 8192.;
+const PDF_WINDOW_PIXELS: f32 = 24. * 1024. * 1024.;
+/// How much of the viewport a window render covers beyond what is visible, each side.
+const PDF_WINDOW_MARGIN: f32 = 0.25;
+/// A window must still contain what is visible when the pointer is this far inside it (share of
+/// the viewport), so panning a little does not ask for a new render.
+const PDF_WINDOW_SLACK: f32 = 0.1;
 
 /// Preview pane frame ratio: pane width minus 32 padding, to height
 const PANE_IMAGE_RATIO: f32 = 268. / 200.;
@@ -8449,9 +8969,32 @@ impl Explorer {
         gpui::size(area.width * shrink, area.height * shrink)
     }
 
+    /// The zoom ladder the body on screen steps through: PDFs go deeper than text, since a
+    /// window render keeps a zoomed page sharp where a whole-page bitmap could not.
+    fn doc_zooms(&self) -> &'static [f32] {
+        match self.preview.as_ref().map(|preview| &preview.body) {
+            Some(PreviewBody::Pdf(_)) => &PDF_ZOOMS,
+            _ => &DOC_ZOOMS,
+        }
+    }
+
     /// Quick Look's document zoom (1.0 = normal).
     pub(crate) fn doc_zoom(&self) -> f32 {
-        DOC_ZOOMS[self.zoom.doc.min(DOC_ZOOMS.len() - 1)]
+        let zooms = self.doc_zooms();
+        zooms[self.zoom.doc.min(zooms.len() - 1)]
+    }
+
+    /// The window render on screen: its page, the page box it belongs to and `[x, y, w, h]`
+    /// (tests).
+    #[cfg(test)]
+    pub(crate) fn pdf_crop_for_test(&self) -> Option<(u32, (u32, u32), [u32; 4])> {
+        match self.preview.as_ref().map(|preview| &preview.body) {
+            Some(PreviewBody::Pdf(view)) => view
+                .crop
+                .as_ref()
+                .map(|crop| (crop.page, crop.box_, crop.window)),
+            _ => None,
+        }
     }
 
     /// Ctrl+wheel in Quick Look: `notches` (positive = in) zoom an image around `at`, or step the
@@ -8485,9 +9028,10 @@ impl Explorer {
         }
     }
 
-    /// Moves the document zoom `steps` steps (clamped to [`DOC_ZOOMS`]).
+    /// Moves the document zoom `steps` steps (clamped to the body's ladder, [`DOC_ZOOMS`] or
+    /// [`PDF_ZOOMS`]).
     fn step_doc_zoom(&mut self, steps: i32, cx: &mut Context<Self>) {
-        let last = DOC_ZOOMS.len() - 1;
+        let last = self.doc_zooms().len() - 1;
         let next = self
             .zoom
             .doc
@@ -8855,6 +9399,15 @@ impl Explorer {
             .when(!self.zoom.on, |d| d.cursor(gpui::CursorStyle::PointingHand))
             .child(capture)
             .child(picture)
+            // The picture itself: copy it (the menu's one row). The left press is the zoom/pan
+            // chain below; the two never see each other's button.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    this.open_image_copy_menu(e.position, window, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, _, cx| {

@@ -1811,6 +1811,17 @@ impl Shell for WinShell {
         crate::win_pdf::render_page(path, page, max, rotate)
     }
 
+    fn render_pdf_window(
+        &self,
+        path: &Path,
+        page: u32,
+        page_box: (u32, u32),
+        window: [u32; 4],
+        rotate: u8,
+    ) -> Result<crate::shell::PdfRender, ShellError> {
+        crate::win_pdf::render_page_window(path, page, page_box, window, rotate)
+    }
+
     fn pdf_thumbnail(
         &self,
         path: &Path,

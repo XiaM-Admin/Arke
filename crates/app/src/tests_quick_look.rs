@@ -284,6 +284,99 @@ fn dragging_pans_a_zoomed_image(cx: &mut TestAppContext) {
     );
 }
 
+/// The picture menu's window, drawn, as the speed menu's is.
+fn image_menu(cx: &mut VisualTestContext) -> VisualTestContext {
+    let popups = cx.update(|_, cx| crate::popup::open_popups(cx));
+    assert_eq!(popups.len(), 1, "the picture menu is a window of its own");
+    let mut menu = VisualTestContext::from_window(popups[0].into(), &cx.cx);
+    menu.update(|window, _| window.refresh());
+    menu.run_until_parked();
+    menu
+}
+
+/// A right-click on Quick Look's picture opens the Copy menu; its row puts the picture on the
+/// clipboard as PNG (the platform writer adds the CF_DIB Excel pastes from).
+#[gpui::test]
+fn right_click_copies_the_picture(cx: &mut TestAppContext) {
+    let (view, cx) = big_picture(cx);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let stage = cx
+        .debug_bounds("ql-stage")
+        .expect("Quick Look drawn")
+        .center();
+    cx.simulate_mouse_down(stage, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(stage, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        view.update(cx, |v, _| v.image_copy_menu_open_for_test()),
+        "the right-click opened the copy menu"
+    );
+
+    let mut menu = image_menu(cx);
+    let row = menu.debug_bounds("ql-image-copy").expect("the copy row");
+    menu.simulate_click(row.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    let image = cx
+        .update(|_, cx| {
+            cx.read_from_clipboard().and_then(|item| {
+                item.entries.into_iter().find_map(|entry| match entry {
+                    gpui::ClipboardEntry::Image(image) => Some(image),
+                    _ => None,
+                })
+            })
+        })
+        .expect("the picture on the clipboard");
+    assert_eq!(image.format, gpui::ImageFormat::Png);
+    let decoded = image::load_from_memory(&image.bytes).expect("PNG bytes");
+    assert_eq!(decoded.width(), 1600, "the preview's width");
+    assert!(
+        (1000..=1100).contains(&decoded.height()),
+        "the preview's height, got {}",
+        decoded.height()
+    );
+    assert_eq!(
+        decoded.to_rgb8().get_pixel(0, 0).0,
+        [200, 30, 30],
+        "the preview's colour, channels not swapped"
+    );
+
+    assert!(!view.update(cx, |v, _| v.image_copy_menu_open_for_test()));
+    assert!(view.update(cx, |v, _| v.quick_look), "the card stays");
+    assert!(
+        cx.update(|_, cx| crate::popup::open_popups(cx)).is_empty(),
+        "choosing takes the menu's window with it"
+    );
+}
+
+/// Esc closes the picture menu and leaves Quick Look open; the next Esc closes Quick Look.
+#[gpui::test]
+fn escape_closes_the_picture_menu_first(cx: &mut TestAppContext) {
+    let (view, cx) = big_picture(cx);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let stage = cx
+        .debug_bounds("ql-stage")
+        .expect("Quick Look drawn")
+        .center();
+    cx.simulate_mouse_down(stage, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(stage, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    assert!(view.update(cx, |v, _| v.image_copy_menu_open_for_test()));
+
+    cx.simulate_keystrokes("escape");
+    assert!(!view.update(cx, |v, _| v.image_copy_menu_open_for_test()));
+    assert!(view.update(cx, |v, _| v.quick_look), "Quick Look stays");
+    assert!(cx.update(|_, cx| crate::popup::open_popups(cx)).is_empty());
+
+    cx.simulate_keystrokes("escape");
+    assert!(
+        !view.update(cx, |v, _| v.quick_look),
+        "the next Esc closes Quick Look"
+    );
+}
+
 /// Quick Look PDFs zoomed past fitting: holding the button and dragging pans the page, stopping
 /// at its edges, and a drag doesn't turn the page.
 #[gpui::test]
@@ -594,4 +687,121 @@ fn ctrl_shift_turns_the_pdf_and_page_turns_keep_it(cx: &mut TestAppContext) {
         "counter-clockwise wraps to three quarters"
     );
     assert!(view.update(cx, |v, _| v.quick_look));
+}
+
+/// A PDF zooms past 300 %: the ladder ends at 800 %, and what is on screen comes from a window
+/// render of that part of the page, not from one whole-page bitmap stretched.
+#[gpui::test]
+fn pdf_zoom_goes_past_300_percent(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![file("a.pdf", 100)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "page 0", |v| pdf_page(v) == Some(0));
+    cx.run_until_parked();
+
+    for _ in 0..12 {
+        cx.simulate_keystrokes("ctrl-=");
+    }
+    assert_eq!(
+        format!("{:.0}%", view.update(cx, |v, _| v.doc_zoom()) * 100.),
+        "800%",
+        "the PDF ladder ends at 800 %"
+    );
+    assert!(
+        cx.debug_bounds("ql-doc-zoom").is_some(),
+        "the chip shows it"
+    );
+
+    let windows = || shell.pdf_windows.lock().clone();
+    wait_until(cx, &view, "a window of the 800 % page", |v| {
+        v.pdf_crop_for_test().is_some_and(|(page, box_, window)| {
+            page == 0 && (window[2] < box_.0 || window[3] < box_.1)
+        })
+    });
+    let windows_seen = windows();
+    assert!(
+        windows_seen
+            .iter()
+            .any(|(_, page, _, window, rotate)| *page == 0
+                && *rotate == 0
+                && window[2] >= 1
+                && window[3] >= 1
+                && window[2] <= 8192
+                && window[3] <= 8192),
+        "a window of page 0, unrotated and within the page budget"
+    );
+    let (_, box_, window) = view
+        .update(cx, |v, _| v.pdf_crop_for_test())
+        .expect("the window on screen");
+    assert!(
+        window[0] + window[2] <= box_.0 && window[1] + window[3] <= box_.1,
+        "the window stays inside the page"
+    );
+    assert!(
+        window[2] < box_.0 || window[3] < box_.1,
+        "a window of the page, not the whole page"
+    );
+
+    let count = windows().len();
+    cx.run_until_parked();
+    assert_eq!(
+        windows().len(),
+        count,
+        "nothing is asked for while the window covers the stage"
+    );
+}
+
+/// A page turn under a deep zoom drops the old window; the next one is of the new page.
+#[gpui::test]
+fn turning_a_page_drops_the_zoomed_window(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![file("a.pdf", 100)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "page 0", |v| pdf_page(v) == Some(0));
+    cx.run_until_parked();
+
+    for _ in 0..12 {
+        cx.simulate_keystrokes("ctrl-=");
+    }
+    wait_until(cx, &view, "a window of page 0", |v| {
+        v.pdf_crop_for_test().is_some_and(|(page, _, _)| page == 0)
+    });
+
+    cx.simulate_keystrokes("pagedown");
+    wait_until(cx, &view, "page 1", |v| pdf_page(v) == Some(1));
+    assert_ne!(
+        view.update(cx, |v, _| v.pdf_crop_for_test())
+            .map(|(page, _, _)| page),
+        Some(0),
+        "the old page's window is gone"
+    );
+    wait_until(cx, &view, "a window of page 1", |_| {
+        shell
+            .pdf_windows
+            .lock()
+            .last()
+            .is_some_and(|window| window.1 == 1)
+    });
+}
+
+/// Text and Markdown keep their own ladder: 300 % is the end of it.
+#[gpui::test]
+fn text_zoom_stops_at_300_percent(cx: &mut TestAppContext) {
+    let (view, cx) = long_text(cx);
+    for _ in 0..12 {
+        cx.simulate_keystrokes("ctrl-=");
+    }
+    assert_eq!(
+        view.update(cx, |v, _| v.doc_zoom()),
+        3.0,
+        "text stops at 300 %"
+    );
 }

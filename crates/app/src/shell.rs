@@ -1431,6 +1431,20 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = (path, page, max, rotate);
         Err(ShellError::Unsupported)
     }
+    /// Renders only `window` (`[x, y, w, h]`, device pixels, inside `page_box`) of a page laid
+    /// out in `page_box`, turned `rotate` quarter turns clockwise. Quick Look's deep zoom uses
+    /// it past the whole-page bitmap budget. Background thread; no text layer.
+    fn render_pdf_window(
+        &self,
+        path: &Path,
+        page: u32,
+        page_box: (u32, u32),
+        window: [u32; 4],
+        rotate: u8,
+    ) -> Result<PdfRender, ShellError> {
+        let _ = (path, page, page_box, window, rotate);
+        Err(ShellError::Unsupported)
+    }
     /// The first page of a PDF as a thumbnail fitted within `max_side`, for file lists. Where
     /// the shell can, it renders in a separate process so a malformed file can't stall or crash
     /// Arke; the default renders in this one. Background thread. `Ok(None)`: no thumbnail.

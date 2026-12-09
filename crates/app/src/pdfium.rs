@@ -62,6 +62,12 @@ pub(crate) const FPDF_BITMAP_BGRA: c_int = 4;
 pub(crate) const FPDF_MATCHCASE: c_ulong = 0x01;
 pub(crate) const FPDF_MATCHWHOLEWORD: c_ulong = 0x02;
 
+/// Largest page box (device pixels) PDFium is asked to lay a page out in; a window render
+/// still only allocates its window.
+const MAX_PAGE_SIDE: u32 = 16384;
+/// Most pixels a window render may produce (24 M px = 96 MB BGRA).
+const MAX_WINDOW_PIXELS: usize = 24 * 1024 * 1024;
+
 type FnInitLibrary = unsafe extern "system" fn();
 type FnDestroyLibrary = unsafe extern "system" fn();
 type FnGetLastError = unsafe extern "system" fn() -> c_ulong;
@@ -524,11 +530,49 @@ impl Page<'_> {
     /// Renders the page into a tightly packed BGRA buffer. `rotate` is the user's rotation on
     /// top of the page's own `/Rotate` (PDFium applies the page rotation itself).
     pub(crate) fn render(&self, width: u32, height: u32, rotate: i32) -> Option<Render> {
-        if width == 0 || height == 0 || width > 8192 || height > 8192 {
+        self.render_area((width, height), (0, 0, width, height), rotate)
+    }
+
+    /// Renders only `window` (device pixels, inside the page) of a page laid out in `page`.
+    /// The bitmap is the window, so a page zoomed past the whole-page budget can still be
+    /// sharp: PDFium scales the page into `page` and starts drawing at the window's negative
+    /// offset, the device clipping to the window.
+    pub(crate) fn render_window(
+        &self,
+        page: (u32, u32),
+        window: (u32, u32, u32, u32),
+        rotate: i32,
+    ) -> Option<Render> {
+        self.render_area(page, window, rotate)
+    }
+
+    fn render_area(
+        &self,
+        page: (u32, u32),
+        window: (u32, u32, u32, u32),
+        rotate: i32,
+    ) -> Option<Render> {
+        let (page_w, page_h) = page;
+        let (x, y, width, height) = window;
+        if page_w == 0
+            || page_h == 0
+            || page_w > MAX_PAGE_SIDE
+            || page_h > MAX_PAGE_SIDE
+            || width == 0
+            || height == 0
+            || width > 8192
+            || height > 8192
+            || x.checked_add(width)? > page_w
+            || y.checked_add(height)? > page_h
+            || usize::try_from(width).ok()? * usize::try_from(height).ok()? > MAX_WINDOW_PIXELS
+        {
             return None;
         }
+        let start = (-c_int::try_from(x).ok()?, -c_int::try_from(y).ok()?);
         let stride = width.saturating_mul(4);
         let mut pixels = vec![0u8; stride as usize * height as usize];
+        // SAFETY: the bitmap wraps `pixels`, which outlives this call and holds `stride *
+        // height` bytes; PDFium only writes inside that buffer.
         let bitmap = unsafe {
             (self.pdfium.api.bitmap_create_ex)(
                 width as c_int,
@@ -541,6 +585,8 @@ impl Page<'_> {
         if bitmap.is_null() {
             return None;
         }
+        // SAFETY: `bitmap` is a live PDFium bitmap of `width` × `height`, the page handle and
+        // document belong to this `Page`, and the bitmap is destroyed before `pixels` drops.
         unsafe {
             (self.pdfium.api.bitmap_fill_rect)(
                 bitmap,
@@ -553,10 +599,10 @@ impl Page<'_> {
             (self.pdfium.api.render_page_bitmap)(
                 bitmap,
                 self.handle,
-                0,
-                0,
-                width as c_int,
-                height as c_int,
+                start.0,
+                start.1,
+                c_int::try_from(page_w).ok()?,
+                c_int::try_from(page_h).ok()?,
                 rotate,
                 FPDF_ANNOT | FPDF_LCD_TEXT,
             );

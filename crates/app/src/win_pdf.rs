@@ -73,6 +73,43 @@ pub(crate) fn render_page(
     })
 }
 
+/// Renders only `window` (`[x, y, w, h]`, device pixels, inside `page_box`) of a page laid out
+/// in `page_box`, turned `rotate` quarter turns clockwise. Used by Quick Look past the
+/// whole-page budget: the bitmap is the window, so a 800 % page stays sharp. No text layer —
+/// the page's whole render already carries it.
+pub(crate) fn render_page_window(
+    path: &Path,
+    page: u32,
+    page_box: (u32, u32),
+    window: [u32; 4],
+    rotate: u8,
+) -> Result<PdfRender, ShellError> {
+    let rotate = rotate % 4;
+    let mut session = crate::pdf_session::Session::open(path, None)
+        .map_err(|error| ShellError::Host(error.message()))?;
+    let pages = session.pages;
+    if pages == 0 {
+        session.close();
+        return Err(ShellError::Unsupported);
+    }
+    let page = page.min(pages - 1);
+    let frame = session
+        .render_window(page, page_box, window, i32::from(rotate))
+        .map_err(ShellError::Host)?;
+    session.close();
+    Ok(PdfRender {
+        pages,
+        image: Thumbnail {
+            width: frame.width,
+            height: frame.height,
+            rgba: frame.pixels,
+        },
+        text: None,
+        labels: Vec::new(),
+        outline: Vec::new(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +184,104 @@ mod tests {
         // Not a PDF: an error, not a panic
         std::fs::write(dir.join("bad.pdf"), b"not a pdf").unwrap();
         assert!(render_page(&dir.join("bad.pdf"), 0, (100, 100), 0).is_err());
+    }
+
+    /// A one-page PDF with a red rectangle and a green one, for window-render comparisons.
+    fn colored_pdf() -> Vec<u8> {
+        let content = "1 0 0 rg 40 20 120 60 re f\n0 1 0 rg 10 10 20 20 re f\n";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>".to_string(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+        ];
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (ix, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", ix + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    /// A window render is the page's own pixels at that scale, not a page squeezed into a
+    /// smaller bitmap: Quick Look's deep zoom depends on it.
+    #[test]
+    fn a_window_render_matches_the_whole_page() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let path = tmp_dir.path().join("shapes.pdf");
+        std::fs::write(&path, colored_pdf()).unwrap();
+        let whole = render_page(&path, 0, (400, 200), 0).unwrap();
+        assert_eq!((whole.image.width, whole.image.height), (400, 200));
+        let window = render_page_window(&path, 0, (400, 200), [60, 20, 120, 80], 0).unwrap();
+        assert_eq!((window.image.width, window.image.height), (120, 80));
+        let mut worst = 0i16;
+        for y in 0..80usize {
+            for x in 0..120usize {
+                let w = ((20 + y) * 400 + (60 + x)) * 4;
+                let c = (y * 120 + x) * 4;
+                for channel in 0..4 {
+                    let d = i16::from(window.image.rgba[c + channel])
+                        - i16::from(whole.image.rgba[w + channel]);
+                    worst = worst.max(d.abs());
+                }
+            }
+        }
+        assert!(
+            worst <= 2,
+            "the window holds the page's pixels (worst channel difference {worst})"
+        );
+        // The red rectangle (40..160 × 20..80 of a 200 × 100 page, 2× here) still lands where
+        // it belongs inside the window; its top-left corner is white.
+        let at = |x: usize, y: usize| {
+            let ix = (y * 120 + x) * 4;
+            &window.image.rgba[ix..ix + 3]
+        };
+        assert_eq!(at(5, 5), &[255, 255, 255], "white outside the rectangle");
+        assert_eq!(at(50, 40), &[255, 0, 0], "red inside the rectangle");
+    }
+
+    /// A window of a turned page is the turned page's own pixels, too.
+    #[test]
+    fn a_window_render_follows_the_quarter_turn() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let path = tmp_dir.path().join("shapes.pdf");
+        std::fs::write(&path, colored_pdf()).unwrap();
+        let whole = render_page(&path, 0, (200, 200), 1).unwrap();
+        assert_eq!((whole.image.width, whole.image.height), (100, 200));
+        let window = render_page_window(&path, 0, (100, 200), [0, 50, 100, 100], 1).unwrap();
+        assert_eq!((window.image.width, window.image.height), (100, 100));
+        for y in 0..100usize {
+            for x in 0..100usize {
+                let w = ((50 + y) * 100 + x) * 4;
+                let c = (y * 100 + x) * 4;
+                for channel in 0..4 {
+                    let d = i16::from(window.image.rgba[c + channel])
+                        - i16::from(whole.image.rgba[w + channel]);
+                    assert!(
+                        d.abs() <= 2,
+                        "pixel ({x}, {y}) channel {channel} differs by {d}"
+                    );
+                }
+            }
+        }
     }
 
     /// A PDF whose own `/Rotate 90` is honoured by PDFium: the page box is already turned.

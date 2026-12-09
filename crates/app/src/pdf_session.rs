@@ -180,6 +180,27 @@ impl Session {
         height: u32,
         rotate: i32,
     ) -> Result<Frame, String> {
+        self.render_in(page, (width, height), None, rotate)
+    }
+
+    /// Renders `window` (`[x, y, w, h]` inside `page_box`) of a page laid out in `page_box`.
+    pub(crate) fn render_window(
+        &mut self,
+        page: u32,
+        page_box: (u32, u32),
+        window: [u32; 4],
+        rotate: i32,
+    ) -> Result<Frame, String> {
+        self.render_in(page, page_box, Some(window), rotate)
+    }
+
+    fn render_in(
+        &mut self,
+        page: u32,
+        (width, height): (u32, u32),
+        window: Option<[u32; 4]>,
+        rotate: i32,
+    ) -> Result<Frame, String> {
         let id = self.next_id();
         let request = Request::Render {
             id,
@@ -187,6 +208,7 @@ impl Session {
             page,
             width,
             height,
+            window,
             rotate,
         };
         self.send(&request)?;

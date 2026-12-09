@@ -39,8 +39,12 @@ pub(crate) enum Request {
         id: u64,
         doc: u64,
         page: u32,
+        /// Box the whole page is laid out in, device pixels.
         width: u32,
         height: u32,
+        /// Render only this `[x, y, w, h]` window inside that box; the frame is the window.
+        #[serde(default)]
+        window: Option<[u32; 4]>,
         #[serde(default)]
         rotate: i32,
     },
@@ -290,6 +294,7 @@ fn handle(state: &mut State, request: Request) -> Event {
             page,
             width,
             height,
+            window,
             rotate,
         } => {
             let Some(document) = state.documents.get(&doc) else {
@@ -298,7 +303,13 @@ fn handle(state: &mut State, request: Request) -> Event {
             let Some(page_handle) = document.page(page) else {
                 return error(id, "no such page", "page");
             };
-            let Some(render) = page_handle.render(width, height, rotate) else {
+            let render = match window {
+                Some([x, y, w, h]) => {
+                    page_handle.render_window((width, height), (x, y, w, h), rotate)
+                }
+                None => page_handle.render(width, height, rotate),
+            };
+            let Some(render) = render else {
                 return error(id, "the page could not be rendered", "render");
             };
             let name = format!("frame-{}-{doc}-{page}-{id}.bgra", std::process::id());
