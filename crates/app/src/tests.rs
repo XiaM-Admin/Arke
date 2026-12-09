@@ -90,6 +90,8 @@ mod popup_menus;
 mod preview_info;
 #[path = "tests_preview_media.rs"]
 mod preview_media;
+#[path = "tests_preview_rename.rs"]
+mod preview_rename;
 #[path = "tests_preview_resave.rs"]
 mod preview_resave;
 #[path = "tests_preview_shelf.rs"]

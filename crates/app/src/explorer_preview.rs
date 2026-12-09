@@ -42,6 +42,7 @@ use arke_core::archive::{ArchiveListing, archive_kind};
 use arke_core::filetype::{FileKind, file_kind};
 use arke_core::format::{format_size, type_label};
 use arke_core::highlight::Token;
+use arke_core::path::NameError;
 use arke_core::text::{TextEncoding, decode_text};
 use arke_core::{Entry, Fs};
 use std::cell::Cell;
@@ -49,10 +50,10 @@ use std::rc::Rc;
 
 use arke_core::exif::PhotoInfo;
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, DispatchPhase, Focusable, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent,
-    SharedString, Window, WindowControlArea, anchored, canvas, deferred, div, img, point,
-    prelude::*, px,
+    AnyElement, Bounds, ClickEvent, Context, DispatchPhase, Entity, Focusable, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, RenderImage,
+    ScrollDelta, ScrollEvent, SharedString, Window, WindowControlArea, anchored, canvas, deferred,
+    div, img, point, prelude::*, px,
 };
 use rust_i18n::t;
 
@@ -70,6 +71,7 @@ use crate::shell::{
     Shell, VideoCommand, VideoEvent, VideoMeta, VideoOpenOptions, VideoPlayerHandle, VideoTrackList,
 };
 use crate::splitter::{DragEnd, Splitter};
+use crate::text_input::TextInput;
 use crate::theme::{self, UiFont as _};
 use crate::video_positions::RESUME_MIN_MS;
 pub(crate) use pdf_pane::RenderedPage;
@@ -3213,8 +3215,22 @@ impl Explorer {
     /// Under the preview, like File Explorer's details pane: the kind's icon and the name on the
     /// left, the item's actions as icon buttons on the right. The row wraps: when the name and the
     /// actions don't fit side by side (a narrow pane, a long name), the actions move to a line of
-    /// their own and the name gets the whole width, wrapping instead of being cut.
-    fn pane_title(preview: &Preview, cx: &mut Context<Self>) -> AnyElement {
+    /// their own and the name gets the whole width, wrapping instead of being cut. A click on the
+    /// name turns it into the rename box: the same one a row gets, drawn here.
+    fn pane_title(&self, preview: &Preview, cx: &mut Context<Self>) -> AnyElement {
+        // The one box, when this is the item renamed from here.
+        let renaming = self
+            .renaming
+            .as_ref()
+            .filter(|r| r.pane && *r.name == *preview.entry.name);
+        // Where the list could rename it too: not in search results, and only an item in the view
+        // (not one left over from another folder or the shelf).
+        let editable = renaming.is_none()
+            && !self.search_mode
+            && self
+                .view()
+                .is_some_and(|view| view.iter().any(|e| e.name == preview.entry.name));
+        let clicked = Arc::clone(&preview.entry.name);
         div()
             .flex()
             .flex_wrap()
@@ -3236,16 +3252,39 @@ impl Explorer {
                             .flex_none()
                             .child(kind_icon(file_kind(&preview.entry), theme::icon_lg())),
                     )
-                    .child(
-                        div()
+                    .child({
+                        let name = div()
                             .debug_selector(|| "pane-name".into())
                             .min_w_0()
                             .font_weight(theme::FW_STRONG)
-                            .text_size(theme::fs_15())
-                            .child(SharedString::from(
+                            .text_size(theme::fs_15());
+                        if let Some(renaming) = renaming {
+                            name.flex_1().child(Self::pane_rename_box(
+                                renaming.input.clone(),
+                                renaming.problem,
+                            ))
+                        } else {
+                            let shown = SharedString::from(
                                 arke_core::tree::leaf(&preview.entry.name).to_owned(),
-                            )),
-                    ),
+                            );
+                            name.child(shown).when(editable, |d| {
+                                // An I-beam over the name says it can be edited, as Explorer's
+                                // slow second click does.
+                                d.cursor(gpui::CursorStyle::IBeam)
+                                    .hover(|s| s.bg(theme::wash()))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                            this.start_pane_rename(
+                                                Arc::clone(&clicked),
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                            })
+                        }
+                    }),
             )
             .child(
                 div()
@@ -3253,6 +3292,56 @@ impl Explorer {
                     .ml_auto()
                     .child(Self::pane_actions(preview, cx)),
             )
+            .into_any_element()
+    }
+
+    /// The rename box in the side preview's title: a row's box at the title's size, with the
+    /// reason under it when the typed name can't be used.
+    fn pane_rename_box(input: Entity<TextInput>, problem: Option<NameError>) -> AnyElement {
+        div()
+            .debug_selector(|| "pane-rename-box".to_owned())
+            // Tab and Shift+Tab here go to the next and previous item, as in a row's box.
+            .key_context("RenameBox")
+            // Presses stay in the box: the title's click would start the rename again.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap(theme::s_4())
+            .child(
+                div()
+                    .h(theme::s_24())
+                    .px(theme::s_4())
+                    .flex()
+                    .items_center()
+                    .rounded(theme::r_4())
+                    .bg(theme::surface())
+                    .border_1()
+                    .border_color(if problem.is_some() {
+                        theme::danger()
+                    } else {
+                        theme::signal_line()
+                    })
+                    // Screen readers name the box "Rename".
+                    .when(crate::a11y::active(), |d| {
+                        d.child(crate::a11y::label_scope(t!("menu.rename").into_owned().into()))
+                    })
+                    .child(input)
+                    .when(crate::a11y::active(), |d| {
+                        d.child(crate::a11y::end_label_scope())
+                    }),
+            )
+            .when_some(problem, |d, problem| {
+                d.child(
+                    div()
+                        .text_size(theme::fs_12())
+                        .text_color(theme::danger())
+                        .whitespace_normal()
+                        .child(problem.to_string()),
+                )
+            })
             .into_any_element()
     }
 
@@ -4407,7 +4496,7 @@ impl Explorer {
                     }),
             )
             .child(self.preview_split_handle(cx))
-            .child(div().flex_none().child(Self::pane_title(preview, cx)))
+            .child(div().flex_none().child(self.pane_title(preview, cx)))
             .child(self.pane_info_block(preview, cx))
             .into_any_element()
     }

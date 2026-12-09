@@ -205,7 +205,7 @@ pub(crate) struct CutMarks {
 
 impl Global for CutMarks {}
 
-/// Item being renamed in place in the list.
+/// Item being renamed in place in the list, or in the side preview's title.
 pub(crate) struct Renaming {
     pub(crate) name: Arc<str>,
     pub(crate) input: Entity<TextInput>,
@@ -218,6 +218,9 @@ pub(crate) struct Renaming {
     /// A file just made by "New file…": the whole name is typed over, so a new extension is what
     /// the user asked for and isn't confirmed.
     pub(crate) fresh: bool,
+    /// The box is drawn in the side preview's title, not in the item's row (which shows its plain
+    /// name then, so the one input isn't drawn twice).
+    pub(crate) pane: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -1254,14 +1257,27 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         self.cancel_typeahead();
-        self.start_rename_as(name, false, window, cx);
+        self.start_rename_as(name, false, false, window, cx);
+    }
+
+    /// Renames from the side preview's title: the same box, drawn there instead of in the row.
+    pub(super) fn start_pane_rename(
+        &mut self,
+        name: Arc<str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_typeahead();
+        self.start_rename_as(name, false, true, window, cx);
     }
 
     /// `fresh`: a file just made by "New file…": the whole name is selected, extension and all.
+    /// `pane`: the box goes in the side preview's title instead of the item's row.
     fn start_rename_as(
         &mut self,
         name: Arc<str>,
         fresh: bool,
+        pane: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1319,6 +1335,7 @@ impl Explorer {
             batch: Vec::new(),
             problem: None,
             fresh,
+            pane,
             _subscriptions: subscriptions,
         });
         self.error = None;
@@ -1905,7 +1922,7 @@ impl Explorer {
             .is_some_and(|v| v.iter().any(|e| e.name == name))
         {
             self.rename_when_appears = None;
-            self.start_rename_as(name, fresh, window, cx);
+            self.start_rename_as(name, fresh, false, window, cx);
         }
     }
 
