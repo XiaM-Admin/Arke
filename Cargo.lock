@@ -307,6 +307,7 @@ dependencies = [
  "gpui-pre-windows",
  "image",
  "log",
+ "lopdf",
  "minisign",
  "minisign-verify",
  "parking_lot 0.13.0",

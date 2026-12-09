@@ -1896,7 +1896,7 @@ impl Explorer {
     /// Starts renaming the new folder once it appears. Checked during render because moving focus
     /// needs a Window.
     pub(super) fn poll_pending_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.poll_rename_after_compress(window, cx);
+        self.poll_rename_after_new_file(window, cx);
         let Some((name, fresh)) = self.rename_when_appears.clone() else {
             return;
         };
@@ -1909,11 +1909,12 @@ impl Explorer {
         }
     }
 
-    /// A new archive from "Compress" is listed: it is already selected, and is renamed too, but
-    /// only while this list still has the keyboard and nothing else was selected meanwhile. Focus
-    /// is never taken from a text field, another pane, the sidebar or the tab strip.
-    fn poll_rename_after_compress(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.rename_after_compress.clone() else {
+    /// A new file from "Compress" or "Merge to PDF" is listed: it is already selected, and is
+    /// renamed too, but only while this list still has the keyboard and nothing else was selected
+    /// meanwhile. Focus is never taken from a text field, another pane, the sidebar or the tab
+    /// strip.
+    fn poll_rename_after_new_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.rename_after_new_file.clone() else {
             return;
         };
         if !self
@@ -1922,7 +1923,7 @@ impl Explorer {
         {
             return;
         }
-        self.rename_after_compress = None;
+        self.rename_after_new_file = None;
         if self.selection.len() == 1
             && self.selection.contains(&name)
             && self.list_focus.is_focused(window)

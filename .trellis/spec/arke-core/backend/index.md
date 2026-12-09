@@ -19,6 +19,7 @@ This directory contains guidelines for backend development. Fill in each file wi
 | [Error Handling](./error-handling.md) | Directory failure disposition, cache admission/identity and incomplete-enumeration contracts | Filled (directory/cache scope) |
 | [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | To fill |
 | [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | To fill |
+| [Images to PDF Merge](./pdf-merge.md) | Streaming PDF writer, JPEG passthrough, page geometry, atomicity | Filled |
 
 ---
 

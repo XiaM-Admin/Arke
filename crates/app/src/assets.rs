@@ -148,6 +148,7 @@ icons![
     // is a glyph drawn small inside a file page and shrinks to a dot on its own.
     OpenWith => "open-with",
     Zip => "zip",
+    MergePdf => "merge-pdf",
     EyeOff => "eye-off",
     // Quick Look's video controls (replay reuses `Refresh`); the speaker's waves follow the
     // volume, and none means silence without a mute

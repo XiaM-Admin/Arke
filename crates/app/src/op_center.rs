@@ -393,6 +393,7 @@ pub(crate) fn op_icon(verb: &str) -> crate::assets::Icon {
     match verb {
         "op.recycle" | "op.delete_permanently" => Icon::Trash,
         "op.move" => Icon::Cut,
+        "op.merge_pdf" => Icon::MergePdf,
         _ => Icon::Copy,
     }
 }

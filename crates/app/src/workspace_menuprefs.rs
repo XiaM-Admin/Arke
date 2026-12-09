@@ -110,6 +110,13 @@ pub(crate) const MENU_PREFS: &[MenuPref] = &[
         note: None,
     },
     MenuPref {
+        key: "merge_pdf",
+        switch_id: Some("menu-pref-merge_pdf"),
+        icon: Icon::MergePdf,
+        label: "menupref.merge_pdf",
+        note: Some("menupref.multi_images"),
+    },
+    MenuPref {
         key: "set_background",
         switch_id: Some("menu-pref-set_background"),
         icon: Icon::Image,

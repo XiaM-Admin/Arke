@@ -145,7 +145,7 @@ Arke は [阮一峰のテック週刊 #420](https://www.ruanyifeng.com/blog/2026
   ダウンロードすることはありません。
 - USB で接続したスマートフォンなどのデバイスは PC の下に表示され、参照、ファイルを開く、PC へのコピーができます
   (今のところ読み取りのみで、デバイス上の内容は変更しません)。
-- アーカイブ：zip と 7z（パスワード付きも）、tar (.gz、.xz、.bz2、.zst)、RAR のプレビューと展開、zip への圧縮。RAR と xz / bzip2 /
+- アーカイブ：zip と 7z（パスワード付きも）、tar (.gz、.xz、.bz2、.zst)、RAR のプレビューと展開、zip への圧縮、選択した画像の PDF への結合（1 ページに 1 枚）。RAR と xz / bzip2 /
   zstd の tar には Windows 組み込みの libarchive を使います（Windows 11 23H2 以降が最適）。
 
 **Windows**

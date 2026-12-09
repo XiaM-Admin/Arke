@@ -115,7 +115,7 @@ Arke 登上了[阮一峰《科技爱好者周刊》第 420 期](https://www.ruan
   也能连接 SFTP 和 WebDAV（实验性；纯 http 要先对那个位置允许）。映射的网络驱动器和网络位置可以另起名称，只保存在 Arke 里。
 - OneDrive 和其他云文件夹显示同步状态，预览不会下载只在云端的文件。
 - 用 USB 连接的手机等设备会出现在“此电脑”下：可以浏览、打开文件、复制到电脑（目前只读取，不会改动设备上的内容）。
-- 压缩包：预览和解压 zip 和 7z（包括有密码的）、tar（.gz、.xz、.bz2、.zst）和 RAR，压缩成 zip。RAR 和
+- 压缩包：预览和解压 zip 和 7z（包括有密码的）、tar（.gz、.xz、.bz2、.zst）和 RAR，压缩成 zip，也可把多选的图片合并成一份 PDF（每张一页）。RAR 和
   xz／bzip2／zstd 的 tar 使用 Windows 内置的 libarchive（Windows 11 23H2 及以上最完整）。
 
 **Windows 集成**

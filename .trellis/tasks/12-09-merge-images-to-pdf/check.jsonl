@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "App quality gates for the merge flow"}
+{"file": ".trellis/spec/arke-core/backend/error-handling.md", "reason": "Error-surfacing contracts for the new core module"}

@@ -2372,6 +2372,47 @@ impl Explorer {
         )
     }
 
+    /// The banner of the job running now: extraction, compression or an images-to-PDF merge.
+    fn extract_job_toast(
+        job: &crate::explorer::menu::ExtractJob,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = job.progress;
+        let progress = if p.total > 0 {
+            Progress::Fraction(p.done.min(p.total) as f32 / p.total as f32)
+        } else {
+            Progress::Indeterminate
+        };
+        let (icon, text) = match job.kind {
+            crate::explorer::menu::ArchiveKind::Extract => (
+                Icon::FolderPlus,
+                t!("toast.extracting", name = job.name).into_owned(),
+            ),
+            crate::explorer::menu::ArchiveKind::Compress => (
+                Icon::FolderPlus,
+                t!("toast.compressing", name = job.name).into_owned(),
+            ),
+            crate::explorer::menu::ArchiveKind::MergePdf => (
+                Icon::MergePdf,
+                t!("toast.merging", name = job.name).into_owned(),
+            ),
+        };
+        toast(
+            "toast-extract",
+            icon,
+            text,
+            Tone::Normal,
+            progress,
+            vec![(
+                t!("toast.cancel"),
+                Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.cancel_extract();
+                    cx.notify();
+                })),
+            )],
+        )
+    }
+
     fn render_toasts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mut toasts: Vec<AnyElement> = Vec::new();
         let view = cx.entity_id();
@@ -2382,30 +2423,7 @@ impl Explorer {
             .first()
             .filter(|_| ToastDelays::shown(cx, view, EXTRACT_TOAST))
         {
-            let p = job.progress;
-            let progress = if p.total > 0 {
-                Progress::Fraction(p.done.min(p.total) as f32 / p.total as f32)
-            } else {
-                Progress::Indeterminate
-            };
-            toasts.push(toast(
-                "toast-extract",
-                Icon::FolderPlus,
-                if job.compress {
-                    t!("toast.compressing", name = job.name).into_owned()
-                } else {
-                    t!("toast.extracting", name = job.name).into_owned()
-                },
-                Tone::Normal,
-                progress,
-                vec![(
-                    t!("toast.cancel"),
-                    Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.cancel_extract();
-                        cx.notify();
-                    })),
-                )],
-            ));
+            toasts.push(Self::extract_job_toast(job, cx));
         }
         if self.ops_running > 0 {
             if ToastDelays::shown(cx, view, OPS_TOAST) {

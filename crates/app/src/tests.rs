@@ -74,6 +74,8 @@ mod live_recycle;
 mod menu_customize;
 #[path = "tests_menu_parts.rs"]
 mod menu_parts;
+#[path = "tests_merge_pdf.rs"]
+mod merge_pdf;
 #[path = "tests_motion.rs"]
 mod motion;
 #[path = "tests_network_browsing.rs"]

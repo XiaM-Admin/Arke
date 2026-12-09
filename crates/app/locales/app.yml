@@ -6886,6 +6886,86 @@ compress.failed:
   es: "No se pudo comprimir %{name}: %{error}"
   pt-BR: "Não foi possível compactar %{name}: %{error}"
   ja: "%{name} を圧縮できませんでした: %{error}"
+menu.merge_pdf:
+  en: "Merge to “%{name}”"
+  zh-TW: "合併成「%{name}」"
+  zh-CN: "合并为“%{name}”"
+  de: In „%{name}“ zusammenführen
+  es: Combinar en “%{name}”
+  pt-BR: Combinar em “%{name}”
+  ja: "「%{name}」に結合"
+menupref.merge_pdf:
+  en: Merge images to PDF
+  zh-TW: 合併圖片為 PDF
+  zh-CN: 合并图片为 PDF
+  de: Bilder als PDF zusammenführen
+  es: Combinar imágenes en PDF
+  pt-BR: Combinar imagens em PDF
+  ja: 画像を PDF に結合
+menupref.multi_images:
+  en: Several images
+  zh-TW: 多選圖片
+  zh-CN: 多选图片
+  de: Mehrere Bilder
+  es: Varias imágenes
+  pt-BR: Várias imagens
+  ja: 複数画像
+toast.merging:
+  en: "Merging %{name}"
+  zh-TW: "正在合併 %{name}"
+  zh-CN: "正在合并 %{name}"
+  de: "%{name} wird zusammengeführt"
+  es: Combinando %{name}
+  pt-BR: Combinando %{name}
+  ja: "%{name} を結合中"
+merge.done_one:
+  en: "Merged 1 image into “%{name}”"
+  zh-TW: "已把 1 張圖片合併成「%{name}」"
+  zh-CN: "已将 1 张图片合并为“%{name}”"
+  de: 1 Bild in „%{name}“ zusammengeführt
+  es: 1 imagen combinada en “%{name}”
+  pt-BR: 1 imagem combinada em “%{name}”
+  ja: "1 枚の画像を「%{name}」に結合しました"
+merge.done_other:
+  en: "Merged %{count} images into “%{name}”"
+  zh-TW: "已把 %{count} 張圖片合併成「%{name}」"
+  zh-CN: "已将 %{count} 张图片合并为“%{name}”"
+  de: "%{count} Bilder in „%{name}“ zusammengeführt"
+  es: "%{count} imágenes combinadas en “%{name}”"
+  pt-BR: "%{count} imagens combinadas em “%{name}”"
+  ja: "%{count} 枚の画像を「%{name}」に結合しました"
+merge.skipped:
+  en: " (skipped %{count}: unreadable)"
+  zh-TW: "（略過 %{count} 張：讀不到）"
+  zh-CN: "（跳过 %{count} 张：无法读取）"
+  de: " (%{count} übersprungen: nicht lesbar)"
+  es: " (%{count} omitidas: ilegibles)"
+  pt-BR: " (%{count} ignoradas: ilegíveis)"
+  ja: "（%{count} 枚スキップ: 読み取り不可）"
+merge.cancelled:
+  en: "Merge cancelled; the partial file was removed"
+  zh-TW: "已取消合併，未完成的檔案已刪除"
+  zh-CN: "已取消合并，未完成的文件已删除"
+  de: Zusammenführung abgebrochen; die unvollständige Datei wurde entfernt
+  es: Combinación cancelada; se quitó el archivo parcial
+  pt-BR: Combinação cancelada; o arquivo parcial foi removido
+  ja: 結合をキャンセルしました。作成途中のファイルは削除されました
+merge.failed:
+  en: "Couldn't merge the images into %{name}: %{error}"
+  zh-TW: "無法把圖片合併成 %{name}：%{error}"
+  zh-CN: "无法将图片合并为 %{name}：%{error}"
+  de: "Die Bilder konnten nicht in %{name} zusammengeführt werden: %{error}"
+  es: "No se pudieron combinar las imágenes en %{name}: %{error}"
+  pt-BR: "Não foi possível combinar as imagens em %{name}: %{error}"
+  ja: "%{name} に画像を結合できませんでした: %{error}"
+op.merge_pdf:
+  en: Merge to PDF
+  zh-TW: 合併為 PDF
+  zh-CN: 合并为 PDF
+  de: Als PDF zusammenführen
+  es: Combinar en PDF
+  pt-BR: Combinar em PDF
+  ja: PDF に結合
 op.extract:
   en: "Extract"
   zh-TW: "解壓縮"

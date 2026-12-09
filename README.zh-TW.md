@@ -115,7 +115,7 @@ Arke 登上了[阮一峰《科技愛好者週刊》第 420 期](https://www.ruan
   也能連 SFTP 和 WebDAV（實驗性；純 http 要先對那個位置允許）。對應的網路磁碟和網路位置可以另取名稱，只存在 Arke 裡。
 - OneDrive 與其他雲端資料夾顯示同步狀態，預覽不會下載只在雲端的檔案。
 - 用 USB 連接的手機等裝置會出現在「此電腦」底下：可以瀏覽、開啟檔案、複製到電腦（目前只讀取，不會更動裝置上的內容）。
-- 壓縮檔：預覽與解開 zip 和 7z（有密碼的也可以）、tar（.gz、.xz、.bz2、.zst）與 RAR，壓縮成 zip。RAR 與
+- 壓縮檔：預覽與解開 zip 和 7z（有密碼的也可以）、tar（.gz、.xz、.bz2、.zst）與 RAR，壓縮成 zip，也可把多選的圖片合併成一份 PDF（每張一頁）。RAR 與
   xz／bzip2／zstd 的 tar 使用 Windows 內建的 libarchive（Windows 11 23H2 以上最完整）。
 
 **Windows 整合**

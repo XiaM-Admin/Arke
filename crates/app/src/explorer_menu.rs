@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use arke_core::archive::{
     self, ExtractOptions, ExtractProgress, ExtractSummary, archive_kind, folder_name_for,
 };
+use arke_core::pdf_merge;
 use gpui::{
     AnimationExt, AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, ElementId,
     FocusHandle, HighlightStyle, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent,
@@ -130,6 +131,8 @@ pub(crate) enum MenuCommand {
     OpenTerminal,
     /// Compress the selection into one zip.
     Compress,
+    /// Merge several images into one PDF, a page each.
+    MergePdf,
     /// Move the selection into a new folder.
     MoveToNewFolder,
     /// Split view: copy the selection to the other pane's folder (Alt+C).
@@ -248,6 +251,7 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::Redo => Icon::Redo,
         C::OpenTerminal => Icon::Terminal,
         C::Compress => Icon::Zip,
+        C::MergePdf => Icon::MergePdf,
         C::Refresh => Icon::Refresh,
         C::ViewDetails => Icon::ViewList,
         C::ViewIcons => Icon::ViewGrid,
@@ -1406,8 +1410,9 @@ pub(crate) struct ExtractJob {
     pub(crate) name: String,
     /// What is extracted, and whether into the folder it is in: asked again for its password.
     archive: Option<(PathBuf, bool)>,
-    /// Compressing rather than extracting; changes the banner text.
-    pub(crate) compress: bool,
+    /// Extraction, compression or an images-to-PDF merge: the banner text and the progress
+    /// center verb follow it.
+    pub(crate) kind: ArchiveKind,
     /// Progress center job. Cancelling sets its `cancel`; the progress center and banner share one
     /// cancel button.
     job: u64,
@@ -1416,6 +1421,25 @@ pub(crate) struct ExtractJob {
     /// The folder it makes its new folder or zip in, and that name (lowercase): taken for the jobs
     /// queued after it, before it exists.
     claim: Option<(PathBuf, String)>,
+}
+
+/// What an archive job does, for its progress center entry and its toast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArchiveKind {
+    Extract,
+    Compress,
+    MergePdf,
+}
+
+impl ArchiveKind {
+    /// The progress center verb (its label key, and its icon in `op_center::op_icon`).
+    pub(crate) const fn verb(self) -> &'static str {
+        match self {
+            Self::Extract => "op.extract",
+            Self::Compress => "op.compress",
+            Self::MergePdf => "op.merge_pdf",
+        }
+    }
 }
 
 /// The file's name says it is an archive Arke extracts.
@@ -1472,9 +1496,7 @@ const fn needs_password(e: &archive::ArchiveError) -> bool {
 }
 
 /// Maps a compress/extract result to a progress center outcome.
-fn outcome(
-    result: Result<bool, &archive::ArchiveError>,
-) -> Result<crate::shell::OpOutcome, &archive::ArchiveError> {
+fn outcome<E>(result: Result<bool, &E>) -> Result<crate::shell::OpOutcome, &E> {
     result.map(|cancelled| {
         if cancelled {
             crate::shell::OpOutcome::Cancelled
@@ -2136,6 +2158,25 @@ impl Explorer {
                 None,
                 C::Compress,
             ));
+            // Every selected item an image Arke can read: one PDF, a page each.
+            let images = !single
+                && targets.iter().all(|(path, dir)| {
+                    !*dir
+                        && path
+                            .file_name()
+                            .is_some_and(|name| pdf_merge::can_merge_name(&name.to_string_lossy()))
+                });
+            if images {
+                let pdf = menu_name(&format!(
+                    "{}.pdf",
+                    zip_stem_for_targets(self.current_path(), targets)
+                ));
+                entries.push(item(
+                    lab_with("merge_pdf", t!("menu.merge_pdf", name = pdf), &pdf),
+                    None,
+                    C::MergePdf,
+                ));
+            }
             entries.push(item(
                 lab("move_new", t!("menu.move_to_new_folder")),
                 None,
@@ -2679,6 +2720,7 @@ impl Explorer {
             }
             C::OpenTerminal => self.open_terminal(&targets, cx),
             C::Compress => self.start_compress(&targets, cx),
+            C::MergePdf => self.start_merge_pdf(&targets, cx),
             C::MoveToNewFolder => self.move_into_new_folder(cx),
             C::BatchRename => {
                 let items = self.batch_rename_items(&targets);
@@ -3498,7 +3540,7 @@ impl Explorer {
             ExtractJob {
                 name,
                 archive: Some((archive_path.clone(), here)),
-                compress: false,
+                kind: ArchiveKind::Extract,
                 job,
                 ops,
                 progress: ExtractProgress::default(),
@@ -3559,7 +3601,7 @@ impl Explorer {
             ExtractJob {
                 name: name.clone(),
                 archive: None,
-                compress: true,
+                kind: ArchiveKind::Compress,
                 job,
                 ops,
                 progress: ExtractProgress::default(),
@@ -3578,6 +3620,70 @@ impl Explorer {
                     },
                 );
                 AppEvent::CompressDone {
+                    job,
+                    result,
+                    name,
+                    dest,
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Merges the selected images into one PDF in the same folder (a page each, A4), named after
+    /// the folder for several images (made unique). Background, cancellable, queued with this
+    /// tab's extractions and compressions (#407).
+    fn start_merge_pdf(&mut self, targets: &[(PathBuf, bool)], cx: &mut Context<Self>) {
+        let Some((first, _)) = targets.first() else {
+            return;
+        };
+        let Some(model) = self.model.as_ref() else {
+            return;
+        };
+        let parent = model.path.clone();
+        let stem = zip_stem_for_targets(Some(&parent), targets);
+        let taken = self.taken_names(&parent);
+        let name = arke_core::path::unique_file_name(&stem, "pdf", |n| taken.contains(n));
+        let dest = parent.join(&name);
+        let sources: Vec<PathBuf> = targets.iter().map(|(p, _)| p.clone()).collect();
+        let first_name = first.file_name().map_or_else(
+            || first.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let (job, ops) = crate::op_center::OpCenter::begin(
+            cx,
+            "op.merge_pdf",
+            Some((first_name, sources.len())),
+        );
+        let claim = Some((parent, name.to_lowercase()));
+        self.queue_archive_job(
+            ExtractJob {
+                name: name.clone(),
+                archive: None,
+                kind: ArchiveKind::MergePdf,
+                job,
+                ops,
+                progress: ExtractProgress::default(),
+                claim,
+            },
+            "merge-pdf",
+            move |_shell, progress, ops| {
+                let report = |p: pdf_merge::MergeProgress| {
+                    progress(ExtractProgress {
+                        done: p.done,
+                        total: p.total_bytes,
+                        files: p.files,
+                    });
+                };
+                let result = pdf_merge::merge(
+                    &sources,
+                    &dest,
+                    &pdf_merge::MergeOptions {
+                        cancel: &ops.cancel,
+                        progress: &report,
+                    },
+                );
+                AppEvent::MergePdfDone {
                     job,
                     result,
                     name,
@@ -3665,12 +3771,12 @@ impl Explorer {
     /// A job cancelled before its turn came: it did nothing, so it only leaves the line.
     pub(super) fn handle_archive_job_dropped(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(job) = self.take_extract_job(id) {
-            let verb = if job.compress {
-                "op.compress"
-            } else {
-                "op.extract"
-            };
-            crate::op_center::OpCenter::finish(cx, job.job, verb, &outcome(Ok(true)));
+            crate::op_center::OpCenter::finish(
+                cx,
+                job.job,
+                job.kind.verb(),
+                &outcome::<archive::ArchiveError>(Ok(true)),
+            );
         }
         cx.notify();
     }
@@ -3710,26 +3816,80 @@ impl Explorer {
                     msg.push_str(&t!("compress.skipped", count = s.skipped));
                     self.notice = Some(msg);
                 }
-                // Ctrl+Z moves the new archive to the recycle bin.
-                super::ops::UndoHistory::push(
-                    cx,
-                    "op.compress",
-                    crate::shell::Undo::Remove(vec![dest.clone()]),
-                    None,
-                    true,
-                );
-                if dest.parent() == self.current_path() {
-                    self.selection.select_name(Arc::from(name.as_str()));
-                    self.scroll_to_cursor = Some(gpui::ScrollStrategy::Nearest);
-                    self.resolve_cursor();
-                    // Named in the render, where focus can be checked once it is listed (#409).
-                    if !self.search_mode {
-                        self.rename_after_compress = Some(Arc::from(name.as_str()));
-                    }
-                }
+                self.finish_new_file("op.compress", dest, &name, cx);
             }
         }
         cx.notify();
+    }
+
+    /// A merge of images into a PDF ended: the progress center entry closes, and what it made is
+    /// selected and named like a new archive.
+    pub(super) fn handle_merge_done(
+        &mut self,
+        id: u64,
+        result: Result<pdf_merge::MergeSummary, pdf_merge::MergeError>,
+        name: String,
+        dest: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(job) = self.take_extract_job(id) {
+            // The count the job ends with, not the last progress tick the writer got to.
+            if let Ok(s) = &result {
+                job.ops.done.store(s.pages + s.skipped, Ordering::Relaxed);
+            }
+            let state = outcome(result.as_ref().map(|s| s.cancelled));
+            crate::op_center::OpCenter::finish(cx, job.job, "op.merge_pdf", &state);
+        }
+        match result {
+            Err(e) => {
+                self.error = Some(t!("merge.failed", name = name, error = e).into_owned());
+            }
+            Ok(s) if s.cancelled => {
+                self.notice = Some(t!("merge.cancelled").into_owned());
+            }
+            Ok(s) => {
+                // A clean run is in the operation center only; skipped images are worth a toast.
+                if s.skipped > 0 {
+                    let mut msg = tn!(
+                        "merge.done",
+                        usize::try_from(s.pages).unwrap_or(usize::MAX),
+                        name = name.as_str()
+                    )
+                    .into_owned();
+                    msg.push_str(&t!("merge.skipped", count = s.skipped));
+                    self.notice = Some(msg);
+                }
+                self.finish_new_file("op.merge_pdf", dest, &name, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// A new file (zip or PDF) was written: Ctrl+Z removes it, it is selected, and it is named
+    /// once the list shows it (#409).
+    fn finish_new_file(
+        &mut self,
+        verb: &'static str,
+        dest: PathBuf,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        super::ops::UndoHistory::push(
+            cx,
+            verb,
+            crate::shell::Undo::Remove(vec![dest.clone()]),
+            None,
+            true,
+        );
+        if dest.parent() == self.current_path() {
+            self.selection.select_name(Arc::from(name));
+            self.scroll_to_cursor = Some(gpui::ScrollStrategy::Nearest);
+            self.resolve_cursor();
+            // Named in the render, where focus can be checked once it is listed (#409).
+            if !self.search_mode {
+                self.rename_after_new_file = Some(Arc::from(name));
+            }
+        }
     }
 
     pub(super) fn handle_extract_progress(
@@ -4595,6 +4755,7 @@ fn pref_key(entry: &MenuEntry) -> Option<&'static str> {
             C::TogglePin => Some("pin"),
             C::OpenTerminal => Some("terminal"),
             C::Compress | C::ExtractToFolder | C::ExtractHere => Some("archive"),
+            C::MergePdf => Some("merge_pdf"),
             C::OpenWith(_) | C::ChooseApp => Some("open_with"),
             C::CopyPath => Some("copy_path"),
             C::CopyRelativePath => Some("relative_path"),
@@ -4643,6 +4804,7 @@ const fn local_only(command: &MenuCommand) -> bool {
         command,
         C::OpenTerminal
             | C::Compress
+            | C::MergePdf
             | C::ExtractToFolder
             | C::ExtractHere
             | C::SetBackground

@@ -156,7 +156,7 @@ O Arke foi destaque no [boletim semanal de tecnologia de Ruan Yifeng, edição 4
 - Celulares e outros dispositivos conectados por USB aparecem em Este Computador: navegue por eles,
   abra arquivos e copie-os para o PC (por enquanto só leitura, então nada muda no dispositivo).
 - Arquivos compactados: visualize e extraia zip e 7z (também com senha), tar (.gz, .xz, .bz2, .zst) e RAR, compacte em
-  zip. RAR e os tars xz / bzip2 / zstd usam a libarchive incluída no Windows (melhor no Windows 11
+  zip e combine várias imagens selecionadas em um PDF (uma por página). RAR e os tars xz / bzip2 / zstd usam a libarchive incluída no Windows (melhor no Windows 11
   23H2 e posterior).
 
 **Windows**

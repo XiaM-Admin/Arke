@@ -364,6 +364,12 @@ pub(crate) enum AppEvent {
         name: String,
         dest: PathBuf,
     },
+    MergePdfDone {
+        job: u64,
+        result: Result<arke_core::pdf_merge::MergeSummary, arke_core::pdf_merge::MergeError>,
+        name: String,
+        dest: PathBuf,
+    },
     ExtractDone {
         job: u64,
         result: Result<arke_core::archive::ExtractSummary, arke_core::archive::ArchiveError>,
@@ -1049,9 +1055,9 @@ pub(crate) struct Explorer {
     /// After creating a folder, start renaming it once it shows up in the list (`true`: whole name
     /// selected, see [`ops::NewItem::File`]).
     rename_when_appears: Option<(Arc<str>, bool)>,
-    /// A finished compression's archive: renamed once it is listed, unless the user is typing
-    /// somewhere else by then (#409).
-    rename_after_compress: Option<Arc<str>>,
+    /// A finished compression's archive or merge's PDF: renamed once it is listed, unless the user
+    /// is typing somewhere else by then (#409).
+    rename_after_new_file: Option<Arc<str>>,
     /// "New folder…" / "New file…" on a folder item, waiting for that folder's listing.
     pending_create: Option<ops::PendingCreate>,
     /// After delete, wait for the items to disappear, then select the item at the old position.
@@ -1521,7 +1527,7 @@ impl Explorer {
             extract_jobs: Vec::new(),
             archive_line: menu::next_archive_line(),
             rename_when_appears: None,
-            rename_after_compress: None,
+            rename_after_new_file: None,
             pending_create: None,
             pending_reselect: None,
             vanished_selection: None,
@@ -1873,7 +1879,7 @@ impl Explorer {
             self.notice = None;
             self.renaming = None;
             self.rename_when_appears = None;
-            self.rename_after_compress = None;
+            self.rename_after_new_file = None;
             self.pending_create = None;
             self.pending_reselect = None;
             // Filter and search belong to the old folder, and so does a folder comparison. A
@@ -2489,6 +2495,14 @@ impl Explorer {
                 dest,
             } => {
                 self.handle_compress_done(job, result, name, dest, cx);
+            }
+            AppEvent::MergePdfDone {
+                job,
+                result,
+                name,
+                dest,
+            } => {
+                self.handle_merge_done(job, result, name, dest, cx);
             }
             AppEvent::ExtractDone {
                 job,

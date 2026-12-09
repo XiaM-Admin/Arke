@@ -592,6 +592,48 @@ archive.needs_file:
   pt-BR: Arquivos compactados %{format} só podem ser lidos a partir de um arquivo em disco
   ja: "%{format} アーカイブは、ディスク上のファイルからのみ読み取れます"
 
+# ─── Images to PDF merge
+pdf.exists:
+  en: "%{path} already exists"
+  zh-TW: "%{path} 已經存在"
+  zh-CN: "%{path} 已存在"
+  de: "%{path} ist bereits vorhanden"
+  es: "%{path} ya existe"
+  pt-BR: "%{path} já existe"
+  ja: "%{path} は既に存在します"
+pdf.create_failed:
+  en: "Couldn't create %{path}: %{error}"
+  zh-TW: "無法建立 %{path}：%{error}"
+  zh-CN: "无法创建 %{path}：%{error}"
+  de: "%{path} konnte nicht erstellt werden: %{error}"
+  es: "No se pudo crear %{path}: %{error}"
+  pt-BR: "Não foi possível criar %{path}: %{error}"
+  ja: "%{path} を作成できませんでした: %{error}"
+pdf.write_failed:
+  en: "Couldn't write the PDF: %{error}"
+  zh-TW: "無法寫入 PDF：%{error}"
+  zh-CN: "无法写入 PDF：%{error}"
+  de: "Das PDF konnte nicht geschrieben werden: %{error}"
+  es: "No se pudo escribir el PDF: %{error}"
+  pt-BR: "Não foi possível gravar o PDF: %{error}"
+  ja: "PDF を書き込めませんでした: %{error}"
+pdf.empty:
+  en: Nothing to merge
+  zh-TW: 沒有可合併的內容
+  zh-CN: 没有可合并的内容
+  de: Nichts zum Zusammenführen
+  es: Nada que combinar
+  pt-BR: Nada para combinar
+  ja: 結合する内容がありません
+pdf.nothing_readable:
+  en: No image in the selection could be read
+  zh-TW: 選取項目中沒有可讀取的圖片
+  zh-CN: 所选项目中没有可读取的图片
+  de: Kein Bild in der Auswahl konnte gelesen werden
+  es: Ninguna imagen de la selección se pudo leer
+  pt-BR: Nenhuma imagem da seleção pôde ser lida
+  ja: 選択した画像を読み取れませんでした
+
 # ─── Date keywords for dm:… (English always works; these are the localized forms, comma-separated)
 query.dm.today:
   en: today

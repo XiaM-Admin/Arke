@@ -123,6 +123,7 @@ pub mod net;
 pub mod network_cache;
 pub mod office;
 pub mod path;
+pub mod pdf_merge;
 pub mod pdf_text;
 pub mod rank;
 pub mod remote;

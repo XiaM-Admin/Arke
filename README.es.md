@@ -143,7 +143,8 @@ Arke apareció en el [boletín tecnológico n.º 420 de Ruan Yifeng](https://www
 - OneDrive y otras carpetas en la nube con estado de sincronización. Las vistas previas nunca descargan archivos solo en línea.
 - Los teléfonos y otros dispositivos conectados por USB aparecen en Este equipo: explórelos, abra archivos y cópielos al
   equipo (por ahora solo lectura, así que nada cambia en el dispositivo).
-- Archivos comprimidos: vista previa y extracción de zip y 7z (también con contraseña), tar (.gz, .xz, .bz2, .zst) y RAR, compresión a zip.
+- Archivos comprimidos: vista previa y extracción de zip y 7z (también con contraseña), tar (.gz, .xz, .bz2, .zst) y RAR, compresión a zip
+  y combinar varias imágenes seleccionadas en un PDF (una por página).
   RAR y los tar xz / bzip2 / zstd usan la libarchive integrada en Windows (mejor en Windows 11
   23H2 y posteriores).
 
