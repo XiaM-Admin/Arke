@@ -279,7 +279,7 @@ fn handle(state: &mut State, request: Request) -> Event {
                 Ok(PageSizeResult {
                     width: size.0,
                     height: size.1,
-                    rotation: page_handle.rotation(),
+                    rotation: page_handle.rotation().max(0) * 90,
                     media,
                 }),
             )
@@ -344,7 +344,7 @@ fn handle(state: &mut State, request: Request) -> Event {
                         page: PageSizeResult {
                             width: size.0,
                             height: size.1,
-                            rotation: page_handle.rotation(),
+                            rotation: page_handle.rotation().max(0) * 90,
                             media,
                         },
                     }),
@@ -371,7 +371,7 @@ fn handle(state: &mut State, request: Request) -> Event {
                     page: PageSizeResult {
                         width: size.0,
                         height: size.1,
-                        rotation: page_handle.rotation(),
+                        rotation: page_handle.rotation().max(0) * 90,
                         media,
                     },
                 }),

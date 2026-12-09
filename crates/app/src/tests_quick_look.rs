@@ -501,3 +501,97 @@ fn footer_hints_turn_pdf_pages(cx: &mut TestAppContext) {
     });
     assert!(view.update(cx, |v, _| v.quick_look));
 }
+
+/// The picture on screen: displayed size and quarter turns.
+fn image_state(v: &Explorer) -> Option<(u32, u32, u8)> {
+    match v.preview.as_ref().map(|p| &p.body) {
+        Some(PreviewBody::Image {
+            width,
+            height,
+            rotation,
+            ..
+        }) => Some((*width, *height, *rotation)),
+        _ => None,
+    }
+}
+
+/// A one-picture folder in Quick Look.
+fn picture(cx: &mut TestAppContext) -> (Entity<Explorer>, &mut VisualTestContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\art", vec![file("logo.svg", 120)]);
+    fs.set_content(
+        Path::new(r"C:\art\logo.svg"),
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="red"/></svg>"#.to_vec(),
+    );
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\art");
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    wait_until(cx, &view, "load", loaded(r"C:\art"));
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "the picture", |v| {
+        image_state(v) == Some((1600, 800, 0))
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// Ctrl+Shift++ and Ctrl+Shift+- turn the picture; Ctrl+= / Ctrl+- still zoom the text preview.
+#[gpui::test]
+fn ctrl_shift_turns_the_picture(cx: &mut TestAppContext) {
+    let (view, cx) = picture(cx);
+
+    cx.simulate_keystrokes("ctrl-shift-=");
+    assert_eq!(view.update(cx, |v, _| image_state(v)), Some((800, 1600, 1)));
+    // The footer button runs the same turn: and the keys still work after a click.
+    click_hint(cx, "ql-hint-rotate-left");
+    assert_eq!(view.update(cx, |v, _| image_state(v)), Some((1600, 800, 0)));
+    cx.simulate_keystrokes("ctrl-shift-=");
+    cx.simulate_keystrokes("ctrl-shift-=");
+    assert_eq!(view.update(cx, |v, _| image_state(v)), Some((1600, 800, 2)));
+    // The dimensions line still reports the file's own size.
+    let meta = view.update(cx, |v, _| v.look_meta_for_test());
+    assert!(meta.contains("1600 × 800"), "meta: {meta}");
+}
+
+/// A PDF page turns a quarter turn each press; turning pages keeps the rotation.
+#[gpui::test]
+fn ctrl_shift_turns_the_pdf_and_page_turns_keep_it(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![file("a.pdf", 100)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "page 0", |v| pdf_page(v) == Some(0));
+    assert!(shell.pdf_rotations.lock().last() == Some(&0));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ql-hint-rotate-right").is_some(),
+        "a PDF shows the rotate hints when they fit"
+    );
+
+    cx.simulate_keystrokes("ctrl-shift-=");
+    assert_eq!(
+        view.update(cx, |v, _| v.pdf_rotate_for_test()),
+        1,
+        "clock-wise is one quarter"
+    );
+    wait_until(cx, &view, "turned page", |_| {
+        shell.pdf_rotations.lock().last() == Some(&1)
+    });
+
+    // A page turn keeps the rotation.
+    wheel(cx, -3., Modifiers::none());
+    wait_until(cx, &view, "page 1", |v| pdf_page(v) == Some(1));
+    assert_eq!(view.update(cx, |v, _| v.pdf_rotate_for_test()), 1);
+
+    cx.simulate_keystrokes("ctrl-shift--");
+    assert_eq!(view.update(cx, |v, _| v.pdf_rotate_for_test()), 0);
+    cx.simulate_keystrokes("ctrl-shift--");
+    assert_eq!(
+        view.update(cx, |v, _| v.pdf_rotate_for_test()),
+        3,
+        "counter-clockwise wraps to three quarters"
+    );
+    assert!(view.update(cx, |v, _| v.quick_look));
+}

@@ -306,6 +306,8 @@ struct FakeShell {
     pick_gate: Mutex<Option<flume::Receiver<Result<Vec<PathBuf>, ShellError>>>>,
     /// PDF pages rendered.
     pdf_renders: Mutex<Vec<PdfRenderCall>>,
+    /// The rotation each PDF render asked for, in order.
+    pdf_rotations: Mutex<Vec<u8>>,
     /// What `cloud_scan` reports, and the folders and items it was asked about.
     cloud: Mutex<crate::shell::CloudScan>,
     cloud_scans: Mutex<Vec<(PathBuf, Vec<Arc<str>>)>>,
@@ -1240,6 +1242,7 @@ impl Shell for FakeShell {
         path: &Path,
         page: u32,
         max: (u32, u32),
+        rotate: u8,
     ) -> Result<crate::shell::PdfRender, ShellError> {
         assert!(
             !arke_core::fs::is_ui_thread(),
@@ -1248,6 +1251,7 @@ impl Shell for FakeShell {
         self.pdf_renders
             .lock()
             .push((path.to_path_buf(), page, max));
+        self.pdf_rotations.lock().push(rotate);
         let (width, height) = (max.0.clamp(1, 40), max.1.clamp(1, 40));
         Ok(crate::shell::PdfRender {
             pages: 5,
@@ -9553,9 +9557,9 @@ fn remote_shell_passes_local_calls_through_and_keeps_servers_out() {
     );
     let local = Path::new(r"C:\docs\a.pdf");
     let server = Path::new("sftp://u@h/docs/a.pdf");
-    assert!(shell.render_pdf(local, 0, (10, 10)).is_ok());
+    assert!(shell.render_pdf(local, 0, (10, 10), 0).is_ok());
     assert!(matches!(
-        shell.render_pdf(server, 0, (10, 10)),
+        shell.render_pdf(server, 0, (10, 10), 0),
         Err(ShellError::NotOnRemote)
     ));
     assert_eq!(inner.pdf_renders.lock().len(), 1);

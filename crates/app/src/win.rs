@@ -1806,8 +1806,9 @@ impl Shell for WinShell {
         path: &Path,
         page: u32,
         max: (u32, u32),
+        rotate: u8,
     ) -> Result<crate::shell::PdfRender, ShellError> {
-        crate::win_pdf::render_page(path, page, max)
+        crate::win_pdf::render_page(path, page, max, rotate)
     }
 
     fn pdf_thumbnail(

@@ -193,6 +193,9 @@ actions!(
         LookZoomIn,
         LookZoomOut,
         LookZoomReset,
+        /// Ctrl+Shift++ / Ctrl+Shift+- in Quick Look: turn a picture or PDF page a quarter turn.
+        LookRotateRight,
+        LookRotateLeft,
         /// F11 in Quick Look on a video: the window goes fullscreen over the card, and back.
         ToggleLookFullscreen,
     ]
@@ -241,6 +244,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-=", LookZoomIn, list),
         KeyBinding::new("ctrl--", LookZoomOut, list),
         KeyBinding::new("ctrl-0", LookZoomReset, list),
+        // The physical `+` and `-` keys, so Ctrl++ and Ctrl+- keep zooming.
+        KeyBinding::new("ctrl-shift-=", LookRotateRight, list),
+        KeyBinding::new("ctrl-shift--", LookRotateLeft, list),
         KeyBinding::new("f11", ToggleLookFullscreen, list),
         // Down in the filter box moves focus to the list.
         KeyBinding::new("down", SelectNext, filter),

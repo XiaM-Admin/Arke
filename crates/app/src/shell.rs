@@ -1417,11 +1417,18 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = (request, owner);
         Err(ShellError::Unsupported)
     }
-    /// Renders page `page` (0-based) of a PDF to fit within `max` (device pixels), with the
-    /// built-in Windows PDF renderer. Never call it on a cloud placeholder: reading would download
-    /// the file. Background thread.
-    fn render_pdf(&self, path: &Path, page: u32, max: (u32, u32)) -> Result<PdfRender, ShellError> {
-        let _ = (path, page, max);
+    /// Renders page `page` (0-based) of a PDF to fit within `max` (device pixels), turned
+    /// `rotate` quarter turns clockwise on top of the page's own `/Rotate`, with the built-in
+    /// Windows PDF renderer. Never call it on a cloud placeholder: reading would download the
+    /// file. Background thread.
+    fn render_pdf(
+        &self,
+        path: &Path,
+        page: u32,
+        max: (u32, u32),
+        rotate: u8,
+    ) -> Result<PdfRender, ShellError> {
+        let _ = (path, page, max, rotate);
         Err(ShellError::Unsupported)
     }
     /// The first page of a PDF as a thumbnail fitted within `max_side`, for file lists. Where
@@ -1433,7 +1440,7 @@ pub(crate) trait Shell: Send + Sync + 'static {
         max_side: u32,
     ) -> Result<Option<arke_core::thumbs::Thumbnail>, ShellError> {
         Ok(self
-            .render_pdf(path, 0, (max_side, max_side))
+            .render_pdf(path, 0, (max_side, max_side), 0)
             .ok()
             .map(|r| r.image))
     }

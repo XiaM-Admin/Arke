@@ -9439,6 +9439,22 @@ preview.ql_hint_seek_back:
   es: 5 s atrás
   pt-BR: 5 s atrás
   ja: 5 秒戻す
+preview.ql_hint_rotate_right:
+  en: Rotate right
+  zh-TW: 向右旋轉
+  zh-CN: 向右旋转
+  de: Nach rechts drehen
+  es: Girar a la derecha
+  pt-BR: Girar à direita
+  ja: 右に回転
+preview.ql_hint_rotate_left:
+  en: Rotate left
+  zh-TW: 向左旋轉
+  zh-CN: 向左旋转
+  de: Nach links drehen
+  es: Girar a la izquierda
+  pt-BR: Girar à esquerda
+  ja: 左に回転
 preview.ql_hint_seek_forward:
   en: Forward 5 s
   zh-TW: 前進 5 秒

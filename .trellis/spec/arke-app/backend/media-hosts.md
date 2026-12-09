@@ -311,15 +311,21 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   than one per pair — `↑` previous, `↓` next, `P`/`K` play-pause, `←`/`→` seek 5 s (video) or turn
   pages, `Enter` open, `Esc` close — with `ql-hint-<slug>` ids (`ql-hint-prev`, `ql-hint-next`,
   `ql-hint-play`, `ql-hint-seek-back`, `ql-hint-seek-forward`, `ql-hint-page-prev`,
-  `ql-hint-page-next`, `ql-hint-open`, `ql-hint-close`) inside the row `ql-hints`. A click calls the
+  `ql-hint-page-next`, `ql-hint-rotate-left`, `ql-hint-rotate-right`, `ql-hint-open`,
+  `ql-hint-close`) inside the row `ql-hints`. Rotation hints belong to images and PDFs only:
+  `Ctrl+Shift` + the physical `+`/`-` keys turn the picture or page 90° clockwise/counter-clockwise
+  as a view state (the file is never written; `Ctrl+` `+`/`-`/`0` stay with zoom). They draw as
+  compact glyph buttons (`↻`/`↺`, `h_ctl_sm`, the chord in the tooltip), so a PDF keeps both them
+  and the page hints on a 1200 px card. A click calls the
   same function its key calls (`look_step`, `look_open`, `close_quick_look`,
-  `toggle_video_playback`, `seek_quick_look_video(±SEEK_STEP_MS)`, `turn_pdf_page`), never a
+  `toggle_video_playback`, `seek_quick_look_video(±SEEK_STEP_MS)`, `turn_pdf_page`,
+  `rotate_look(±)`), never a
   synthetic key, so both share one set of guards: previous at the first item and next at the last
   are disabled, and a disabled hint has no listener. The row is fitted by measuring label widths
   (`top_bar::text_width`): the four base hints are drawn when the card is at least
   `look_hints_min_w()` and fit beside the position and its step buttons, the preview's own hints
-  follow in order (play, seek, pages) only while they still fit, and nothing is drawn rather than
-  clipped. Immersive modes have no footer, so the hints exist only in the normal card.
+  follow in order (play, seek, pages, rotate) only while they still fit, and nothing is drawn
+  rather than clipped. Immersive modes have no footer, so the hints exist only in the normal card.
 
 ### 4. Validation & Error Matrix
 
@@ -409,6 +415,7 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | `tests_preview_video::unsupported_video_has_no_speed_menu` | no popup, no rows over the notice |
 | `tests_preview_video::a_portrait_video_takes_a_speed` / `the_chip_opens_the_menu` | portrait picture right-click works, the chip sits in the strip and opens the menu without playing/pausing |
 | `tests_quick_look::footer_hints_step_and_open` / `footer_hint_close_closes_quick_look` / `footer_hints_turn_pdf_pages` / `footer_hints_fit_beside_the_position`, `tests_preview_video::footer_hints_play_and_seek` | hint clicks step the list (previous disabled at the first item), open and close, turn PDF pages, play/pause and seek ±5 s; keys keep working after a click and the list never moves; the hints end left of the position, and a card below `look_hints_min_w()` draws none |
+| `tests_quick_look::ctrl_shift_turns_the_picture` / `ctrl_shift_turns_the_pdf_and_page_turns_keep_it`, `media::rotate_tests::*`, `win_pdf::tests::a_quarter_turn_swaps_the_page_box` / `a_page_that_is_already_rotated_keeps_its_box` | `Ctrl+Shift+=`/`-` and the compact hints turn image/PDF pixels and boxes 90° each press, PDF text geometry follows in degrees, page turns keep the document rotation, and `Ctrl+=`/`-` still zoom |
 | `explorer_preview::rate_tests::*` | `format_rate` labels 0.5×–2×, engine-tweaked floats read as the chosen speed |
 
 ### 7. Wrong vs Correct

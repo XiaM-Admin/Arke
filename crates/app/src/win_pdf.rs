@@ -24,13 +24,16 @@ pub(crate) fn fit_page(page_w: f32, page_h: f32, max: (u32, u32)) -> (u32, u32) 
     (side(pw), side(ph))
 }
 
-/// Renders one page and extracts its text layer. The PDF is read by the host, so it must be
-/// local content (the caller skips cloud placeholders).
+/// Renders one page and extracts its text layer, turned `rotate` quarter turns clockwise on top
+/// of the page's own `/Rotate`. The PDF is read by the host, so it must be local content (the
+/// caller skips cloud placeholders).
 pub(crate) fn render_page(
     path: &Path,
     page: u32,
     max: (u32, u32),
+    rotate: u8,
 ) -> Result<PdfRender, ShellError> {
+    let rotate = rotate % 4;
     let mut session = crate::pdf_session::Session::open(path, None)
         .map_err(|error| ShellError::Host(error.message()))?;
     let pages = session.pages;
@@ -40,11 +43,20 @@ pub(crate) fn render_page(
     }
     let page = page.min(pages - 1);
     let size = session.page_size(page).map_err(ShellError::Host)?;
-    let (width, height) = fit_page(size.width, size.height, max);
+    // `page_size` already includes the page's own /Rotate; the user's turn swaps the box again.
+    let (mut page_w, mut page_h) = (size.width, size.height);
+    if rotate % 2 == 1 {
+        std::mem::swap(&mut page_w, &mut page_h);
+    }
+    let (width, height) = fit_page(page_w, page_h, max);
     let frame = session
-        .render(page, width, height, 0)
+        .render(page, width, height, i32::from(rotate))
         .map_err(ShellError::Host)?;
-    let text = session.text(page).ok();
+    let mut text = session.text(page).ok();
+    if let Some(text) = text.as_mut() {
+        // Text boxes are in unrotated page space; `PdfGeometry` turns them by this angle.
+        text.page.rotation = (text.page.rotation + i32::from(rotate) * 90).rem_euclid(360);
+    }
     let labels = session.page_labels().unwrap_or_default();
     let outline = session.outline().unwrap_or_default();
     session.close();
@@ -116,7 +128,7 @@ mod tests {
         let dir = tmp_dir.path().to_path_buf();
         let path = dir.join("two pages.pdf");
         std::fs::write(&path, tiny_pdf()).unwrap();
-        let first = render_page(&path, 0, (400, 400)).unwrap();
+        let first = render_page(&path, 0, (400, 400), 0).unwrap();
         assert_eq!(first.pages, 2);
         assert_eq!((first.image.width, first.image.height), (400, 200));
         assert_eq!(first.image.rgba.len(), 400 * 200 * 4);
@@ -127,13 +139,55 @@ mod tests {
         assert_eq!(first.outline[0].page, Some(0));
         // Blank page: white
         assert_eq!(&first.image.rgba[..4], &[255, 255, 255, 255]);
-        let second = render_page(&path, 1, (400, 400)).unwrap();
+        let second = render_page(&path, 1, (400, 400), 0).unwrap();
         assert_eq!((second.image.width, second.image.height), (200, 400));
         // Past the end: the last page
-        let past = render_page(&path, 9, (400, 400)).unwrap();
+        let past = render_page(&path, 9, (400, 400), 0).unwrap();
         assert_eq!((past.image.width, past.image.height), (200, 400));
         // Not a PDF: an error, not a panic
         std::fs::write(dir.join("bad.pdf"), b"not a pdf").unwrap();
-        assert!(render_page(&dir.join("bad.pdf"), 0, (100, 100)).is_err());
+        assert!(render_page(&dir.join("bad.pdf"), 0, (100, 100), 0).is_err());
+    }
+
+    /// A PDF whose own `/Rotate 90` is honoured by PDFium: the page box is already turned.
+    #[test]
+    fn a_page_that_is_already_rotated_keeps_its_box() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let path = tmp_dir.path().join("rotated.pdf");
+        let pdf = String::from_utf8(tiny_pdf()).unwrap().replace(
+            "/MediaBox [0 0 200 100]",
+            "/MediaBox [0 0 200 100] /Rotate 90",
+        );
+        std::fs::write(&path, pdf).unwrap();
+        let page = render_page(&path, 0, (400, 400), 0).unwrap();
+        assert_eq!((page.image.width, page.image.height), (200, 400));
+        if let Some(text) = &page.text {
+            assert_eq!(text.page.rotation, 90, "the page's own quarter turn");
+        }
+        // A user turn lands on top of the page's own one.
+        let turned = render_page(&path, 0, (400, 400), 1).unwrap();
+        assert_eq!((turned.image.width, turned.image.height), (400, 200));
+        if let Some(text) = &turned.text {
+            assert_eq!(text.page.rotation, 180);
+        }
+    }
+
+    /// A quarter turn is the page's box swapped; the text layer knows the same angle.
+    #[test]
+    fn a_quarter_turn_swaps_the_page_box() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let path = tmp_dir.path().join("two pages.pdf");
+        std::fs::write(&path, tiny_pdf()).unwrap();
+        for (rotate, sides) in [(1, (200, 400)), (3, (200, 400)), (2, (400, 200))] {
+            let turned = render_page(&path, 0, (400, 400), rotate).unwrap();
+            assert_eq!(
+                (turned.image.width, turned.image.height),
+                sides,
+                "rotate {rotate}"
+            );
+            if let Some(text) = &turned.text {
+                assert_eq!(text.page.rotation, i32::from(rotate) * 90);
+            }
+        }
     }
 }

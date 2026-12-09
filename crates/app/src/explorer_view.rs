@@ -2199,6 +2199,12 @@ impl Explorer {
             .on_action(cx.listener(|this, _: &super::LookZoomReset, window, cx| {
                 this.look_zoom_key(None, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &super::LookRotateRight, window, cx| {
+                this.rotate_look(true, window.scale_factor(), cx);
+            }))
+            .on_action(cx.listener(|this, _: &super::LookRotateLeft, window, cx| {
+                this.rotate_look(false, window.scale_factor(), cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &super::ToggleLookFullscreen, window, cx| {
                     if this.quick_look && this.has_active_video_preview() {

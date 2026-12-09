@@ -409,6 +409,25 @@ pub(crate) fn bgra_to_render_image(
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
+/// `image` turned one quarter turn (90°). `RenderImage` pixels are BGRA premultiplied; a quarter
+/// turn moves whole pixels, so the order and the values stay as they were. `None` when the image
+/// has no frame or its data is shorter than its size.
+pub(crate) fn rotate_quarter(image: &RenderImage, clockwise: bool) -> Option<Arc<RenderImage>> {
+    let size = image.size(0);
+    let (width, height) = (
+        u32::try_from(size.width.0).ok()?,
+        u32::try_from(size.height.0).ok()?,
+    );
+    let bytes = image.as_bytes(0)?;
+    let buffer = image::RgbaImage::from_raw(width, height, bytes.to_vec())?;
+    let turned = if clockwise {
+        image::imageops::rotate90(&buffer)
+    } else {
+        image::imageops::rotate270(&buffer)
+    };
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(turned)])))
+}
+
 /// Pixels with less alpha than this are ignored when judging an icon (rounding noise).
 const FAINT_ALPHA: u8 = 16;
 /// Brightest channel a "dark" glyph pixel may have.
@@ -1075,5 +1094,54 @@ mod icon_fit_tests {
             key(MediaKind::SystemIcon).with_icon_px(20),
             "each size is its own picture"
         );
+    }
+}
+
+#[cfg(test)]
+mod rotate_tests {
+    use super::rotate_quarter;
+    use gpui::RenderImage;
+    use std::sync::Arc;
+
+    /// Two 1-pixel-wide BGRA columns: left `[1, 2, 3, 255]`, right `[4, 5, 6, 255]`.
+    fn two_columns() -> Arc<RenderImage> {
+        let mut rgba = Vec::new();
+        rgba.extend_from_slice(&[1, 2, 3, 255]);
+        rgba.extend_from_slice(&[4, 5, 6, 255]);
+        let buffer = image::RgbaImage::from_raw(2, 1, rgba).unwrap();
+        Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
+    }
+
+    #[test]
+    fn a_quarter_turn_swaps_the_sides_and_keeps_pixels() {
+        let source = two_columns();
+        let clockwise = rotate_quarter(&source, true).expect("turned");
+        assert_eq!(
+            (clockwise.size(0).width.0, clockwise.size(0).height.0),
+            (1, 2)
+        );
+        assert_eq!(
+            clockwise.as_bytes(0).unwrap(),
+            &[1, 2, 3, 255, 4, 5, 6, 255],
+            "the left column is on top after a clockwise turn"
+        );
+
+        let counter = rotate_quarter(&source, false).expect("turned");
+        assert_eq!((counter.size(0).width.0, counter.size(0).height.0), (1, 2));
+        assert_eq!(
+            counter.as_bytes(0).unwrap(),
+            &[4, 5, 6, 255, 1, 2, 3, 255],
+            "the right column is on top after a counter-clockwise turn"
+        );
+    }
+
+    #[test]
+    fn four_turns_are_the_original() {
+        let mut image = two_columns();
+        for _ in 0..4 {
+            image = rotate_quarter(&image, true).expect("turned");
+        }
+        assert_eq!((image.size(0).width.0, image.size(0).height.0), (2, 1));
+        assert_eq!(image.as_bytes(0).unwrap(), &[1, 2, 3, 255, 4, 5, 6, 255]);
     }
 }

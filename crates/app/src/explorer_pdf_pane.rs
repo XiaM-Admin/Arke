@@ -151,7 +151,7 @@ fn fills(have: (u32, u32), slot: (u32, u32)) -> bool {
 
 /// Renders one page on a background thread.
 fn render_page(shell: &dyn Shell, path: &Path, page: u32, target: (u32, u32)) -> Option<PdfPage> {
-    match shell.render_pdf(path, page, target) {
+    match shell.render_pdf(path, page, target, 0) {
         Ok(render) => {
             let (width, height, pages) = (render.image.width, render.image.height, render.pages);
             let text = render.text.map(std::sync::Arc::new);

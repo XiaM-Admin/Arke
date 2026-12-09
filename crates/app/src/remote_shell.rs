@@ -1454,11 +1454,17 @@ impl Shell for RemoteShell {
         // One queue per server connection: jobs on the same server take turns.
         remote(path).map_or_else(|| self.inner.drive_key(path), |url| url.origin())
     }
-    fn render_pdf(&self, path: &Path, page: u32, max: (u32, u32)) -> Result<PdfRender, ShellError> {
+    fn render_pdf(
+        &self,
+        path: &Path,
+        page: u32,
+        max: (u32, u32),
+        rotate: u8,
+    ) -> Result<PdfRender, ShellError> {
         if remote(path).is_some() {
             return Err(ShellError::NotOnRemote);
         }
-        self.inner.render_pdf(path, page, max)
+        self.inner.render_pdf(path, page, max, rotate)
     }
     fn cloud_scan(&self, dir: &Path, items: &[Arc<str>]) -> CloudScan {
         if remote(dir).is_some() {

@@ -195,11 +195,13 @@ pub(crate) enum PreviewBody {
     Loading(std::time::Instant),
     Image {
         image: Arc<RenderImage>,
-        /// Original size (already rotated per EXIF orientation)
+        /// Displayed size: the file's size turned by `rotation`
         width: u32,
         height: u32,
         /// Capture info (photos only)
         info: Option<PhotoInfo>,
+        /// Quarter turns clockwise applied to `image` in Quick Look, 0–3
+        rotation: u8,
     },
     /// Text and code: lines with highlight ranges, read as they come into view
     Text {
@@ -264,10 +266,11 @@ pub(crate) enum PreviewData {
         info: Option<PhotoInfo>,
     },
     Text(TextHead),
-    /// A PDF page rendered for `target`
+    /// A PDF page rendered for `target`, turned by `rotate` quarter turns clockwise
     Pdf {
         page: u32,
         target: (u32, u32),
+        rotate: u8,
         render: PdfPage,
     },
     Markdown(arke_core::markdown::Doc),
@@ -316,8 +319,10 @@ pub(crate) struct PdfView {
     pub(crate) render: PdfPage,
     /// Box (device pixels) the page was rendered for
     target: (u32, u32),
-    /// A page (and box) being rendered to replace this one
-    pending: Option<(u32, (u32, u32))>,
+    /// A page (and box) being rendered to replace this one, with the rotation asked for
+    pending: Option<(u32, (u32, u32), u8)>,
+    /// Quarter turns clockwise on top of each page's own `/Rotate`, 0–3
+    pub(crate) rotate: u8,
     /// The pane's own pages, scrolled through
     pane: pdf_pane::PanePages,
     /// Characters selected in the page's text layer, as indices into `render.text.chars`.
@@ -357,7 +362,7 @@ pub(crate) struct PdfFind {
 impl PdfView {
     /// The page being turned to while it renders, else the one on screen.
     pub(crate) fn turning_to(&self) -> u32 {
-        self.pending.map_or(self.page, |(page, _)| page)
+        self.pending.map_or(self.page, |(page, _, _)| page)
     }
 }
 
@@ -707,16 +712,19 @@ struct PdfKey {
     size: u64,
     page: u32,
     target: (u32, u32),
+    /// Quarter turns clockwise; a page cached upright is not the same picture as one turned.
+    rotate: u8,
 }
 
 impl PdfKey {
-    fn new(path: &Path, entry: &Entry, page: u32, target: (u32, u32)) -> Self {
+    fn new(path: &Path, entry: &Entry, page: u32, target: (u32, u32), rotate: u8) -> Self {
         Self {
             path: path.to_path_buf(),
             modified: entry.modified,
             size: entry.size,
             page,
             target,
+            rotate,
         }
     }
 }
@@ -734,6 +742,7 @@ impl PdfCache {
                     && k.size == key.size
                     && k.modified == key.modified
                     && k.path == key.path
+                    && k.rotate == key.rotate
                     && close_enough(k.target, key.target)
             })?;
             let hit = pages.remove(ix)?;
@@ -767,9 +776,15 @@ fn close_enough(have: (u32, u32), want: (u32, u32)) -> bool {
     near(have.0, want.0) && near(have.1, want.1)
 }
 
-/// Render a PDF page on a background thread.
-fn load_pdf(shell: &dyn Shell, path: &Path, page: u32, target: (u32, u32)) -> PreviewData {
-    match shell.render_pdf(path, page, target) {
+/// Render a PDF page on a background thread, turned `rotate` quarter turns clockwise.
+fn load_pdf(
+    shell: &dyn Shell,
+    path: &Path,
+    page: u32,
+    target: (u32, u32),
+    rotate: u8,
+) -> PreviewData {
+    match shell.render_pdf(path, page, target, rotate) {
         Ok(render) => {
             let (width, height, pages) = (render.image.width, render.image.height, render.pages);
             let text = render.text.map(Arc::new);
@@ -780,6 +795,7 @@ fn load_pdf(shell: &dyn Shell, path: &Path, page: u32, target: (u32, u32)) -> Pr
                 |image| PreviewData::Pdf {
                     page,
                     target,
+                    rotate,
                     render: PdfPage {
                         image,
                         width,
@@ -1097,7 +1113,7 @@ fn load(
                 Err(_) => PreviewData::Nothing,
             }
         }
-        FileKind::Pdf => load_pdf(shell, path, 0, pdf_target),
+        FileKind::Pdf => load_pdf(shell, path, 0, pdf_target, 0),
         // A frame, as in the icons view (made by Windows in the thumbnail host). The frame's size
         // is not the video's, so no dimensions are shown for it. The player itself is started
         // only for Quick Look (`sync_video_session`).
@@ -1285,7 +1301,7 @@ impl Explorer {
             && !entry.is_cloud_placeholder()
             && let Some(render) = self
                 .pdf_cache
-                .get(&PdfKey::new(&path, &entry, 0, pdf_target))
+                .get(&PdfKey::new(&path, &entry, 0, pdf_target, 0))
         {
             self.set_preview(
                 Some(Preview {
@@ -1296,6 +1312,7 @@ impl Explorer {
                         render,
                         target: pdf_target,
                         pending: None,
+                        rotate: 0,
                         pane: pdf_pane::PanePages::default(),
                         selection: None,
                         find_matches: Vec::new(),
@@ -1467,6 +1484,7 @@ impl Explorer {
                     width,
                     height,
                     info,
+                    rotation: 0,
                 },
                 PreviewData::Text(head) => PreviewBody::Text {
                     encoding: head.encoding,
@@ -1500,10 +1518,11 @@ impl Explorer {
                 PreviewData::Pdf {
                     page,
                     target,
+                    rotate,
                     render,
                 } => {
                     self.pdf_cache.put(
-                        PdfKey::new(&preview.path, &preview.entry, page, target),
+                        PdfKey::new(&preview.path, &preview.entry, page, target, rotate),
                         render.clone(),
                     );
                     PreviewBody::Pdf(PdfView {
@@ -1511,6 +1530,7 @@ impl Explorer {
                         render,
                         target,
                         pending: None,
+                        rotate,
                         pane: pdf_pane::PanePages::default(),
                         selection: None,
                         find_matches: Vec::new(),
@@ -2758,6 +2778,23 @@ impl Explorer {
         )
     }
 
+    /// Tests: the PDF's quarter turns, or 0 when something else is previewed.
+    #[cfg(test)]
+    pub(crate) fn pdf_rotate_for_test(&self) -> u8 {
+        match self.preview.as_ref().map(|p| &p.body) {
+            Some(PreviewBody::Pdf(view)) => view.rotate,
+            _ => 0,
+        }
+    }
+
+    /// Tests: Quick Look's details line for the item on screen.
+    #[cfg(test)]
+    pub(crate) fn look_meta_for_test(&self) -> String {
+        self.preview
+            .as_ref()
+            .map_or_default(|preview| self.look_meta(preview))
+    }
+
     /// Quick Look's plain card for the window (what anything but a portrait video gets) and the
     /// least width a portrait card has, for the tests that check the card's shape.
     #[cfg(test)]
@@ -3094,10 +3131,14 @@ impl Explorer {
         let PreviewBody::Pdf(view) = &mut preview.body else {
             return;
         };
-        if let Some(render) =
-            self.pdf_cache
-                .get(&PdfKey::new(&preview.path, &preview.entry, page, target))
-        {
+        let rotate = view.rotate;
+        if let Some(render) = self.pdf_cache.get(&PdfKey::new(
+            &preview.path,
+            &preview.entry,
+            page,
+            target,
+            rotate,
+        )) {
             let old = std::mem::replace(&mut view.render, render);
             view.page = page;
             view.target = target;
@@ -3109,12 +3150,12 @@ impl Explorer {
             self.pdf_find_refresh(cx);
             return;
         }
-        view.pending = Some((page, target));
+        view.pending = Some((page, target, rotate));
         let path = preview.path.clone();
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         spawn_thread("pdf-page", move || {
-            let data = load_pdf(shell.as_ref(), &path, page, target);
+            let data = load_pdf(shell.as_ref(), &path, page, target, rotate);
             let _ = tx.send(AppEvent::Preview { generation, data });
         });
         cx.notify();
@@ -3133,16 +3174,18 @@ impl Explorer {
             PreviewData::Pdf {
                 page,
                 target,
+                rotate,
                 render,
             } => {
                 self.pdf_cache.put(
-                    PdfKey::new(&preview.path, &preview.entry, *page, *target),
+                    PdfKey::new(&preview.path, &preview.entry, *page, *target, *rotate),
                     render.clone(),
                 );
-                if view.pending == Some((*page, *target)) {
+                if view.pending == Some((*page, *target, *rotate)) {
                     let old = std::mem::replace(&mut view.render, render.clone());
                     view.page = *page;
                     view.target = *target;
+                    view.rotate = *rotate;
                     view.pending = None;
                     view.selection = None;
                     view.find_matches.clear();
@@ -3172,7 +3215,7 @@ impl Explorer {
         if view.render.pages < 2 {
             return false;
         }
-        let from = view.pending.map_or(view.page, |(page, _)| page);
+        let from = view.pending.map_or(view.page, |(page, _, _)| page);
         if let Some(page) = turned(from, view.render.pages, turn) {
             self.request_pdf_page(page, cx);
         }
@@ -3521,12 +3564,18 @@ impl Explorer {
             width,
             height,
             info,
+            rotation,
             ..
         } = &preview.body
             && file_kind(&preview.entry) != FileKind::Video
             // A drawing has no pixel size of its own; the render's is not its.
             && preview.entry.extension() != "svg"
         {
+            let (width, height) = if rotation % 2 == 1 {
+                (height, width)
+            } else {
+                (width, height)
+            };
             rows.push((
                 t!("preview.dimensions").to_string(),
                 format!("{width} × {height}"),
@@ -5351,7 +5400,7 @@ impl Explorer {
 
     /// Floating page control over a multi-page PDF: previous, "Page 2 of 14", next.
     fn page_controls(view: &PdfView, cx: &mut Context<Self>) -> AnyElement {
-        let page = view.pending.map_or(view.page, |(page, _)| page);
+        let page = view.pending.map_or(view.page, |(page, _, _)| page);
         let pages = view.render.pages;
         let label = view
             .render
@@ -6560,9 +6609,17 @@ impl Explorer {
             body => {
                 parts.push(format_size(entry.size));
                 match body {
-                    PreviewBody::Image { width, height, .. }
-                        if file_kind(entry) != FileKind::Video =>
-                    {
+                    PreviewBody::Image {
+                        width,
+                        height,
+                        rotation,
+                        ..
+                    } if file_kind(entry) != FileKind::Video => {
+                        let (width, height) = if rotation % 2 == 1 {
+                            (height, width)
+                        } else {
+                            (width, height)
+                        };
                         parts.push(format!("{width} × {height}"));
                     }
                     PreviewBody::Pdf(view) => {
@@ -6614,9 +6671,14 @@ impl Explorer {
         };
         // A video's ← and → seek, so their hint shows for every video, one page or many.
         let video = matches!(&preview.body, PreviewBody::Video(_));
+        // Pictures and PDF pages can be turned; nothing else has a view to turn.
+        let rotate = matches!(
+            &preview.body,
+            PreviewBody::Image { .. } | PreviewBody::Pdf(_)
+        );
         let up = -std::f32::consts::FRAC_PI_2;
         let hints = (width >= look_hints_min_w())
-            .then(|| Self::look_hints(index, total, video, pages, width, window, cx))
+            .then(|| Self::look_hints(index, total, video, pages, rotate, width, window, cx))
             .flatten();
         div()
             .debug_selector(|| "ql-footer".into())
@@ -6682,6 +6744,7 @@ impl Explorer {
         total: usize,
         video: bool,
         pages: bool,
+        rotate: bool,
         width: Pixels,
         window: &Window,
         cx: &mut Context<Self>,
@@ -6699,8 +6762,8 @@ impl Explorer {
         if base > available {
             return None;
         }
-        // A video's ← and → seek, so they come with play; a PDF or slide deck turns pages. Both
-        // only while the row still fits.
+        // A video's ← and → seek, so they come with play; a PDF or slide deck turns pages; a
+        // picture or PDF turns. All only while the row still fits.
         let mut candidates: Vec<&[LookHint]> = Vec::new();
         if video {
             candidates.push(&HINT_PLAY);
@@ -6708,6 +6771,9 @@ impl Explorer {
         }
         if pages {
             candidates.push(&HINT_PAGES);
+        }
+        if rotate {
+            candidates.push(&HINT_ROTATE);
         }
         let mut used = base;
         let mut extras: Vec<&[LookHint]> = Vec::new();
@@ -6742,7 +6808,7 @@ impl Explorer {
     }
 
     /// A footer hint was clicked: the same action its key runs.
-    fn look_hint(&mut self, hint: LookHint, cx: &mut Context<Self>) {
+    fn look_hint(&mut self, hint: LookHint, window: &Window, cx: &mut Context<Self>) {
         match hint {
             LookHint::PrevItem => self.look_step(false, cx),
             LookHint::NextItem => self.look_step(true, cx),
@@ -6758,6 +6824,12 @@ impl Explorer {
             }
             LookHint::PageNext => {
                 self.turn_pdf_page(PageTurn::Next, cx);
+            }
+            LookHint::RotateRight => {
+                self.rotate_look(true, window.scale_factor(), cx);
+            }
+            LookHint::RotateLeft => {
+                self.rotate_look(false, window.scale_factor(), cx);
             }
             LookHint::Open => self.look_open(cx),
             LookHint::Close => self.close_quick_look(cx),
@@ -7225,6 +7297,8 @@ enum LookHint {
     SeekForward,
     PagePrev,
     PageNext,
+    RotateRight,
+    RotateLeft,
     Open,
     Close,
 }
@@ -7240,6 +7314,8 @@ impl LookHint {
             Self::SeekForward => "seek-forward",
             Self::PagePrev => "page-prev",
             Self::PageNext => "page-next",
+            Self::RotateRight => "rotate-right",
+            Self::RotateLeft => "rotate-left",
             Self::Open => "open",
             Self::Close => "close",
         }
@@ -7254,8 +7330,25 @@ impl LookHint {
             // A video's ← and → seek, a PDF's or a slide deck's turn pages: the same keys.
             Self::SeekBack | Self::PagePrev => &["←"],
             Self::SeekForward | Self::PageNext => &["→"],
+            Self::RotateRight => &["Ctrl+Shift", "+"],
+            Self::RotateLeft => &["Ctrl+Shift", "-"],
             Self::Open => &["Enter"],
             Self::Close => &["Esc"],
+        }
+    }
+
+    /// Whether the hint is drawn as a compact glyph button (its keys live in the tooltip),
+    /// because two key-and-verb buttons would not fit beside a PDF's page hints.
+    const fn compact(self) -> bool {
+        matches!(self, Self::RotateRight | Self::RotateLeft)
+    }
+
+    /// The glyph a compact hint draws.
+    const fn glyph(self) -> &'static str {
+        match self {
+            Self::RotateRight => "↻",
+            Self::RotateLeft => "↺",
+            _ => "",
         }
     }
 
@@ -7269,6 +7362,8 @@ impl LookHint {
             Self::SeekForward => t!("preview.ql_hint_seek_forward").into_owned(),
             Self::PagePrev => t!("preview.prev_page").into_owned(),
             Self::PageNext => t!("preview.next_page").into_owned(),
+            Self::RotateRight => t!("preview.ql_hint_rotate_right").into_owned(),
+            Self::RotateLeft => t!("preview.ql_hint_rotate_left").into_owned(),
             Self::Open => t!("menu.open").into_owned(),
             Self::Close => t!("toast.close").into_owned(),
         }
@@ -7289,6 +7384,7 @@ const HINT_MOVE: [LookHint; 2] = [LookHint::PrevItem, LookHint::NextItem];
 const HINT_PLAY: [LookHint; 1] = [LookHint::Play];
 const HINT_SEEK: [LookHint; 2] = [LookHint::SeekBack, LookHint::SeekForward];
 const HINT_PAGES: [LookHint; 2] = [LookHint::PagePrev, LookHint::PageNext];
+const HINT_ROTATE: [LookHint; 2] = [LookHint::RotateRight, LookHint::RotateLeft];
 const HINT_OPEN: [LookHint; 1] = [LookHint::Open];
 const HINT_CLOSE: [LookHint; 1] = [LookHint::Close];
 
@@ -7296,31 +7392,58 @@ const HINT_CLOSE: [LookHint; 1] = [LookHint::Close];
 fn hint_button(hint: LookHint, enabled: bool, cx: &mut Context<Explorer>) -> AnyElement {
     let name = SharedString::from(format!("{} ({})", hint.label(), hint.keys().join(" ")));
     let label = hint.label();
+    let compact = hint.compact();
+    let content = if compact {
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(theme::fs_14())
+            .child(hint.glyph())
+            .into_any_element()
+    } else {
+        div()
+            .flex()
+            .items_center()
+            .gap(theme::s_4())
+            .children(hint.keys().iter().copied().map(key_cap))
+            .child(div().ml(theme::s_2()).child(label))
+            .into_any_element()
+    };
     div()
         .id(SharedString::from(format!("ql-hint-{}", hint.slug())))
         .debug_selector(move || format!("ql-hint-{}", hint.slug()))
-        .a11y_button(name)
+        .a11y_button(name.clone())
         .a11y_disabled(!enabled)
         .h(theme::h_ctl_sm())
-        .px(theme::s_4())
         .flex()
         .flex_none()
         .items_center()
         .gap(theme::s_4())
         .rounded(theme::r_4())
+        .when(compact, |d| {
+            d.w(theme::h_ctl_sm())
+                .justify_center()
+                .tooltip(super::tooltip(name))
+        })
+        .when(!compact, |d| d.px(theme::s_4()))
         .when(enabled, |d| {
             d.cursor_pointer()
                 .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.look_hint(hint, cx)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.look_hint(hint, window, cx)
+                }))
         })
         .when(!enabled, |d| d.text_color(theme::text_disabled()))
-        .children(hint.keys().iter().copied().map(key_cap))
-        .child(div().ml(theme::s_2()).child(label))
+        .child(content)
         .into_any_element()
 }
 
 /// Width of the footer hint `hint` as a button.
 fn hint_w(window: &Window, hint: LookHint) -> Pixels {
+    if hint.compact() {
+        return theme::h_ctl_sm();
+    }
     let keys = hint.keys();
     let caps = keys.iter().map(|key| cap_w(window, key)).sum::<Pixels>()
         + theme::s_4() * (keys.len() as f32 - 1.);
@@ -7871,6 +7994,110 @@ fn clamp_pan(
 }
 
 impl Explorer {
+    /// Rotate the Quick Look picture or PDF a quarter turn. `false` when the preview is neither,
+    /// or the picture could not be turned.
+    pub(super) fn rotate_look(
+        &mut self,
+        clockwise: bool,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.quick_look {
+            return false;
+        }
+        match self.preview.as_ref().map(|p| &p.body) {
+            Some(PreviewBody::Image { .. }) => self.rotate_image_look(clockwise, scale, cx),
+            Some(PreviewBody::Pdf(_)) => self.rotate_pdf_look(clockwise, cx),
+            _ => false,
+        }
+    }
+
+    fn rotate_image_look(&mut self, clockwise: bool, scale: f32, cx: &mut Context<Self>) -> bool {
+        let Some(Preview {
+            body:
+                PreviewBody::Image {
+                    image,
+                    width,
+                    height,
+                    rotation,
+                    ..
+                },
+            ..
+        }) = self.preview.as_mut()
+        else {
+            return false;
+        };
+        let Some(turned) = crate::media::rotate_quarter(image, clockwise) else {
+            return false;
+        };
+        let old = std::mem::replace(image, turned);
+        crate::media::drop_image_later(old, cx);
+        std::mem::swap(width, height);
+        *rotation = if clockwise {
+            (*rotation + 1) % 4
+        } else {
+            (*rotation + 3) % 4
+        };
+        let (width, height) = (*width, *height);
+
+        // The high-resolution copy must turn with the body, or zoomed-in it would snap back.
+        if let Some(full) = self.zoom.full.take() {
+            match crate::media::rotate_quarter(&full, clockwise) {
+                Some(turned) => {
+                    self.zoom.full = Some(turned);
+                    crate::media::drop_image_later(full, cx);
+                }
+                None => self.zoom.full = Some(full),
+            }
+        }
+        if self.zoom.on {
+            let view = self.zoom.view.get();
+            let content = self.zoomed_size(width, height, scale);
+            self.zoom.pan = clamp_pan(self.zoom.pan, content, view.size);
+        }
+        cx.notify();
+        true
+    }
+
+    fn rotate_pdf_look(&mut self, clockwise: bool, cx: &mut Context<Self>) -> bool {
+        let Some(preview) = self.preview.as_mut() else {
+            return false;
+        };
+        let PreviewBody::Pdf(view) = &mut preview.body else {
+            return false;
+        };
+        let page = view.pending.map_or(view.page, |(page, _, _)| page);
+        view.rotate = if clockwise {
+            (view.rotate + 1) % 4
+        } else {
+            (view.rotate + 3) % 4
+        };
+        // The old picture stays until the host returns the turned one.
+        self.request_pdf_page(page, cx);
+        true
+    }
+
+    /// The body's quarter turns, for turning a newly loaded full image to match.
+    fn body_rotation(&self) -> u8 {
+        match self.preview.as_ref().map(|p| &p.body) {
+            Some(PreviewBody::Image { rotation, .. }) => *rotation,
+            _ => 0,
+        }
+    }
+
+    /// `image` turned to the body's rotation. The loader always decodes the file unrotated
+    /// (EXIF only), so this lands the full copy the way the Quick Look picture is drawn.
+    fn turn_for_body(&self, image: Arc<RenderImage>) -> Arc<RenderImage> {
+        let mut image = image;
+        for _ in 0..self.body_rotation() {
+            let Some(turned) = crate::media::rotate_quarter(&image, true) else {
+                break;
+            };
+            image = turned;
+        }
+        image
+    }
+
     /// Back to fit-to-window, dropping the high-res image.
     pub(super) fn reset_zoom(&mut self, cx: &mut Context<Self>) {
         if let Some(image) = self.zoom.full.take() {
@@ -7890,6 +8117,7 @@ impl Explorer {
     ) {
         match image {
             Some(image) if generation == self.zoom.generation && self.zoom.on => {
+                let image = self.turn_for_body(image);
                 if let Some(old) = self.zoom.full.replace(image) {
                     crate::media::drop_image_later(old, cx);
                 }
@@ -8212,7 +8440,7 @@ impl Explorer {
     fn look_page(&self) -> Option<usize> {
         match self.preview.as_ref().map(|p| &p.body) {
             Some(PreviewBody::Pdf(view)) => {
-                Some(view.pending.map_or(view.page, |(page, _)| page) as usize)
+                Some(view.pending.map_or(view.page, |(page, _, _)| page) as usize)
             }
             Some(PreviewBody::Slides(view)) => Some(view.page),
             _ => None,
@@ -8729,7 +8957,7 @@ mod pdf_tests {
             labels: Arc::new(Vec::new()),
             outline: Arc::new(Vec::new()),
         };
-        let key = |n| PdfKey::new(Path::new(r"C:.pdf"), &entry, n, (100, 100));
+        let key = |n| PdfKey::new(Path::new(r"C:.pdf"), &entry, n, (100, 100), 0);
         for n in 0..30 {
             cache.put(key(n), page.clone());
         }
@@ -8743,6 +8971,10 @@ mod pdf_tests {
         assert!(cache.get(&other).is_some(), "a nearly equal box is fine");
         other = key(19);
         other.size = 11;
+        assert!(cache.get(&other).is_none());
+        // A page turned by Quick Look is a different picture.
+        other = key(19);
+        other.rotate = 1;
         assert!(cache.get(&other).is_none());
     }
 
@@ -8765,7 +8997,7 @@ mod pdf_tests {
             outline: Arc::new(Vec::new()),
         };
         let entry = Entry::new("big.pdf", arke_core::EntryKind::File, 10, None, 0);
-        let key = |n| PdfKey::new(Path::new(r"C:big.pdf"), &entry, n, (100, 100));
+        let key = |n| PdfKey::new(Path::new(r"C:big.pdf"), &entry, n, (100, 100), 0);
         // About 30 MB each: three fit in 96 MB, a fourth pushes the oldest out.
         let (mut one, mut two) = (PdfCache, PdfCache);
         for n in 0..4 {
