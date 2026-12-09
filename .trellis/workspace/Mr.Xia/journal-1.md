@@ -443,3 +443,39 @@ Quick Look 的卡片在横屏/方形视频尺寸上报后也按画面比例收�
 ### Status
 
 [OK] **Completed**
+
+
+## Session 17: 修复合并 PDF 的页面镜像
+<!-- trellis-session: v=2 fp=bb1618b0aab8cbd7 -->
+
+**Date**: 2026-12-09
+**Task**: 修复合并 PDF 的页面镜像
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+合并生成 PDF 的页面矩阵按 y 向下书写，而 PDF 图像空间 y 向上，导致每页上下镜像、EXIF 5–8 还差四分之一转。placement() 改为 y-up 矩阵（正立时 d=+drawn_h），旧的出框测试换成与 DynamicImage::apply_orientation 逐角比对，并补页内居中测试。
+
+### Main Changes
+
+- placement() 改为 y-up 矩阵，页面不再镜像，EXIF 5–8 的转向归位
+- 四角测试改为对照 apply_orientation；新增 a_page_is_centred_in_its_margins
+- spec pdf-merge.md 记录 y-up 规则与错误矩阵，changeset 记 patch
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ba24e5f` | chore(task): archive 12-09-fix-pdf-merge-orientation |
+
+### Testing
+
+- [OK] cargo test -p arke-core pdf_merge (13 passed)
+- [OK] cargo test -p arke-app merge_pdf (8 passed)
+- [OK] cargo test -p arke-core: 600 passed, 3 环境相关失败 (net/sort/format)
+- [OK] cargo clippy -p arke-core --tests: 无新增告警
+
+### Status
+
+[OK] **Completed**

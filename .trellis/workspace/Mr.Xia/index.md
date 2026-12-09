@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 16
+- **Total Sessions**: 17
 - **Last Active**: 2026-12-09
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~445 | Active |
+| `journal-1.md` | ~481 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 17 | 2026-12-09 | 修复合并 PDF 的页面镜像 | `ba24e5f` | `main` |
 | 16 | 2026-12-09 | 多选图片合并为一份 PDF | `096fd29` | `main` |
 | 15 | 2026-12-09 | Quick Look 横屏视频卡片贴合画面 | `6cfe25d`, `77485ef` | `main` |
 | 14 | 2026-12-08 | Quick Look 底部按键提示可点击 | `6506953`, `44be08f` | `main` |
