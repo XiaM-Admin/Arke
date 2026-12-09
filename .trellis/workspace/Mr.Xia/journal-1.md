@@ -420,3 +420,26 @@ Quick Look 的卡片在横屏/方形视频尺寸上报后也按画面比例收�
 ### Status
 
 [OK] **Completed**
+
+
+## Session 16: 多选图片合并为一份 PDF
+<!-- trellis-session: v=2 fp=6e0e5eecb2cb0c98 -->
+
+**Date**: 2026-12-09
+**Task**: 多选图片合并为一份 PDF
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+新增多选图片右键合并为一份 PDF：每张图片一页 A4，按 EXIF 方向转正，横向图片使用横向 A4；baseline 8-bit JPEG 以 DCTDecode 原字节嵌入，其余格式解码后透明铺白。PDF 逐页流式写入 .pdf.partial，成功后原子改名，取消或失败不留文件，同名自动编号，完成后选中并进入改名。12 个核心测试与 8 个应用测试通过。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `096fd29` | feat(explorer): merge selected images into one PDF |
+
+### Status
+
+[OK] **Completed**

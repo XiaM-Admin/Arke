@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 15
+- **Total Sessions**: 16
 - **Last Active**: 2026-12-09
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~422 | Active |
+| `journal-1.md` | ~445 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 16 | 2026-12-09 | 多选图片合并为一份 PDF | `096fd29` | `main` |
 | 15 | 2026-12-09 | Quick Look 横屏视频卡片贴合画面 | `6cfe25d`, `77485ef` | `main` |
 | 14 | 2026-12-08 | Quick Look 底部按键提示可点击 | `6506953`, `44be08f` | `main` |
 | 13 | 2026-12-08 | Quick Look 剧场模式拖动窗口 | `d6e9df5`, `3b2279a` | `main` |
