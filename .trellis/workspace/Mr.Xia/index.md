@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 19
+- **Total Sessions**: 20
 - **Last Active**: 2026-12-09
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~546 | Active |
+| `journal-1.md` | ~569 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 20 | 2026-12-09 | Quick Look 失焦保留设置项 | `5b0a3df` | `main` |
 | 19 | 2026-12-09 | 修复快速预览旋转快捷键 | `3be0b29`, `65d84fb` | `main` |
 | 18 | 2026-12-09 | Quick Look 图片与 PDF 旋转 | `84f6afb` | `feat/quick-look-rotate` |
 | 17 | 2026-12-09 | 修复合并 PDF 的页面镜像 | `61669d7`, `ba24e5f` | `main` |

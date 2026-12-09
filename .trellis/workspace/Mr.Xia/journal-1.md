@@ -544,3 +544,26 @@ Quick Look 的卡片在横屏/方形视频尺寸上报后也按画面比例收�
 ### Next Steps
 
 - 在运行中的 Arke（需重新编译）里按 Ctrl+Shift++ 确认真机生效
+
+
+## Session 20: Quick Look 失焦保留设置项
+<!-- trellis-session: v=2 fp=6031fdac9c1abe08 -->
+
+**Date**: 2026-12-09
+**Task**: Quick Look 失焦保留设置项
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+新增设置项 keep_quick_look_on_blur（设置 › 预览，默认开启）：空格快速预览在 Arke 窗口失去焦点时保持打开，需按 Esc/空格手动关闭；关闭开关恢复失焦即关。视频播放、字幕选择器、导航关闭等既有例外不变。补七语言文案、changeset 与设置项默认/回写单测，并更新窗口失焦测试覆盖开关两态。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5b0a3df` | feat(explorer): keep Quick Look open when the window loses focus |
+
+### Status
+
+[OK] **Completed**
