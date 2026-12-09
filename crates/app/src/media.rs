@@ -409,6 +409,19 @@ pub(crate) fn bgra_to_render_image(
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
+/// The picture as PNG bytes, for the clipboard. `bgra` is the `RenderImage` layout of a preview
+/// picture (BGRA, straight alpha, rows top to bottom); `None` when the data does not fill the size.
+pub(crate) fn bgra_to_png(bgra: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    let mut rgba = Vec::with_capacity(bgra.len());
+    for pixel in bgra.as_chunks::<4>().0 {
+        rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+    }
+    let buffer = image::RgbaImage::from_raw(width, height, rgba)?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    buffer.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
 /// `image` turned one quarter turn (90°). `RenderImage` pixels are BGRA premultiplied; a quarter
 /// turn moves whole pixels, so the order and the values stay as they were. `None` when the image
 /// has no frame or its data is shorter than its size.

@@ -1181,6 +1181,8 @@ pub(crate) struct Explorer {
     pub(crate) video_click: Option<Task<()>>,
     /// Quick Look's video controls: shown or fading, and where they were dragged to.
     pub(crate) video_controls: preview::ControlsState,
+    /// Quick Look's picture menu (right-click on an image: copy the picture), while it is open.
+    pub(crate) image_menu: Option<preview::ImageCopyMenu>,
     preview_task: Option<Task<()>>,
     /// Quick Look actual-size mode.
     pub(crate) zoom: preview::Zoom,
@@ -1598,6 +1600,7 @@ impl Explorer {
             look_exit_pending: false,
             video_click: None,
             video_controls: preview::ControlsState::default(),
+            image_menu: None,
             zoom: preview::Zoom::default(),
             pdf_cache: preview::PdfCache,
             screen: (
@@ -4133,6 +4136,9 @@ impl Explorer {
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_typeahead();
         // A menu over Quick Look closes first: the card stays, as a press beside a menu leaves it.
+        if self.close_image_copy_menu(cx) {
+            return;
+        }
         if self.close_video_rate_menu(cx) {
             return;
         }

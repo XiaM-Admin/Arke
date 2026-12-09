@@ -216,7 +216,64 @@ fn write_image(item: &Image) -> Result<()> {
             set_clipboard_bytes(&png_bytes, *CLIPBOARD_PNG_FORMAT)?;
         }
     }
+
+    // Excel and the rest of Office paste a picture only from CF_DIB (or CF_BITMAP), not from the
+    // registered PNG format. The same pixels, as a plain 24-bit DIB for the widest support.
+    if item.format != ImageFormat::Svg
+        && let Some(dib) = dib_from_image(item.bytes(), item.format)
+    {
+        set_clipboard_bytes(&dib, CF_DIB.0 as u32)?;
+    }
     Ok(())
+}
+
+/// The picture as a packed `CF_DIB`: a 40-byte `BITMAPINFOHEADER` and 24-bit bottom-up rows,
+/// padded to 4 bytes, alpha flattened onto white. Excel and Word paste this; a 32-bit DIB with
+/// alpha is not always taken as transparent, and 24 bits is what every paste target reads.
+fn dib_from_image(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
+    let img_format = gpui_to_image_format(format)?;
+    let image = image::load_from_memory_with_format(bytes, img_format)
+        .map_err(|e| log::warn!("Failed to decode image for DIB conversion: {e}"))
+        .ok()?;
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let width = i32::try_from(width).ok()?;
+    let height = i32::try_from(height).ok()?;
+    let stride = usize::try_from((width * 3 + 3) & !3).ok()?;
+    let image_size = stride.checked_mul(usize::try_from(height).ok()?)?;
+    if u32::try_from(image_size).is_err() {
+        return None;
+    }
+    let mut dib = Vec::with_capacity(40 + image_size);
+    dib.extend_from_slice(&40u32.to_le_bytes());
+    dib.extend_from_slice(&width.to_le_bytes());
+    dib.extend_from_slice(&height.to_le_bytes());
+    dib.extend_from_slice(&1u16.to_le_bytes());
+    dib.extend_from_slice(&24u16.to_le_bytes());
+    dib.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    dib.extend_from_slice(&(image_size as u32).to_le_bytes());
+    dib.extend_from_slice(&2835i32.to_le_bytes()); // 72 DPI
+    dib.extend_from_slice(&2835i32.to_le_bytes());
+    dib.extend_from_slice(&0u32.to_le_bytes());
+    dib.extend_from_slice(&0u32.to_le_bytes());
+    for y in (0..height).rev() {
+        let row = dib.len();
+        dib.resize(row + stride, 0);
+        for x in 0..width {
+            let [r, g, b, a] = rgba.get_pixel(x as u32, y as u32).0;
+            let on_white = |channel: u8| -> u8 {
+                ((u32::from(channel) * u32::from(a) + 255 * (255 - u32::from(a))) / 255) as u8
+            };
+            let at = row + x as usize * 3;
+            dib[at] = on_white(b);
+            dib[at + 1] = on_white(g);
+            dib[at + 2] = on_white(r);
+        }
+    }
+    Some(dib)
 }
 
 fn convert_to_png(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
@@ -390,5 +447,38 @@ impl LockedGlobal {
 impl Drop for LockedGlobal {
     fn drop(&mut self) {
         unsafe { GlobalUnlock(self.global).ok() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgba, RgbaImage};
+
+    /// A DIB is 24-bit, bottom-up, rows padded to 4 bytes, and transparency becomes white.
+    #[test]
+    fn dib_is_24_bit_bottom_up_and_flattens_alpha_on_white() {
+        let mut img = RgbaImage::from_pixel(2, 2, Rgba([255, 0, 0, 255]));
+        img.put_pixel(1, 0, Rgba([0, 0, 0, 0]));
+        img.put_pixel(0, 1, Rgba([0, 0, 255, 255]));
+        img.put_pixel(1, 1, Rgba([0, 255, 0, 255]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+
+        let dib = dib_from_image(&png, ImageFormat::Png).expect("DIB");
+        assert_eq!(&dib[0..4], &40u32.to_le_bytes(), "BITMAPINFOHEADER");
+        assert_eq!(i32::from_le_bytes(dib[4..8].try_into().unwrap()), 2);
+        assert_eq!(i32::from_le_bytes(dib[8..12].try_into().unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(dib[12..14].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(dib[14..16].try_into().unwrap()), 24);
+        assert_eq!(dib.len(), 40 + 8 * 2, "padded stride");
+
+        // The bottom row is written first, as BGR: blue, then green.
+        assert_eq!(&dib[40..46], &[255, 0, 0, 0, 255, 0]);
+        // Then the top row: red, then white for the transparent pixel.
+        assert_eq!(&dib[48..54], &[0, 0, 255, 255, 255, 255]);
+        assert_eq!(&dib[46..48], &[0, 0], "row padding");
+        assert_eq!(&dib[54..56], &[0, 0], "row padding");
     }
 }

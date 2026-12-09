@@ -9624,6 +9624,14 @@ preview.video_audio_track:
   es: Pista de audio
   pt-BR: Faixa de áudio
   ja: 音声トラック
+preview.copy_image:
+  en: Copy image
+  zh-TW: 複製圖片
+  zh-CN: 复制图片
+  de: Bild kopieren
+  es: Copiar imagen
+  pt-BR: Copiar imagem
+  ja: 画像をコピー
 preview.video_speed:
   en: Playback speed
   zh-TW: 播放速度

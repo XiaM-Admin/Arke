@@ -3783,6 +3783,7 @@ impl Explorer {
             self.render_context_menu(cx),
             self.render_quick_look(window, cx),
             self.render_video_rate_menu(window, cx),
+            self.render_image_copy_menu(window, cx),
             self.render_confirm(window, cx),
         ]
         .into_iter()
