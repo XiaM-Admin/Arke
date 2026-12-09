@@ -37,6 +37,11 @@ pub struct MergeSummary { pub pages: u64, pub skipped: u64, pub cancelled: bool 
   the job use the same `unique_file_name(stem, "pdf", …)`.
 - **Pages**: A4 595.276 × 841.89 pt, 36 pt margin, portrait or landscape from the upright image,
   scaled to fit without cropping, centred, upscaling allowed. Sources are in list order.
+- **Page placement is y-up**: PDF image space puts `(0, 0)` at the lower-left of the unit square
+  and the first decoded sample row along `y = 1`; a raster point `(s, t)` therefore enters the
+  `cm` matrix as `(s, 1 - t)`. An upright page is `[w 0 0 h left bottom]` — `d` is **positive**;
+  a negative `d` mirrors the picture about its horizontal centre line. The eight EXIF matrices
+  in `placement()` must agree with `DynamicImage::apply_orientation` corner for corner.
 - **JPEG passthrough**: baseline/extended-sequential SOF0/SOF1, 8-bit, 1 or 3 components is
   embedded as its original bytes with `/DCTDecode`; progressive, 12-bit, 4-component (CMYK) and
   everything else is decoded. EXIF `Orientation` is applied by the page matrix for passthrough
@@ -83,7 +88,8 @@ pub struct MergeSummary { pub pages: u64, pub skipped: u64, pub cancelled: bool 
 | `pdf_merge::tests::each_image_gets_an_a4_page_of_its_own_orientation` | Page count, A4 boxes, RGB pixels, no partial |
 | `pdf_merge::tests::a_baseline_jpeg_is_embedded_as_it_is` | `/DCTDecode`, original bytes, landscape box |
 | `pdf_merge::tests::a_turned_jpeg_gets_a_turned_page` | EXIF 6 swaps the page's width/height |
-| `pdf_merge::tests::every_orientation_draws_its_corners_on_the_image_box` | All 8 matrices map corners onto the box |
+| `pdf_merge::tests::every_orientation_puts_each_corner_where_the_decoder_does` | The 8 matrices put each source corner on the corner `apply_orientation` moves it to |
+| `pdf_merge::tests::a_page_is_centred_in_its_margins` | `cm` operands are the centred, upright box |
 | `pdf_merge::tests::transparency_is_flattened_on_white` | Transparent pixels are white |
 | `pdf_merge::tests::an_unreadable_image_is_skipped` / `nothing_readable_leaves_no_file` | Skip count and no empty PDF |
 | `pdf_merge::tests::an_existing_destination_is_not_overwritten` / `cancelling_removes_the_partial_file` | Atomicity |
@@ -103,3 +109,10 @@ number of photos), or embedding every JPEG through the decoder (slow and lossy).
 
 **Correct**: sniff the format from content, parse the JPEG's SOF, and fall back to decoding when
 it is not an 8-bit baseline/extended-sequential frame.
+
+**Wrong**: writing the page's `cm` matrix as if page space ran top-down (`d = -drawn_h`, offset
+`top + drawn_h`). Every page is then mirrored about its horizontal centre line, and EXIF 5–8 end
+a quarter turn away; a bounds-only corner test cannot see it.
+
+**Correct**: y-up matrices with `d = +drawn_h` for the upright case, and a test that compares the
+corner mapping against `DynamicImage::apply_orientation`.

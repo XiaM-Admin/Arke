@@ -237,8 +237,8 @@ impl PageLayout {
         let drawn_w = pixel_w as f32 * scale;
         let drawn_h = pixel_h as f32 * scale;
         let left = (width - drawn_w) / 2.0;
-        let top = (height - drawn_h) / 2.0;
-        let matrix = placement(orientation, drawn_w, drawn_h, left, top);
+        let bottom = (height - drawn_h) / 2.0;
+        let matrix = placement(orientation, drawn_w, drawn_h, left, bottom);
         Self {
             width,
             height,
@@ -278,24 +278,43 @@ const fn turns_sideways(orientation: Orientation) -> bool {
     )
 }
 
-/// The `cm` matrix drawing the image of orientation `case` into `drawn_w` × `drawn_h` at
-/// (`left`, `top`), as EXIF numbers do it: the image's (0,0) corner is its top-left pixel.
+/// The `cm` matrix drawing an image of EXIF `orientation` into `drawn_w` × `drawn_h` whose lower
+/// left corner is (`left`, `bottom`), the way `image`'s `apply_orientation` shows it.
+///
+/// PDF image space puts `(0, 0)` at the lower-left of the unit square and the first decoded sample
+/// row along `y = 1`, so a raster point (s left→right, t top→bottom) enters the matrix as
+/// `(s, 1 - t)`. An upright image is therefore `[w 0 0 h left bottom]` — `d` is positive; a
+/// negative `d` mirrors the picture about its horizontal centre line.
 fn placement(
     orientation: Orientation,
     drawn_w: f32,
     drawn_h: f32,
     left: f32,
-    top: f32,
+    bottom: f32,
 ) -> [f32; 6] {
     match exif_case(orientation) {
-        1 => [drawn_w, 0.0, 0.0, -drawn_h, left, top + drawn_h],
-        2 => [-drawn_w, 0.0, 0.0, -drawn_h, left + drawn_w, top + drawn_h],
-        3 => [-drawn_w, 0.0, 0.0, drawn_h, left + drawn_w, top],
-        4 => [drawn_w, 0.0, 0.0, drawn_h, left, top],
-        5 => [0.0, -drawn_h, drawn_w, 0.0, left, top + drawn_h],
-        6 => [0.0, -drawn_h, -drawn_w, 0.0, left + drawn_w, top + drawn_h],
-        7 => [0.0, drawn_h, -drawn_w, 0.0, left + drawn_w, top],
-        _ => [0.0, drawn_h, drawn_w, 0.0, left, top],
+        1 => [drawn_w, 0.0, 0.0, drawn_h, left, bottom],
+        2 => [-drawn_w, 0.0, 0.0, drawn_h, left + drawn_w, bottom],
+        3 => [
+            -drawn_w,
+            0.0,
+            0.0,
+            -drawn_h,
+            left + drawn_w,
+            bottom + drawn_h,
+        ],
+        4 => [drawn_w, 0.0, 0.0, -drawn_h, left, bottom + drawn_h],
+        5 => [
+            0.0,
+            -drawn_h,
+            -drawn_w,
+            0.0,
+            left + drawn_w,
+            bottom + drawn_h,
+        ],
+        6 => [0.0, -drawn_h, drawn_w, 0.0, left, bottom + drawn_h],
+        7 => [0.0, drawn_h, drawn_w, 0.0, left, bottom],
+        _ => [0.0, drawn_h, -drawn_w, 0.0, left + drawn_w, bottom],
     }
 }
 
@@ -794,6 +813,23 @@ mod tests {
         doc.get_object(image).unwrap().as_stream().unwrap().clone()
     }
 
+    /// The six `cm` operands at the head of the page's content stream.
+    fn content_matrix(doc: &Document, page: u32) -> [f32; 6] {
+        let pages = doc.get_pages();
+        let id = *pages.get(&page).unwrap();
+        let dict = doc.get_dictionary(id).unwrap();
+        let content = dict.get(b"Contents").unwrap().as_reference().unwrap();
+        let stream = doc.get_object(content).unwrap().as_stream().unwrap();
+        let text = String::from_utf8(stream.content.clone()).unwrap();
+        let mut words = text.split_whitespace();
+        assert_eq!(words.next(), Some("q"));
+        let mut matrix = [0.0; 6];
+        for slot in &mut matrix {
+            *slot = words.next().unwrap().parse().unwrap();
+        }
+        matrix
+    }
+
     #[test]
     fn mergeable_names_are_the_image_crate_formats() {
         for name in [
@@ -889,7 +925,15 @@ mod tests {
     }
 
     #[test]
-    fn every_orientation_draws_its_corners_on_the_image_box() {
+    fn every_orientation_puts_each_corner_where_the_decoder_does() {
+        let corners = [
+            Rgba([255, 0, 0, 255]),   // top-left
+            Rgba([0, 255, 0, 255]),   // top-right
+            Rgba([0, 0, 255, 255]),   // bottom-left
+            Rgba([255, 255, 0, 255]), // bottom-right
+        ];
+        let source = RgbaImage::from_fn(2, 2, |x, y| corners[(y * 2 + x) as usize]);
+        let (drawn_w, drawn_h, left, bottom) = (200.0, 300.0, 40.0, 50.0);
         for orientation in [
             Orientation::NoTransforms,
             Orientation::FlipHorizontal,
@@ -900,21 +944,52 @@ mod tests {
             Orientation::Rotate270FlipH,
             Orientation::Rotate270,
         ] {
-            let (drawn_w, drawn_h, left, top) = (200.0, 300.0, 40.0, 50.0);
-            let [a, b, c, d, e, f] = placement(orientation, drawn_w, drawn_h, left, top);
-            for (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-                let x = a * u + c * v + e;
-                let y = b * u + d * v + f;
+            // The decoded path bakes orientation into the pixels with this same call.
+            let mut upright = DynamicImage::from(source.clone());
+            upright.apply_orientation(orientation);
+            let upright = upright.to_rgba8();
+            let (w, h) = if turns_sideways(orientation) {
+                (drawn_h, drawn_w)
+            } else {
+                (drawn_w, drawn_h)
+            };
+            let [a, b, c, d, e, f] = placement(orientation, w, h, left, bottom);
+            for (x, y) in [(0u32, 0u32), (1, 0), (0, 1), (1, 1)] {
+                // rasters address the matrix as (s, 1 - t)
+                let (s, t) = (x as f32, y as f32);
+                let (px, py) = (a * s + c * (1.0 - t) + e, b * s + d * (1.0 - t) + f);
+                let shown = ((px - left) / w, 1.0 - (py - bottom) / h);
                 assert!(
-                    (x - left).abs() < 0.01 || (x - (left + drawn_w)).abs() < 0.01,
-                    "{orientation:?}: x {x}"
+                    (0.0..=1.0).contains(&shown.0) && (0.0..=1.0).contains(&shown.1),
+                    "{orientation:?}: {x},{y} leaves the box at {shown:?}"
                 );
-                assert!(
-                    (y - top).abs() < 0.01 || (y - (top + drawn_h)).abs() < 0.01,
-                    "{orientation:?}: y {y}"
+                let at = (shown.0.round() as u32, shown.1.round() as u32);
+                assert_eq!(
+                    upright.get_pixel(at.0, at.1),
+                    &corners[(y * 2 + x) as usize],
+                    "{orientation:?}: corner {x},{y} lands on {at:?}"
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_page_is_centred_in_its_margins() {
+        let guard = TempDir::new().unwrap();
+        let wide = png(3, 2, [10, 20, 30, 255]);
+        let (result, dest) = run(guard.path(), &[("wide.png", &wide)], false, "Wide.pdf");
+        result.expect("a PDF");
+        let doc = document(&dest);
+        let (w, h) = media_box(&doc, 1);
+        let [a, _, _, d, e, f] = content_matrix(&doc, 1);
+        let scale = ((w - 2.0 * PAGE_MARGIN) / 3.0).min((h - 2.0 * PAGE_MARGIN) / 2.0);
+        let (drawn_w, drawn_h) = (3.0 * scale, 2.0 * scale);
+        assert!(
+            (a - drawn_w).abs() < 0.01 && (d - drawn_h).abs() < 0.01,
+            "upright: {a} {d}"
+        );
+        assert!(((w - drawn_w) / 2.0 - e).abs() < 0.01, "left margin {e}");
+        assert!(((h - drawn_h) / 2.0 - f).abs() < 0.01, "bottom margin {f}");
     }
 
     #[test]
