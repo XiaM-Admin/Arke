@@ -244,9 +244,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-=", LookZoomIn, list),
         KeyBinding::new("ctrl--", LookZoomOut, list),
         KeyBinding::new("ctrl-0", LookZoomReset, list),
-        // The physical `+` and `-` keys, so Ctrl++ and Ctrl+- keep zooming.
-        KeyBinding::new("ctrl-shift-=", LookRotateRight, list),
-        KeyBinding::new("ctrl-shift--", LookRotateLeft, list),
+        // Ctrl+Shift+= / Ctrl+Shift+- turn a picture or a PDF page; bound below through
+        // KeyBinding::load, because Windows reports those keys as `+` and `_`, without Shift.
         KeyBinding::new("f11", ToggleLookFullscreen, list),
         // Down in the filter box moves focus to the list.
         KeyBinding::new("down", SelectNext, filter),
@@ -267,21 +266,26 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
     // Same as Explorer: Ctrl+Shift+6 details, Ctrl+Shift+1/2/3/4 extra large, large, medium and
     // small icons.
-    // On Windows Shift+digit produces a symbol (Shift+2 = @). KeyBinding::new doesn't map that, so
-    // KeyBinding::load is needed to apply the platform keyboard mapping or the keys never match.
+    // On Windows Shift+digit produces a symbol (Shift+2 = @) and Shift+= / Shift+- produce `+`
+    // and `_`. KeyBinding::new doesn't map that, so KeyBinding::load is needed to apply the
+    // platform keyboard mapping or the keys never match.
     let platform_bindings: Vec<KeyBinding> = [
         (
             "ctrl-shift-6",
+            "Explorer",
             Box::new(ViewDetails) as Box<dyn gpui::Action>,
         ),
-        ("ctrl-shift-1", Box::new(ViewIconsExtraLarge)),
-        ("ctrl-shift-2", Box::new(ViewIcons)),
-        ("ctrl-shift-3", Box::new(ViewIconsMedium)),
-        ("ctrl-shift-4", Box::new(ViewIconsSmall)),
+        ("ctrl-shift-1", "Explorer", Box::new(ViewIconsExtraLarge)),
+        ("ctrl-shift-2", "Explorer", Box::new(ViewIcons)),
+        ("ctrl-shift-3", "Explorer", Box::new(ViewIconsMedium)),
+        ("ctrl-shift-4", "Explorer", Box::new(ViewIconsSmall)),
+        // Quick Look's quarter turns, in the file list's key context.
+        ("ctrl-shift-=", "FileList", Box::new(LookRotateRight)),
+        ("ctrl-shift--", "FileList", Box::new(LookRotateLeft)),
     ]
     .into_iter()
-    .filter_map(|(keys, action)| {
-        let context = gpui::KeyBindingContextPredicate::parse("Explorer")
+    .filter_map(|(keys, context, action)| {
+        let context = gpui::KeyBindingContextPredicate::parse(context)
             .ok()
             .map(std::rc::Rc::new);
         KeyBinding::load(keys, action, context, false, None, cx).ok()

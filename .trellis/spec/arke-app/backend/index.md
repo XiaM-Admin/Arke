@@ -21,6 +21,7 @@ This directory contains guidelines for backend development. Fill in each file wi
 | [Everything as the Whole-PC Search Backend](./everything-search.md) | Everything IPC2 client (WM_COPYDATA wire, message pump, UIPI), GlobalSearch state machine/fallback, dm: local-ISO caveat, FakeEverything test pattern; computer search tab contract (computer_page flag, ExplorerEvent::ComputerSearch / LeaveComputerSearch, request_scope vs set_scope, singleton tab reuse, the scope-cycle round trip, cross-window move rules) | Filled |
 | [Workspace Modals Tied to a Tab](./modal-dialogs.md) | Tab-scoped dialog lifetime (source release observer), submitting close gate, paste hook | Filled |
 | [File-Op Results & Batch Undo](./file-ops-results.md) | RenameMany phases, failure surfacing, row accounting, split order, undo and search refresh | Filled |
+| [Key Bindings & Windows Shifted Keys](./key-bindings.md) | `KeyBinding::new` vs `load`: Ctrl+Shift+digit/punctuation shortcuts only match through the platform mapper | Filled |
 | [Directory Structure](./directory-structure.md) | Module organization and file layout | To fill |
 | [Database Guidelines](./database-guidelines.md) | ORM patterns, queries, migrations | To fill |
 | [Error Handling](./error-handling.md) | Error types, handling strategies | To fill |
