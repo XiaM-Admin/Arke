@@ -1132,6 +1132,9 @@ pub(crate) struct Explorer {
     pub(crate) view_cue: crate::motion::Cue,
     /// Space-bar Quick Look is open.
     pub(crate) quick_look: bool,
+    /// A name committed from Quick Look's title, still to be listed: the card stays up while the
+    /// folder is between listings, and follows the item again once it appears.
+    pub(crate) look_rename_pending: Option<Arc<str>>,
     /// Quick Look was just dismissed and is fading out (see `motion::Leaving`).
     pub(crate) closing_quick_look: Option<crate::motion::Leaving<()>>,
     /// Open confirmation dialog (before delete, extension change).
@@ -1566,6 +1569,7 @@ impl Explorer {
             preview_cue: crate::motion::Cue::default(),
             view_cue: crate::motion::Cue::default(),
             quick_look: false,
+            look_rename_pending: None,
             closing_quick_look: None,
             confirm: None,
             closing_confirm: None,
@@ -1890,6 +1894,7 @@ impl Explorer {
             self.renaming = None;
             self.rename_when_appears = None;
             self.rename_after_new_file = None;
+            self.look_rename_pending = None;
             self.pending_create = None;
             self.pending_reselect = None;
             // Filter and search belong to the old folder, and so does a folder comparison. A

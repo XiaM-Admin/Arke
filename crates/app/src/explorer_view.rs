@@ -1263,9 +1263,9 @@ impl Explorer {
         let renaming = self
             .renaming
             .as_ref()
-            // A box in the side preview's title leaves these with their plain names: the one
-            // input can only be drawn once.
-            .filter(|r| !r.pane)
+            // A box in the side preview's title or in Quick Look's leaves these with their plain
+            // names: the one input can only be drawn once.
+            .filter(|r| !r.pane && !r.look)
             .map(|r| (Arc::clone(&r.name), (r.input.clone(), r.problem)));
         let columns = self.columns_active();
         let rows = range
@@ -1464,9 +1464,9 @@ impl Explorer {
         let renaming = self
             .renaming
             .as_ref()
-            // A box in the side preview's title leaves these with their plain names: the one
-            // input can only be drawn once.
-            .filter(|r| !r.pane)
+            // A box in the side preview's title or in Quick Look's leaves these with their plain
+            // names: the one input can only be drawn once.
+            .filter(|r| !r.pane && !r.look)
             .map(|r| (Arc::clone(&r.name), (r.input.clone(), r.problem)));
         let tile = self.tile();
         rows.into_iter()

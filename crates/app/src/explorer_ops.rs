@@ -221,6 +221,9 @@ pub(crate) struct Renaming {
     /// The box is drawn in the side preview's title, not in the item's row (which shows its plain
     /// name then, so the one input isn't drawn twice).
     pub(crate) pane: bool,
+    /// The box is drawn in Quick Look's title bar; the rows and the side preview's title show
+    /// plain names then, for the same reason.
+    pub(crate) look: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -1257,7 +1260,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         self.cancel_typeahead();
-        self.start_rename_as(name, false, false, window, cx);
+        self.start_rename_as(name, false, false, false, window, cx);
     }
 
     /// Renames from the side preview's title: the same box, drawn there instead of in the row.
@@ -1268,16 +1271,34 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         self.cancel_typeahead();
-        self.start_rename_as(name, false, true, window, cx);
+        self.start_rename_as(name, false, true, false, window, cx);
+    }
+
+    /// Renames from Quick Look's title: the same box, drawn in the card's header. Quick Look
+    /// follows the cursor, so its item is the one in the list.
+    pub(super) fn start_look_rename(
+        &mut self,
+        name: Arc<str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.quick_look || self.search_mode {
+            return;
+        }
+        self.cancel_typeahead();
+        self.look_rename_pending = None;
+        self.start_rename_as(name, false, false, true, window, cx);
     }
 
     /// `fresh`: a file just made by "New file…": the whole name is selected, extension and all.
-    /// `pane`: the box goes in the side preview's title instead of the item's row.
+    /// `pane`: the box goes in the side preview's title instead of the item's row. `look`: it
+    /// goes in Quick Look's title bar.
     fn start_rename_as(
         &mut self,
         name: Arc<str>,
         fresh: bool,
         pane: bool,
+        look: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1336,6 +1357,7 @@ impl Explorer {
             problem: None,
             fresh,
             pane,
+            look,
             _subscriptions: subscriptions,
         });
         self.error = None;
@@ -1393,9 +1415,16 @@ impl Explorer {
         } else {
             self.neighbor_in_view(&renaming.name, forward)
         };
+        // Quick Look's box stays in the card as its preview moves; anywhere else the next item is
+        // renamed in its row.
+        let look = renaming.look;
         let committed = self.commit_rename_inner(next.is_some(), window, cx);
         if committed && let Some(next) = next {
-            self.start_rename(next, window, cx);
+            if look {
+                self.start_look_rename(next, window, cx);
+            } else {
+                self.start_rename(next, window, cx);
+            }
         }
     }
 
@@ -1467,6 +1496,11 @@ impl Explorer {
         // The renamed row keeps its place in the tree.
         let new_name_arc =
             arke_core::tree::join(arke_core::tree::parent(&renaming.name), &new_name);
+        // Quick Look's card stays up while the renamed item is between listings, and follows it
+        // once the new name is there.
+        if renaming.look && !moving_on {
+            self.look_rename_pending = Some(Arc::clone(&new_name_arc));
+        }
         // Point the selection at the new name first so it gets selected when the watcher reports
         // it.
         let select = if moving_on {
@@ -1922,7 +1956,7 @@ impl Explorer {
             .is_some_and(|v| v.iter().any(|e| e.name == name))
         {
             self.rename_when_appears = None;
-            self.start_rename_as(name, fresh, false, window, cx);
+            self.start_rename_as(name, fresh, false, false, window, cx);
         }
     }
 

@@ -1233,7 +1233,30 @@ impl Explorer {
         if !(self.quick_look || self.preview_shown() || self.hosts_shared_preview()) {
             return;
         }
+        // A rename from Quick Look's title: once the new name is listed, the cursor goes back to
+        // it so the card follows; until then the item is between listings. A user who moved
+        // elsewhere in the meantime keeps their place.
+        if let Some(pending) = self.look_rename_pending.clone() {
+            let still_selected = self
+                .selection
+                .names()
+                .next()
+                .is_some_and(|name| *name == pending);
+            if still_selected
+                && let Some(ix) = self
+                    .view()
+                    .and_then(|v| v.iter().position(|e| e.name == pending))
+            {
+                self.cursor = Some(ix);
+                self.look_rename_pending = None;
+            }
+        }
         let Some((path, entry)) = self.preview_target() else {
+            // The renamed item is not listed for a moment: Quick Look stays as it is instead of
+            // closing on the gap, and follows the item when the next listing has it.
+            if self.quick_look && self.look_rename_pending.is_some() {
+                return;
+            }
             // Quick Look with nothing to show draws nothing, but left switched on it would pop up
             // again on the next plain click (which moves the cursor). Close it for real.
             self.close_quick_look(cx);
@@ -2894,6 +2917,13 @@ impl Explorer {
     /// fade is over so the ghost doesn't change under it.
     pub(super) fn toggle_quick_look(&mut self, cx: &mut Context<Self>) {
         self.quick_look = !self.quick_look;
+        // The card is gone: a rename in its title has no box to be drawn in anymore.
+        if !self.quick_look && self.renaming.as_ref().is_some_and(|r| r.look) {
+            self.renaming = None;
+        }
+        if !self.quick_look {
+            self.look_rename_pending = None;
+        }
         // Playback starts and stops here, ahead of the fade: closing silences the audio at once and
         // the last frame stays for the ghost to fade with.
         self.sync_video_session(cx);
@@ -2953,6 +2983,20 @@ impl Explorer {
     pub(super) fn close_quick_look(&mut self, cx: &mut Context<Self>) {
         if self.quick_look {
             self.toggle_quick_look(cx);
+        }
+    }
+
+    /// Drops a rename in Quick Look's title without committing it, giving the keyboard back to the
+    /// list: for closing the card, opening the item and moving to another one, which leave the box
+    /// no place to be.
+    fn end_look_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.renaming.as_ref().is_some_and(|r| r.look) {
+            self.renaming = None;
+            window.focus(&self.list_focus, cx);
+            cx.notify();
+            true
+        } else {
+            false
         }
     }
 
@@ -4660,7 +4704,11 @@ impl Explorer {
             // The wheel belongs to Quick Look (it scrolls documents and zooms images); the list
             // must not scroll underneath.
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_quick_look(cx)))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                // Dismissing the card ends an edit in its title; the name is not committed.
+                this.end_look_rename(window, cx);
+                this.close_quick_look(cx);
+            }))
             .child(crate::motion::appear(
                 card,
                 "quick-look-card",
@@ -6486,7 +6534,7 @@ impl Explorer {
             .items_center()
             .gap(theme::s_12())
             .pr(theme::s_8())
-            .child(self.quick_look_title(name, preview))
+            .child(self.quick_look_title(name, preview, cx))
             .child(
                 div()
                     .flex()
@@ -6496,7 +6544,7 @@ impl Explorer {
                     .child(open_button(
                         "ql-open",
                         false,
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.look_open(cx)),
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.look_open(window, cx)),
                     ))
                     .when(!is_dir, |d| {
                         d.child(super::ghost_button(
@@ -6505,6 +6553,8 @@ impl Explorer {
                             true,
                             t!("menu.choose_app"),
                             cx.listener(|this, _: &ClickEvent, window, cx| {
+                                // The edit ends here: the app is about to open the item.
+                                this.end_look_rename(window, cx);
                                 if let Some(path) = this.preview.as_ref().map(|p| p.path.clone()) {
                                     this.choose_app(path, window);
                                 }
@@ -6520,7 +6570,8 @@ impl Explorer {
                             crate::assets::Icon::Folder,
                             true,
                             t!("menu.open_file_location"),
-                            cx.listener(|this, _: &ClickEvent, _, _| {
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.end_look_rename(window, cx);
                                 if let Some(path) = this.preview.as_ref().map(|p| p.path.clone()) {
                                     let _ = this.events_tx.send(AppEvent::RevealPath(path));
                                 }
@@ -6539,7 +6590,10 @@ impl Explorer {
                         crate::assets::Icon::Close,
                         true,
                         format!("{} (Esc)", t!("toast.close")),
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.close_quick_look(cx)),
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.end_look_rename(window, cx);
+                            this.close_quick_look(cx);
+                        }),
                     )),
             )
     }
@@ -6548,11 +6602,90 @@ impl Explorer {
     /// is the window and this is its title bar, so the part drags the window as the top bar's
     /// empty space does (the veil puts the top bar's own drag areas out of reach). The buttons
     /// stay outside it, as siblings: the platform answers with the first caption area under the
-    /// pointer, so an ancestor would take their clicks.
-    fn quick_look_title(&self, name: SharedString, preview: &Preview) -> impl IntoElement {
+    /// pointer, so an ancestor would take their clicks. A click on the name turns it into the
+    /// rename box, drawn here: the same one a row gets.
+    fn quick_look_title(
+        &self,
+        name: SharedString,
+        preview: &Preview,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         // `WindowControlArea::Drag` is the app's caption mechanism; in fullscreen the platform
         // ignores it, and in the normal card a press must stay a press on the card.
         let theater = self.look_mode == LookMode::Theater;
+        // The one box, when this is the item renamed from here.
+        let renaming = self
+            .renaming
+            .as_ref()
+            .filter(|r| r.look && *r.name == *preview.entry.name);
+        // Where the list could rename it too: not in search results, and only an item in the
+        // view (not one left over from another folder or the shelf). In theater the title part
+        // is the window's caption, so a press there drags the window rather than reaching us.
+        let editable = renaming.is_none()
+            && !theater
+            && !self.search_mode
+            && self
+                .view()
+                .is_some_and(|view| view.iter().any(|e| e.name == preview.entry.name));
+        let clicked = Arc::clone(&preview.entry.name);
+        let details = |problem: Option<NameError>| match problem {
+            Some(problem) => div()
+                .id("ql-name-problem")
+                .debug_selector(|| "ql-name-problem".into())
+                .truncate()
+                .text_size(theme::fs_12())
+                .text_color(theme::danger())
+                .tooltip(super::tooltip(SharedString::from(problem.to_string())))
+                .child(problem.to_string())
+                .into_any_element(),
+            None => div()
+                .truncate()
+                .text_size(theme::fs_12())
+                .text_color(theme::text_subtle_raised())
+                .child(self.look_meta(preview))
+                .into_any_element(),
+        };
+        let name_part = match renaming {
+            Some(renaming) => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(Self::look_rename_box(
+                    renaming.input.clone(),
+                    renaming.problem,
+                ))
+                .child(details(renaming.problem)),
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("ql-name")
+                        .debug_selector(|| "ql-name".into())
+                        .truncate()
+                        .font_weight(theme::FW_STRONG)
+                        .tooltip(super::tooltip(name.clone()))
+                        .when(editable, |d| {
+                            // An I-beam over the name says it can be edited, as the side
+                            // preview's title does.
+                            d.cursor(gpui::CursorStyle::IBeam)
+                                .hover(|s| s.bg(theme::wash()))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                        this.start_look_rename(Arc::clone(&clicked), window, cx);
+                                        // The press belongs to the name, not to the card.
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                        })
+                        .child(name),
+                )
+                .child(details(None)),
+        };
         div()
             .id("ql-header-drag")
             .flex_1()
@@ -6571,28 +6704,42 @@ impl Explorer {
             })
             .when(theater, |d| d.window_control_area(WindowControlArea::Drag))
             .child(kind_icon(file_kind(&preview.entry), theme::icon_lg()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .id("ql-name")
-                            .truncate()
-                            .font_weight(theme::FW_STRONG)
-                            .tooltip(super::tooltip(name.clone()))
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(theme::fs_12())
-                            .text_color(theme::text_subtle_raised())
-                            .child(self.look_meta(preview)),
-                    ),
-            )
+            .child(name_part)
+    }
+
+    /// The rename box in Quick Look's title: a row's box at the header's height. The reason a
+    /// typed name can't be used goes on the details line below, not under the box, so the card's
+    /// title bar keeps its height.
+    fn look_rename_box(input: Entity<TextInput>, problem: Option<NameError>) -> AnyElement {
+        div()
+            .debug_selector(|| "ql-rename-box".to_owned())
+            // Tab and Shift+Tab here go to the next and previous item, as in a row's box.
+            .key_context("RenameBox")
+            // Presses stay in the box: the header's own handlers would take them.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .h(theme::s_24())
+            .px(theme::s_4())
+            .flex()
+            .items_center()
+            .rounded(theme::r_4())
+            .bg(theme::surface())
+            .border_1()
+            .border_color(if problem.is_some() {
+                theme::danger()
+            } else {
+                theme::signal_line()
+            })
+            // Screen readers name the box "Rename".
+            .when(crate::a11y::active(), |d| {
+                d.child(crate::a11y::label_scope(t!("menu.rename").into_owned().into()))
+            })
+            .child(input)
+            .when(crate::a11y::active(), |d| {
+                d.child(crate::a11y::end_label_scope())
+            })
+            .into_any_element()
     }
 
     /// The details line under the name: kind, size and what matters for this kind (dimensions,
@@ -6705,7 +6852,9 @@ impl Explorer {
                         up,
                         index.is_some_and(|i| i > 0),
                         format!("{} (↑)", t!("preview.prev_item")),
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.look_step(false, cx)),
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.look_step(false, window, cx);
+                        }),
                     ))
                     .child(
                         div()
@@ -6730,7 +6879,9 @@ impl Explorer {
                             -up,
                             index.is_some_and(|i| i + 1 < total),
                             format!("{} (↓)", t!("preview.next_item")),
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.look_step(true, cx)),
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.look_step(true, window, cx);
+                            }),
                         ),
                     )),
             )
@@ -6808,10 +6959,10 @@ impl Explorer {
     }
 
     /// A footer hint was clicked: the same action its key runs.
-    fn look_hint(&mut self, hint: LookHint, window: &Window, cx: &mut Context<Self>) {
+    fn look_hint(&mut self, hint: LookHint, window: &mut Window, cx: &mut Context<Self>) {
         match hint {
-            LookHint::PrevItem => self.look_step(false, cx),
-            LookHint::NextItem => self.look_step(true, cx),
+            LookHint::PrevItem => self.look_step(false, window, cx),
+            LookHint::NextItem => self.look_step(true, window, cx),
             LookHint::Play => self.toggle_video_playback(cx),
             LookHint::SeekBack => {
                 self.seek_quick_look_video(-SEEK_STEP_MS, cx);
@@ -6831,14 +6982,19 @@ impl Explorer {
             LookHint::RotateLeft => {
                 self.rotate_look(false, window.scale_factor(), cx);
             }
-            LookHint::Open => self.look_open(cx),
-            LookHint::Close => self.close_quick_look(cx),
+            LookHint::Open => self.look_open(window, cx),
+            LookHint::Close => {
+                self.end_look_rename(window, cx);
+                self.close_quick_look(cx);
+            }
         }
     }
 
     /// Quick Look's Open: enter a folder, or open a file with its default app; either way Quick
     /// Look closes.
-    fn look_open(&mut self, cx: &mut Context<Self>) {
+    fn look_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An edit in the title ends here: the path about to open is the one on disk.
+        self.end_look_rename(window, cx);
         let Some((path, is_dir)) = self
             .preview
             .as_ref()
@@ -6856,7 +7012,9 @@ impl Explorer {
 
     /// Quick Look's previous / next buttons: the item before or after the cursor, as ↑ and ↓ do
     /// in a list.
-    fn look_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+    fn look_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Moving to another item leaves the box behind: the edit ends, uncommitted.
+        self.end_look_rename(window, cx);
         self.cancel_typeahead();
         let Some(cursor) = self.current_cursor() else {
             return;
@@ -7431,7 +7589,7 @@ fn hint_button(hint: LookHint, enabled: bool, cx: &mut Context<Explorer>) -> Any
             d.cursor_pointer()
                 .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.look_hint(hint, window, cx)
+                    this.look_hint(hint, window, cx);
                 }))
         })
         .when(!enabled, |d| d.text_color(theme::text_disabled()))
@@ -8503,7 +8661,7 @@ impl Explorer {
             open_button(
                 "ql-empty-open",
                 true,
-                cx.listener(|this, _: &ClickEvent, _, cx| this.look_open(cx)),
+                cx.listener(|this, _: &ClickEvent, window, cx| this.look_open(window, cx)),
             )
             .into_any_element()
         };
