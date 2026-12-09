@@ -467,6 +467,7 @@ Quick Look 的卡片在横屏/方形视频尺寸上报后也按画面比例收�
 
 | Hash | Message |
 |------|---------|
+| `61669d7` | fix(core): merged PDFs mirror their pages, whose matrix ran y-down |
 | `ba24e5f` | chore(task): archive 12-09-fix-pdf-merge-orientation |
 
 ### Testing
