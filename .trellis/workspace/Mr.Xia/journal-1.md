@@ -480,3 +480,26 @@ Quick Look 的卡片在横屏/方形视频尺寸上报后也按画面比例收�
 ### Status
 
 [OK] **Completed**
+
+
+## Session 18: Quick Look 图片与 PDF 旋转
+<!-- trellis-session: v=2 fp=ecfc18fdbc7a4905 -->
+
+**Date**: 2026-12-09
+**Task**: Quick Look 图片与 PDF 旋转
+**Package**: arke-core
+**Branch**: `feat/quick-look-rotate`
+
+### Summary
+
+空格预览中的图片和 PDF 可每次旋转 90 度（Ctrl+Shift++ / Ctrl+Shift+-），保留 Ctrl++/-/0 缩放；旋转仅改视图，PDF 翻页保持角度，底栏提供可点击的 ↻/↺ 提示。补上 PDF 自带 /Rotate 的文本角度换算。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `84f6afb` | feat(explorer): turn Quick Look PDFs and images a quarter turn |
+
+### Status
+
+[OK] **Completed**
