@@ -594,6 +594,10 @@ pub(crate) struct Settings {
     /// Arke's Quick Look (`external.rs`). Empty: off. Before 0.10 `space_quicklook` (see
     /// [`Settings::migrate_external_tools`]).
     pub(crate) external_preview: String,
+    /// Leaving the window for another app leaves Quick Look open, to close with Esc or Space.
+    /// On by default; off closes it on the way out, as before (`explorer.rs`'s window activation
+    /// observer).
+    pub(crate) keep_quick_look_on_blur: bool,
     /// "Open in Terminal" program: a command line with `{dir}` (`external.rs`). Empty: the
     /// shell's default — Windows Terminal, then PowerShell.
     pub(crate) terminal_program: String,
@@ -866,6 +870,7 @@ impl Default for Settings {
             density: Density::default(),
             preview_pane: false,
             external_preview: String::new(),
+            keep_quick_look_on_blur: true,
             terminal_program: String::new(),
             global_search: false,
             search_use_everything: true,
@@ -2167,6 +2172,26 @@ mod tests {
         );
         std::fs::write(&path, br#"{"pinned":[]}"#).unwrap();
         assert_eq!(load(&path).unwrap().video_controls_pos, None);
+    }
+
+    /// Quick Look stays open when the window loses focus unless the user turns that off; a file
+    /// from before the key keeps the default, and `false` is written back and read back.
+    #[test]
+    fn quick_look_stays_open_on_blur_by_default() {
+        assert!(Settings::default().keep_quick_look_on_blur);
+        let empty = parse_settings(b"{}", Path::new("settings.json")).unwrap();
+        assert!(empty.keep_quick_look_on_blur);
+        let off = Settings {
+            keep_quick_look_on_blur: false,
+            ..Settings::default()
+        };
+        let bytes = serde_json::to_vec(&off).unwrap();
+        let back = parse_settings(&bytes, Path::new("settings.json")).unwrap();
+        assert!(!back.keep_quick_look_on_blur);
+        assert_eq!(
+            serde_json::to_value(&back).unwrap()["keep_quick_look_on_blur"],
+            false
+        );
     }
 
     /// Changed shortcuts are written to the file and read back; files from before have none.

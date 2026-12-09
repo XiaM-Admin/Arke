@@ -3100,6 +3100,22 @@ settings.external_preview_desc:
   es: 'O una canalización: pipe:\\.\pipe\name mensaje {file} || comando de inicio'
   pt-BR: 'Ou um pipe: pipe:\\.\pipe\name mensagem {file} || comando para iniciar'
   ja: 'またはパイプ：pipe:\\.\pipe\name メッセージ {file} || 起動コマンド'
+settings.keep_quick_look_on_blur:
+  en: Keep quick look open when the window loses focus
+  zh-TW: 視窗失去焦點時保留快速預覽
+  zh-CN: 窗口失去焦点时保留快速预览
+  de: Schnellansicht beim Fokusverlust offen lassen
+  es: Mantener la vista rápida abierta al perder el foco
+  pt-BR: Manter a visualização rápida aberta ao perder o foco
+  ja: ウィンドウがフォーカスを失ってもクイック表示を開いたままにする
+settings.keep_quick_look_on_blur_desc:
+  en: "Switching to another app leaves the preview open; close it with Esc or Space"
+  zh-TW: "切換到其他視窗後預覽仍保持開啟；按 Esc 或空白鍵關閉"
+  zh-CN: "切换到其他窗口后预览仍保持打开；按 Esc 或空格键关闭"
+  de: "Beim Wechsel zu einer anderen App bleibt die Vorschau offen; schließen mit Esc oder Leertaste"
+  es: "Al cambiar a otra aplicación, la vista previa sigue abierta; ciérrala con Esc o Espacio"
+  pt-BR: "Ao mudar para outro aplicativo, a prévia continua aberta; feche com Esc ou Espaço"
+  ja: "別のアプリに切り替えてもプレビューは開いたままです。Esc またはスペース キーで閉じます"
 settings.terminal_program:
   en: Terminal program
   zh-TW: 終端機程式

@@ -7265,11 +7265,24 @@ fn quick_look_owns_the_wheel_and_closes_for_good(cx: &mut TestAppContext) {
         "click reopened Quick Look"
     );
 
-    // So does switching to another window.
+    // So does switching to another window — unless Quick Look is to stay when the window loses
+    // focus, which is the default; turned off in Settings, it closes on the way out again.
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     cx.simulate_keystrokes("space");
     assert!(view.update(cx, |v, _| v.quick_look));
+    cx.deactivate_window();
+    assert!(
+        view.update(cx, |v, _| v.quick_look),
+        "Quick Look stays open when the window loses focus"
+    );
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|st| st.keep_quick_look_on_blur = false, cx);
+        });
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
     cx.deactivate_window();
     assert!(!view.update(cx, |v, _| v.quick_look));
 }

@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/arke-app/backend/settings-json.md", "reason": "Adding a Settings bool field: serde defaults, round-trip and locale tests"}
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "arke-app backend guideline index and pre-development checklist"}

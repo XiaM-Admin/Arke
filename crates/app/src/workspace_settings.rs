@@ -2267,8 +2267,9 @@ const PREVIEW_PLACEHOLDER: &str = "program.exe {file}";
 /// And for the "Open in Terminal" program.
 const TERMINAL_PLACEHOLDER: &str = "program.exe {dir}";
 
-/// The preview pane switch, and under it the external preview program for Space: a line of the
-/// same card, so the field doesn't squeeze the description beside the switch.
+/// The preview pane switch, and under it the external preview program for Space and whether Quick
+/// Look stays open when the window loses focus: lines of the same card, so the field doesn't
+/// squeeze the description beside the switch.
 fn preview_card(s: &crate::settings::Settings, input: (&Entity<TextInput>, bool)) -> AnyElement {
     div()
         .flex()
@@ -2285,6 +2286,13 @@ fn preview_card(s: &crate::settings::Settings, input: (&Entity<TextInput>, bool)
             t!("settings.external_preview"),
             Some(t!("settings.external_preview_desc")),
             command_field(input),
+        ))
+        .child(sub_row_with(
+            t!("settings.keep_quick_look_on_blur"),
+            Some(t!("settings.keep_quick_look_on_blur_desc")),
+            switch("keep-quick-look-on-blur", s.keep_quick_look_on_blur, |st| {
+                st.keep_quick_look_on_blur = !st.keep_quick_look_on_blur;
+            }),
         ))
         .into_any_element()
 }

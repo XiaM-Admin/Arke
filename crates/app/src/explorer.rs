@@ -1387,13 +1387,18 @@ impl Explorer {
                 },
             ),
             cx.on_focus(&input_focus, window, |this, _, _| this.cancel_typeahead()),
-            // Quick Look is a transient overlay: switching to another window closes it, so it's
-            // never found still open (and taking over clicks) on return. A video that's playing
-            // goes on playing in the background, and its Quick Look stays for it.
+            // Quick Look closes on the way out unless the user asked it to stay
+            // (`keep_quick_look_on_blur`, on by default): switching to another window leaves it
+            // open, over the list, until Esc or Space closes it. A video that's playing goes on
+            // playing in the background, and its Quick Look stays for it either way.
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active()
                     && !this.quick_look_is_playing_video()
                     && !this.video_subtitle_picker_active()
+                    && !SettingsStore::global(cx)
+                        .read(cx)
+                        .settings
+                        .keep_quick_look_on_blur
                 {
                     this.close_quick_look(cx);
                 }

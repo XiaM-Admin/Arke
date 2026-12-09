@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/arke-app/backend/settings-json.md", "reason": "Check settings field contract, defaults and tests required"}
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "Check package guideline index and quality gate"}
