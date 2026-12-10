@@ -375,6 +375,8 @@ fn m_toggles_the_mute_the_next_video_inherits(cx: &mut TestAppContext) {
 /// list's cursor.
 #[gpui::test]
 fn arrow_keys_seek_within_the_video(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_rate(1.0);
     let (view, cx, shell) = playing_with_typeahead_decoys(cx);
     shell.send_video(VideoEvent::Ready(meta(12_000)));
     wait_until(cx, &view, "playing", |v| {
@@ -389,11 +391,12 @@ fn arrow_keys_seek_within_the_video(cx: &mut TestAppContext) {
         video_position(v) == Some(5_000)
     });
 
-    cx.simulate_keystrokes("right");
-    cx.simulate_keystrokes("right");
-    cx.simulate_keystrokes("left");
-    cx.simulate_keystrokes("left");
-    cx.simulate_keystrokes("left");
+    // Distinct taps, each past the keyboard sample window: every one is sent at once.
+    for key in ["right", "right", "left", "left", "left"] {
+        cx.simulate_keystrokes(key);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+    }
     assert_eq!(
         shell.video_commands_after_start(),
         [
@@ -411,6 +414,131 @@ fn arrow_keys_seek_within_the_video(cx: &mut TestAppContext) {
         "the list did not move"
     );
     assert!(view.update(cx, |v, _| v.quick_look));
+}
+
+/// A burst of arrows is one picture stream: the first is sent, the rest only move the time, and
+/// the last target goes out through the trailing send. Holding a key is this burst repeated.
+#[gpui::test]
+fn rapid_arrow_seeks_coalesce_into_the_last_target(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_rate(1.0);
+    let (view, cx, shell) = playing_with_typeahead_decoys(cx);
+    shell.send_video(VideoEvent::Ready(meta(12_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    shell.send_video(VideoEvent::State {
+        playing: true,
+        ended: false,
+        position_ms: 5_000,
+    });
+    wait_until(cx, &view, "where it is", |v| {
+        video_position(v) == Some(5_000)
+    });
+    shell.clear_video_commands();
+
+    // One tap goes out at once; the four that follow it in the same burst only move the bar.
+    cx.simulate_keystrokes("right");
+    for _ in 0..4 {
+        cx.simulate_keystrokes("left");
+    }
+    cx.run_until_parked();
+    assert_eq!(
+        shell.video_commands_after_start(),
+        [VideoCommand::Seek(10_000)],
+        "only the first target of the burst reached the player"
+    );
+    assert_eq!(
+        view.update(cx, |v, _| video_position(v)),
+        Some(0),
+        "the bar followed every step"
+    );
+    assert_eq!(
+        view.update(cx, |v, _| v.video_key_seek_pending.get()),
+        Some(0),
+        "the last step waits for the trailing send"
+    );
+
+    // The key stream stopped: the last target goes out once, not once per tap.
+    cx.executor().advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    assert_eq!(
+        shell.video_commands_after_start(),
+        [VideoCommand::Seek(10_000), VideoCommand::Seek(0)],
+        "the trailing send lands the last step"
+    );
+    assert!(
+        view.update(cx, |v, _| v.video_key_seek_pending.get())
+            .is_none(),
+        "nothing is left to send"
+    );
+}
+
+/// A seek in flight owns the bar's time: the player's reports still carry the spot it was at
+/// before the seek. A picture at the asked spot ends the wait.
+#[gpui::test]
+fn the_bar_keeps_the_asked_spot_until_its_picture_lands(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_rate(1.0);
+    let (view, cx, shell) = playing_with_typeahead_decoys(cx);
+    shell.send_video(VideoEvent::Ready(meta(12_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    shell.send_video(VideoEvent::State {
+        playing: true,
+        ended: false,
+        position_ms: 5_000,
+    });
+    wait_until(cx, &view, "where it is", |v| {
+        video_position(v) == Some(5_000)
+    });
+
+    cx.simulate_keystrokes("left");
+    cx.run_until_parked();
+    assert_eq!(
+        shell.video_commands_after_start(),
+        [VideoCommand::Seek(0)],
+        "the first press is sent at once"
+    );
+    assert_eq!(view.update(cx, |v, _| video_position(v)), Some(0));
+
+    // The player's next report is still the pre-seek spot: it must not pull the bar back.
+    shell.send_video(VideoEvent::State {
+        playing: true,
+        ended: false,
+        position_ms: 5_000,
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        view.update(cx, |v, _| video_position(v)),
+        Some(0),
+        "the sampled old spot did not move the bar"
+    );
+
+    // A picture from before the seek replace the pixels, but not the time.
+    shell.send_video(VideoEvent::Frame {
+        image: crate::media::bgra_to_render_image(4, 2, vec![0x40; 32]).expect("a frame"),
+        position_ms: 5_000,
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        view.update(cx, |v, _| video_position(v)),
+        Some(0),
+        "an old picture replaces the pixels, not the time"
+    );
+
+    // The picture at the asked spot ends the wait.
+    shell.send_video(VideoEvent::Frame {
+        image: crate::media::bgra_to_render_image(4, 2, vec![0x40; 32]).expect("a frame"),
+        position_ms: 0,
+    });
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| video_position(v)), Some(0));
+    assert!(
+        view.update(cx, |v, _| v.video_seek_ask.get()).is_none(),
+        "the ask is over"
+    );
 }
 
 /// The footer's hints play, pause and seek: each click does what its key does, and the list stays

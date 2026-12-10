@@ -1169,6 +1169,21 @@ pub(crate) struct Explorer {
     /// until a frame lands on it (or [`preview::SEEK_SETTLE`] passes), so seeks never queue up on
     /// a slow decoder.
     pub(crate) video_seek_sample: std::rc::Rc<std::cell::Cell<Option<u64>>>,
+    /// The spot the bar (and a repeated arrow key) was last asked to show, and when. The
+    /// player's reports carry the sampled position, which lags a seek in flight; this keeps the
+    /// bar on the ask until a picture lands there (or [`preview::SEEK_TARGET_HOLD`] passes).
+    pub(crate) video_seek_ask: std::rc::Rc<std::cell::Cell<Option<(u64, std::time::Instant)>>>,
+    /// A repeated arrow's newest target, not sent yet: only the last one matters.
+    pub(crate) video_key_seek_pending: std::rc::Rc<std::cell::Cell<Option<u64>>>,
+    /// The last arrow seek still inside its sample window (its target, and when it went out).
+    pub(crate) video_key_seek_inflight:
+        std::rc::Rc<std::cell::Cell<Option<(u64, std::time::Instant)>>>,
+    /// When the last arrow seek was sent. The minimum interval is paced by this, not by a
+    /// picture landing: a fast backward seek can land between two key repeats, and letting that
+    /// reopen the gate would put the command rate back at the keyboard's.
+    pub(crate) video_key_seek_at: std::rc::Rc<std::cell::Cell<Option<std::time::Instant>>>,
+    /// The trailing send for a repeated arrow's last target; replaced by each coalesced press.
+    pub(crate) video_key_seek_flush: Option<Task<()>>,
     /// The volume bar is dragged.
     pub(crate) video_volume_drag: std::rc::Rc<std::cell::Cell<bool>>,
     /// Quick Look's card mode: the normal card, the theater card (the window) or fullscreen.
@@ -1595,6 +1610,11 @@ impl Explorer {
             video_seek_target: std::rc::Rc::default(),
             video_seek_sent: std::rc::Rc::default(),
             video_seek_sample: std::rc::Rc::default(),
+            video_seek_ask: std::rc::Rc::default(),
+            video_key_seek_pending: std::rc::Rc::default(),
+            video_key_seek_inflight: std::rc::Rc::default(),
+            video_key_seek_at: std::rc::Rc::default(),
+            video_key_seek_flush: None,
             video_volume_drag: std::rc::Rc::default(),
             look_mode: preview::LookMode::default(),
             look_exit_pending: false,

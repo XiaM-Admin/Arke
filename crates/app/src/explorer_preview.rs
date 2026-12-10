@@ -764,6 +764,16 @@ pub(super) const SEEK_SETTLE: Duration = Duration::from_millis(400);
 /// How far from its target a picture may land and still count as the sampled seek's (engines seek
 /// to a keyframe and decode forward, so it is close, rarely exact).
 const SEEK_LANDED_MS: u64 = 1_200;
+/// The shortest time between the seeks a held arrow key sends. A backward seek decodes from the
+/// previous keyframe, so at the keyboard's repeat rate the engine would still be busy with one
+/// target when the next arrived; one per this interval keeps a picture between commands.
+const KEY_SEEK_INTERVAL: Duration = Duration::from_millis(150);
+/// The newest coalesced arrow target is sent this long after the key stream stops, so the last
+/// step is not lost.
+const KEY_SEEK_TRAIL: Duration = Duration::from_millis(200);
+/// How long the bar may hold the spot it asked for while the engine has not shown it yet. The
+/// player's sampled position lags a seek in flight; past this, its reports win again.
+pub(super) const SEEK_TARGET_HOLD: Duration = Duration::from_millis(2_000);
 
 /// The page a turn leads to, or `None` at the ends (and for single pages).
 pub(crate) const fn turned(page: u32, pages: u32, turn: PageTurn) -> Option<u32> {
@@ -2018,6 +2028,11 @@ impl Explorer {
         self.video_seek_target.set(None);
         self.video_seek_sent.set(None);
         self.video_seek_sample.set(None);
+        self.video_seek_ask.set(None);
+        self.video_key_seek_pending.set(None);
+        self.video_key_seek_inflight.set(None);
+        self.video_key_seek_at.set(None);
+        self.video_key_seek_flush = None;
         self.video_volume_drag.set(false);
         // A click still waiting to become a play/pause goes with the video.
         self.video_click = None;
@@ -2249,6 +2264,13 @@ impl Explorer {
                 ended,
                 position_ms,
             } => {
+                let holding = self
+                    .video_seek_ask
+                    .get()
+                    .is_some_and(|(_, at)| at.elapsed() < SEEK_TARGET_HOLD);
+                if self.video_seek_ask.get().is_some() && !holding {
+                    self.video_seek_ask.set(None);
+                }
                 if let Some(view) = self.video_view(&path) {
                     view.state = if ended {
                         VideoUiState::Ended
@@ -2257,7 +2279,7 @@ impl Explorer {
                     } else {
                         VideoUiState::Paused
                     };
-                    if !scrubbing {
+                    if !scrubbing && !holding {
                         view.position_ms = position_ms;
                     }
                 }
@@ -2276,8 +2298,30 @@ impl Explorer {
                 {
                     self.video_seek_sample.set(None);
                 }
+                // The spot the bar asked for is the truth until its own picture lands; the
+                // player's sampled position can still be the pre-seek one.
+                let ask = self
+                    .video_seek_ask
+                    .get()
+                    .filter(|(_, at)| at.elapsed() < SEEK_TARGET_HOLD);
+                if self.video_seek_ask.get().is_some() && ask.is_none() {
+                    self.video_seek_ask.set(None);
+                }
+                let landed =
+                    ask.is_some_and(|(target, _)| position_ms.abs_diff(target) <= SEEK_LANDED_MS);
+                if landed {
+                    self.video_seek_ask.set(None);
+                }
+                if let Some((target, _)) = self.video_key_seek_inflight.get()
+                    && position_ms.abs_diff(target) <= SEEK_LANDED_MS
+                {
+                    self.video_key_seek_inflight.set(None);
+                    if self.video_key_seek_pending.get() == Some(target) {
+                        self.video_key_seek_pending.set(None);
+                    }
+                }
                 let old = if let Some(view) = self.video_view(&path) {
-                    if !scrubbing {
+                    if !scrubbing && (ask.is_none() || landed) {
                         view.position_ms = position_ms;
                     }
                     if view.state == VideoUiState::Starting {
@@ -2492,10 +2536,15 @@ impl Explorer {
         };
         let end = view.meta.map_or(u64::MAX, |meta| meta.duration_ms);
         let position_ms = position_ms.min(end);
+        let ended = view.state == VideoUiState::Ended;
         view.position_ms = position_ms;
-        if view.state == VideoUiState::Ended {
+        if ended {
             view.state = VideoUiState::Paused;
         }
+        // The bar and the picture were asked for this spot; the player's reports may still say
+        // where it was before the seek, so keep the ask until a picture lands there.
+        self.video_seek_ask
+            .set(Some((position_ms, std::time::Instant::now())));
         // A seek that lands is the end of a drag's sampled ones: the next drag starts unsampled.
         self.video_seek_sent.set(None);
         self.video_seek_sample.set(None);
@@ -2552,14 +2601,78 @@ impl Explorer {
             return false;
         };
         let by = delta_ms.unsigned_abs();
+        let end = view.meta.map_or(u64::MAX, |meta| meta.duration_ms);
         let target = if delta_ms < 0 {
             view.position_ms.saturating_sub(by)
         } else {
-            let end = view.meta.map_or(u64::MAX, |meta| meta.duration_ms);
             view.position_ms.saturating_add(by).min(end)
-        };
-        self.seek_video_to(target, cx);
+        }
+        .min(end);
+        let ended = view.state == VideoUiState::Ended;
+        view.position_ms = target;
+        if ended {
+            view.state = VideoUiState::Paused;
+        }
+        let now = std::time::Instant::now();
+        // One seek per interval, whatever the pictures do in between: a fast backward seek can
+        // land between two key repeats, and reopening the gate on its frame would put the
+        // command rate back at the keyboard's.
+        let busy = self
+            .video_key_seek_at
+            .get()
+            .is_some_and(|at| now.duration_since(at) < KEY_SEEK_INTERVAL);
+        if busy {
+            self.video_seek_ask.set(Some((target, now)));
+            self.video_key_seek_pending.set(Some(target));
+            self.schedule_video_key_seek_flush(cx);
+        } else {
+            self.video_key_seek_pending.set(None);
+            self.video_key_seek_flush = None;
+            self.seek_video_to(target, cx);
+            self.video_key_seek_at.set(Some(now));
+            self.video_key_seek_inflight.set(Some((target, now)));
+        }
+        self.touch_controls(cx);
+        cx.notify();
         true
+    }
+
+    /// Sends the newest coalesced arrow target once the key stream has stopped, so a held key's
+    /// last step is not lost.
+    fn schedule_video_key_seek_flush(&mut self, cx: &mut Context<Self>) {
+        self.video_key_seek_flush = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(KEY_SEEK_TRAIL).await;
+            let _ = this.update(cx, super::Explorer::flush_video_key_seek);
+        }));
+    }
+
+    fn flush_video_key_seek(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.video_key_seek_pending.take() else {
+            return;
+        };
+        if self.video_seek_drag.get() || !self.quick_look || self.video_session.is_none() {
+            self.video_seek_ask.set(None);
+            self.video_key_seek_inflight.set(None);
+            return;
+        }
+        let Some(view) = self.current_video_mut() else {
+            self.video_seek_ask.set(None);
+            self.video_key_seek_inflight.set(None);
+            return;
+        };
+        let end = view.meta.map_or(u64::MAX, |meta| meta.duration_ms);
+        let target = target.min(end);
+        let ended = view.state == VideoUiState::Ended;
+        view.position_ms = target;
+        if ended {
+            view.state = VideoUiState::Paused;
+        }
+        self.seek_video_to(target, cx);
+        let now = std::time::Instant::now();
+        self.video_key_seek_at.set(Some(now));
+        self.video_key_seek_inflight.set(Some((target, now)));
+        self.touch_controls(cx);
+        cx.notify();
     }
 
     /// The volume slider: kept for the next video too, and applied to the one playing.
@@ -3024,6 +3137,11 @@ impl Explorer {
         if self.video_seek_drag.get() {
             return;
         }
+        // A release supersedes a held arrow's pending sample.
+        self.video_key_seek_pending.set(None);
+        self.video_key_seek_inflight.set(None);
+        self.video_key_seek_at.set(None);
+        self.video_key_seek_flush = None;
         self.video_seek_sent.set(None);
         self.video_seek_sample.set(None);
         if let Some(position_ms) = self.video_seek_target.take() {
