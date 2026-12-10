@@ -639,6 +639,8 @@ pub(crate) struct ControlsState {
     pub(crate) shown: Shown,
     /// The pointer is over the card.
     hovered: bool,
+    /// The pointer is over the floating bar (or the volume panel it holds).
+    bar_hovered: bool,
     /// The countdown to hiding; replaced by every leave, key and slider release.
     hide_task: Option<gpui::Task<()>>,
     /// The fade out itself.
@@ -723,6 +725,8 @@ struct VideoMenuRow {
     label: SharedString,
     selector: String,
     checked: bool,
+    /// Keys that run the same action, shown right-aligned in the row.
+    hint: Option<&'static [&'static str]>,
 }
 
 /// A hairline between the video menu's sections.
@@ -735,16 +739,60 @@ fn menu_separator() -> AnyElement {
         .into_any_element()
 }
 
-/// A section title in the video menu ("Audio", "Subtitles").
-fn menu_heading(text: String) -> AnyElement {
+/// A section title in the video menu ("Audio", "Subtitles"), with the keys that run its actions
+/// right-aligned when it has any.
+fn menu_heading(
+    text: String,
+    keys: &'static [&'static str],
+    selector: Option<&'static str>,
+) -> AnyElement {
     div()
         .px(theme::s_8() + theme::s_8())
         .pt(theme::s_4())
         .pb(theme::s_2())
+        .flex()
+        .items_center()
+        .gap(theme::s_8())
         .text_size(theme::fs_12())
         .text_color(theme::text_muted())
-        .truncate()
-        .child(text)
+        .child(div().flex_1().min_w_0().truncate().child(text))
+        .when(!keys.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_4())
+                    .when_some(selector, |d, selector| {
+                        d.debug_selector(move || selector.to_owned())
+                    })
+                    .children(keys.iter().copied().map(key_cap)),
+            )
+        })
+        .into_any_element()
+}
+
+/// The static line under the speed presets: the frame-step keys, with no row to select.
+fn video_frame_step_hint() -> AnyElement {
+    div()
+        .debug_selector(|| "ql-video-frame-step".into())
+        .flex()
+        .items_center()
+        .gap(theme::s_8())
+        .mx(theme::s_4())
+        .px(theme::s_8())
+        .pb(theme::s_6())
+        .text_size(theme::fs_12())
+        .text_color(theme::text_muted())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(t!("preview.video_frame_step").into_owned()),
+        )
+        .child(key_cap("."))
+        .child(key_cap(","))
         .into_any_element()
 }
 
@@ -769,6 +817,9 @@ fn format_rate(rate: f64) -> String {
 
 /// How long the controls stay after the pointer leaves the card, a key or a slider release.
 const CONTROLS_LINGER: Duration = Duration::from_millis(1500);
+/// How long the floating controls stay while the pointer rests on the picture. The bar covers the
+/// subtitles, so watching without moving the pointer must not keep it forever; movement resets it.
+const CONTROLS_IDLE: Duration = Duration::from_millis(2500);
 /// How long the pointer rests on the speaker before the volume panel opens.
 const VOLUME_OPEN_DELAY: Duration = Duration::from_millis(120);
 /// How long the pointer may be away from the speaker and the panel before it closes.
@@ -796,6 +847,9 @@ const KEY_SEEK_TRAIL: Duration = Duration::from_millis(200);
 /// How long the bar may hold the spot it asked for while the engine has not shown it yet. The
 /// player's sampled position lags a seek in flight; past this, its reports win again.
 pub(super) const SEEK_TARGET_HOLD: Duration = Duration::from_millis(2_000);
+/// How long the window must hold its size before a grown stage re-opens the video. A resize drag
+/// changes the viewport every frame; re-opening on each change would restart playback per pixel.
+const VIDEO_RESIZE_SETTLE: Duration = Duration::from_millis(320);
 
 /// The page a turn leads to, or `None` at the ends (and for single pages).
 pub(crate) const fn turned(page: u32, pages: u32, turn: PageTurn) -> Option<u32> {
@@ -2006,11 +2060,31 @@ impl Explorer {
         cx.notify();
     }
 
+    /// The viewport changed while a video may be open: wait until the size stops changing, then
+    /// re-open once for the settled stage. Every call replaces the previous timer, so a resize drag
+    /// never restarts playback per pixel; mode changes call [`Self::refresh_video_frame_size`]
+    /// directly and cancel this timer instead.
+    pub(super) fn schedule_video_frame_size_refresh(&mut self, cx: &mut Context<Self>) {
+        self.video_resize_task = None;
+        if self.video_session.is_none() {
+            return;
+        }
+        self.video_resize_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(VIDEO_RESIZE_SETTLE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.video_resize_task = None;
+                this.refresh_video_frame_size(cx);
+            });
+        }));
+    }
+
     /// The stage changed size and now needs more pixels than the open box decodes: open the same
     /// file again with the new box, at the picture the user was watching, with pause and track
     /// choices preserved. Any growth re-opens (an upscaled picture is never kept); a smaller
     /// stage waits for the next open instead of paying a re-open on every shrink.
     pub(super) fn refresh_video_frame_size(&mut self, cx: &mut Context<Self>) {
+        // A mode change or the settle timer lands here: either way no older resize is pending.
+        self.video_resize_task = None;
         let Some(session) = self.video_session.as_ref() else {
             return;
         };
@@ -2042,13 +2116,20 @@ impl Explorer {
         log::info!(
             "video: the stage grew to {want_w}x{want_h}; opening the picture again at {resume:?} ms"
         );
+        // A resize re-opens the same picture; a click still waiting to become play/pause belongs to
+        // that picture, not to the player instance being replaced. `stop_video_session` drops it,
+        // so carry it across the swap.
+        let pending_click = self.video_click.take();
         self.stop_video_session(cx);
+        self.video_click = pending_click;
         self.start_video_session(path, resume, Some(carry), cx);
     }
 
     /// Stops playback at once (Close silences the audio) and lets the player go. Does nothing when
     /// none is running.
     fn stop_video_session(&mut self, cx: &mut Context<Self>) {
+        // No re-open may outlive the session it was waiting for.
+        self.video_resize_task = None;
         self.remember_video_stop(cx);
         // A drag can end without its release when Quick Look closes; the next video starts clean.
         self.video_seek_drag.set(false);
@@ -2104,8 +2185,12 @@ impl Explorer {
             return None;
         }
         let preview = self.preview.as_ref()?;
-        // Only a video the preview can show: one that failed to play fell back to its icon.
-        if !matches!(
+        // Only a video the preview can show: one that failed to play keeps its body for the
+        // notice, but must never start another player (a reopen would retry it forever).
+        if matches!(
+            &preview.body,
+            PreviewBody::Video(view) if view.state == VideoUiState::Unsupported
+        ) || !matches!(
             preview.body,
             PreviewBody::Loading(_) | PreviewBody::Video(_)
         ) {
@@ -2534,20 +2619,16 @@ impl Explorer {
             }
     }
 
-    /// Playback stopped for good: the picture stays under a notice that the format can't be played
-    /// here, or, with no picture at all, the item falls back to its icon and details.
+    /// Playback stopped for good: the video keeps its body (and its last picture, if any) under a
+    /// notice that the format can't be played here. A failure before the poster/first frame still
+    /// becomes a video view, so the item never falls back to a bare icon with no explanation.
     fn video_failed(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.stop_video_session(cx);
-        let Some(preview) = self.preview.as_mut().filter(|p| p.path == path) else {
-            return;
-        };
-        let PreviewBody::Video(view) = &mut preview.body else {
+        let Some(view) = self.video_view(path) else {
             return;
         };
         view.state = VideoUiState::Unsupported;
-        if view.image().is_none() {
-            preview.body = PreviewBody::Nothing;
-        }
+        view.track_error = None;
         cx.notify();
     }
 
@@ -2942,6 +3023,8 @@ impl Explorer {
         self.video_controls.volume.open = false;
         if !crate::motion::enabled() {
             self.video_controls.volume.closing = false;
+            // The panel kept the bar alive; now the pointer (wherever it is) decides again.
+            self.restart_idle_countdown(cx);
             cx.notify();
             return;
         }
@@ -2952,6 +3035,7 @@ impl Explorer {
             let _ = this.update(cx, |this, cx| {
                 if this.video_controls.volume.closing {
                     this.video_controls.volume.closing = false;
+                    this.restart_idle_countdown(cx);
                     cx.notify();
                 }
             });
@@ -3206,7 +3290,9 @@ impl Explorer {
                 }
             });
         });
-        if !self.video_controls.hovered {
+        if self.video_controls.hovered {
+            self.restart_idle_countdown(cx);
+        } else {
             self.start_hide_countdown(cx);
         }
         cx.notify();
@@ -3334,6 +3420,32 @@ impl Explorer {
     #[cfg(test)]
     pub(crate) fn refresh_video_frame_size_for_test(&mut self, cx: &mut Context<Self>) {
         self.refresh_video_frame_size(cx);
+    }
+
+    /// A viewport change in a test: schedule the settle timer the way `before_render` does.
+    #[cfg(test)]
+    pub(crate) fn schedule_video_resize_for_test(&mut self, cx: &mut Context<Self>) {
+        self.schedule_video_frame_size_refresh(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn video_frame_size_for_test(&self) -> (u32, u32) {
+        self.video_frame_size()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn video_resize_pending_for_test(&self) -> bool {
+        self.video_resize_task.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn video_open_box_for_test(&self) -> Option<(u32, u32)> {
+        self.video_session.as_ref().map(|session| session.open_box)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn video_click_pending_for_test(&self) -> bool {
+        self.video_click.is_some()
     }
 
     #[cfg(test)]
@@ -6232,7 +6344,10 @@ impl Explorer {
             .id("ql-video")
             .debug_selector(|| "ql-video".into())
             .relative()
-            .size_full();
+            .size_full()
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                this.video_pointer_moved(cx);
+            }));
         if view.state == VideoUiState::Unsupported {
             // Over a video that can't be played there's nothing to control: the picture stays
             // with the notice on it.
@@ -6587,22 +6702,35 @@ impl Explorer {
             .enumerate()
             .map(|(ix, row)| {
                 let heading = if ix == VIDEO_MENU_TOGGLES {
-                    Some(t!("preview.video_speed").into_owned())
+                    Some((
+                        t!("preview.video_speed").into_owned(),
+                        &["[", "]"][..],
+                        Some("ql-video-speed-keys"),
+                    ))
                 } else if ix == VIDEO_MENU_TOGGLES + VIDEO_RATE_PRESETS.len()
                     && !tracks.audio.is_empty()
                 {
-                    Some(t!("preview.video_audio_track").into_owned())
+                    Some((t!("preview.video_audio_track").into_owned(), &[][..], None))
                 } else if ix == VIDEO_MENU_TOGGLES + VIDEO_RATE_PRESETS.len() + tracks.audio.len() {
-                    Some(t!("preview.video_subtitle_track").into_owned())
+                    Some((
+                        t!("preview.video_subtitle_track").into_owned(),
+                        &[][..],
+                        None,
+                    ))
                 } else {
                     None
                 };
                 div()
                     .flex_none()
-                    .when_some(heading, |d, heading| {
-                        d.child(menu_separator()).child(menu_heading(heading))
+                    .when_some(heading, |d, (text, keys, selector)| {
+                        d.child(menu_separator())
+                            .child(menu_heading(text, keys, selector))
                     })
                     .child(self.video_menu_row(ix, row, cx))
+                    // The frame-step keys under the speed presets; a static line, not a row.
+                    .when(ix == VIDEO_MENU_TOGGLES + VIDEO_RATE_PRESETS.len() - 1, |d| {
+                        d.child(video_frame_step_hint())
+                    })
                     .into_any_element()
             })
             .collect();
@@ -6647,12 +6775,14 @@ impl Explorer {
                 label: t!("preview.video_loop").into_owned().into(),
                 selector: "ql-video-loop".into(),
                 checked: self.video_loop,
+                hint: Some(&["L"]),
             },
             VideoMenuRow {
                 action: VideoMenuAction::AutoNext(!self.video_autoplay_next),
                 label: t!("preview.video_autoplay_next").into_owned().into(),
                 selector: "ql-video-auto-next".into(),
                 checked: self.video_autoplay_next,
+                hint: None,
             },
         ];
         rows.extend(VIDEO_RATE_PRESETS.into_iter().map(|preset| VideoMenuRow {
@@ -6660,30 +6790,35 @@ impl Explorer {
             label: format_rate(preset).into(),
             selector: format!("ql-video-rate-{}", format_speed(preset)),
             checked: (rate - preset).abs() < RATE_EPS,
+            hint: None,
         }));
         rows.extend(tracks.audio.iter().map(|track| VideoMenuRow {
             action: VideoMenuAction::Audio(track.id),
             label: track.name.clone().into(),
             selector: format!("ql-video-audio-{}", track.id),
             checked: track.selected,
+            hint: None,
         }));
         rows.extend(tracks.subtitles.iter().map(|track| VideoMenuRow {
             action: VideoMenuAction::Subtitle(Some(track.id)),
             label: track.name.clone().into(),
             selector: format!("ql-video-subtitle-{}", track.id),
             checked: track.selected,
+            hint: None,
         }));
         rows.push(VideoMenuRow {
             action: VideoMenuAction::Subtitle(None),
             label: t!("preview.video_subtitle_off").into_owned().into(),
             selector: "ql-video-subtitle-off".into(),
             checked: tracks.selected_subtitle().is_none(),
+            hint: None,
         });
         rows.push(VideoMenuRow {
             action: VideoMenuAction::LoadSubtitle,
             label: t!("preview.video_subtitle_load").into_owned().into(),
             selector: "ql-video-subtitle-load".into(),
             checked: false,
+            hint: None,
         });
         rows
     }
@@ -6741,7 +6876,9 @@ impl Explorer {
             label,
             selector,
             checked,
+            hint,
         } = row;
+        let keys_selector = format!("{selector}-keys");
         div()
             .id(("ql-video-menu-row", ix))
             .debug_selector(move || selector)
@@ -6783,36 +6920,88 @@ impl Explorer {
                     })),
             )
             .child(div().flex_1().min_w_0().truncate().child(label))
+            .when_some(hint, |d, keys| {
+                d.child(
+                    div()
+                        .debug_selector(move || keys_selector)
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(theme::s_4())
+                        .children(keys.iter().copied().map(key_cap)),
+                )
+            })
             .into_any_element()
     }
 
     // ───────────────────── Video controls: fading and dragging ─────────────────────
 
     /// The pointer came onto or left the card. Leaving starts the countdown; coming back ends it
-    /// and shows the controls at once, even from the middle of a fade.
+    /// and shows the controls at once, even from the middle of a fade. Resting still on the picture
+    /// does not keep them forever: the idle countdown starts now.
     fn controls_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
         self.video_controls.hovered = hovered;
         if hovered {
             self.show_controls_now(cx);
+            self.restart_idle_countdown(cx);
         } else {
             self.start_hide_countdown(cx);
         }
     }
 
-    /// Whether the controls have a reason to stay: a pause (the user likely wants them), a slider
-    /// or the bar itself being dragged, or the speed menu open.
+    /// The pointer moved over the picture. A hidden bar comes back at once; the idle countdown
+    /// starts again, so a moving pointer keeps the controls and a resting one lets them go.
+    fn video_pointer_moved(&mut self, cx: &mut Context<Self>) {
+        if self.video_controls_strip() {
+            return;
+        }
+        self.show_controls_now(cx);
+        self.restart_idle_countdown(cx);
+    }
+
+    /// The pointer came onto or left the floating bar. Over the bar (and its volume panel) the
+    /// controls stay; leaving it back onto the picture starts the idle countdown again.
+    fn controls_bar_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.video_controls.bar_hovered = hovered;
+        if hovered {
+            self.show_controls_now(cx);
+        } else if self.video_controls.hovered {
+            self.restart_idle_countdown(cx);
+        } else {
+            self.start_hide_countdown(cx);
+        }
+    }
+
+    /// A portrait card keeps its bar in the strip under the picture: it is always drawn and never
+    /// fades, so none of the timers below applies.
+    fn video_controls_strip(&self) -> bool {
+        self.preview
+            .as_ref()
+            .is_some_and(|preview| portrait_fit(&preview.body).is_some())
+    }
+
+    /// Whether the controls have a reason to stay: a pause, the start or the end (the user likely
+    /// wants them), a slider or the bar itself being dragged, the speed menu, or the volume panel
+    /// open/fading.
     fn controls_are_busy(&self) -> bool {
-        self.current_video_state() == Some(VideoUiState::Paused)
-            || self.video_seek_drag.get()
+        matches!(
+            self.current_video_state(),
+            Some(VideoUiState::Paused | VideoUiState::Starting | VideoUiState::Ended)
+        ) || self.video_seek_drag.get()
             || self.video_volume_drag.get()
             || self.video_controls.drag.is_some()
             || self.video_controls.menu.is_some()
+            || self.video_controls.volume.open
+            || self.video_controls.volume.closing
     }
 
     /// The pointer left the card: the controls go [`CONTROLS_LINGER`] from now, unless they have a
     /// reason to stay. A key or a slider release starts the same countdown.
     fn start_hide_countdown(&mut self, cx: &mut Context<Self>) {
-        if self.video_controls.hovered || self.controls_are_busy() {
+        if self.video_controls_strip()
+            || self.video_controls.bar_hovered
+            || self.controls_are_busy()
+        {
             return;
         }
         self.video_controls.hide_task = Some(cx.spawn(async move |this, cx| {
@@ -6821,10 +7010,29 @@ impl Explorer {
         }));
     }
 
+    /// The pointer is resting on the picture: the controls go [`CONTROLS_IDLE`] from now. Every
+    /// movement replaces this timer, so a still pointer lets them fade even while hovered.
+    fn restart_idle_countdown(&mut self, cx: &mut Context<Self>) {
+        self.video_controls.hide_task = None;
+        if self.video_controls_strip()
+            || self.video_controls.bar_hovered
+            || self.controls_are_busy()
+        {
+            return;
+        }
+        self.video_controls.hide_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CONTROLS_IDLE).await;
+            let _ = this.update(cx, Self::begin_hiding_controls);
+        }));
+    }
+
     /// The countdown ran out and nothing keeps the controls: they fade, or go at once when motion
     /// is off.
     fn begin_hiding_controls(&mut self, cx: &mut Context<Self>) {
-        if self.video_controls.hovered || self.controls_are_busy() {
+        if self.video_controls_strip()
+            || self.video_controls.bar_hovered
+            || self.controls_are_busy()
+        {
             return;
         }
         // The bar (and the volume panel over it) is about to go: nothing may wait on it.
@@ -6857,11 +7065,13 @@ impl Explorer {
         }
     }
 
-    /// A key or a slider release: the controls show, and if the pointer isn't on the card the
-    /// countdown starts again from now.
+    /// A key or a slider release: the controls show, and the countdown starts again from now — the
+    /// idle one while the pointer rests on the picture, the leave one while it is away.
     fn touch_controls(&mut self, cx: &mut Context<Self>) {
         self.show_controls_now(cx);
-        if !self.video_controls.hovered {
+        if self.video_controls.hovered {
+            self.restart_idle_countdown(cx);
+        } else {
             self.start_hide_countdown(cx);
         }
     }
@@ -7024,7 +7234,11 @@ impl Explorer {
                     }),
                 ));
         // The bar sits over the picture, where subtitles are: a little of it shows through.
-        let bar = pill_on(bar, theme::alpha(theme::overlay(), VIDEO_CONTROLS_ALPHA));
+        let bar = pill_on(bar, theme::alpha(theme::overlay(), VIDEO_CONTROLS_ALPHA)).on_hover(
+            cx.listener(|this, hovered: &bool, _, cx| {
+                this.controls_bar_hovered(*hovered, cx);
+            }),
+        );
         if float {
             self.floating_controls(bar, cx)
         } else {

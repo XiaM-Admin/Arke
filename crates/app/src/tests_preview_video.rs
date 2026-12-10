@@ -837,29 +837,34 @@ fn a_video_that_stops_playing_shows_the_notice(cx: &mut TestAppContext) {
     assert_eq!(shell.video_commands().len(), asked);
 }
 
-/// A damaged video has no frame to fall back on: it becomes the item's icon and details again,
-/// and the player is never started twice for it.
+/// A damaged video has no frame to fall back on, but it still says why: the video body and
+/// placeholder stay under the unsupported notice, and the player is never started twice for it.
 #[gpui::test]
-fn a_damaged_video_falls_back_to_its_icon(cx: &mut TestAppContext) {
+fn a_damaged_video_shows_the_unsupported_notice(cx: &mut TestAppContext) {
     let (view, cx, shell) = playing("broken.mp4", cx);
     shell.send_video(VideoEvent::Error(String::from("damaged container")));
-    wait_until(cx, &view, "the fallback", |v| {
-        matches!(
-            v.preview.as_ref().map(|p| &p.body),
-            Some(PreviewBody::Nothing)
-        )
+    wait_until(cx, &view, "the notice", |v| {
+        video_state(v) == Some(VideoUiState::Unsupported)
     });
     assert_eq!(shell.stopped_videos(), 1);
     assert!(view.update(cx, |v, _| v.video_session.is_none()));
-    for _ in 0..10 {
-        cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    assert!(
+        view.read_with(cx, |v, _| {
+            video_frames(v).is_some_and(|frames| frames.poster.is_none() && frames.live.is_none())
+        }),
+        "no picture: the video placeholder, not a generic empty state"
+    );
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ql-video-unsupported").is_some(),
+        "the unsupported notice is shown"
+    );
     assert_eq!(shell.video_opens.lock().len(), 1, "no second try");
 }
 
-/// A player that can't start at all (the host process won't run) leaves the item's icon, and is
-/// not asked again.
+/// A player that can't start at all (the host process won't run) still leaves a video body with
+/// the unsupported notice, and is not asked again.
 #[gpui::test]
 fn a_player_that_cannot_start_is_not_retried(cx: &mut TestAppContext) {
     let (view, cx, shell) = folder(vec![file("unavailable.mp4", 4096)], cx);
@@ -872,11 +877,8 @@ fn a_player_that_cannot_start_is_not_retried(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down");
     wait_until(cx, &view, "the video", |v| video_state(v).is_some());
     cx.simulate_keystrokes("space");
-    wait_until(cx, &view, "the fallback", |v| {
-        matches!(
-            v.preview.as_ref().map(|p| &p.body),
-            Some(PreviewBody::Nothing)
-        )
+    wait_until(cx, &view, "the notice", |v| {
+        video_state(v) == Some(VideoUiState::Unsupported)
     });
     assert_eq!(shell.video_opens.lock().len(), 1, "asked once");
     assert!(
@@ -891,6 +893,33 @@ fn a_player_that_cannot_start_is_not_retried(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(shell.video_opens.lock().len(), 1, "never asked again");
+}
+
+/// A player that fails before any frame arrived keeps the video state (not a spinner and not the
+/// generic empty state): the placeholder stays under the unsupported notice.
+#[gpui::test]
+fn a_failure_before_the_first_frame_keeps_the_video_state(cx: &mut TestAppContext) {
+    let (view, cx, shell) = folder(vec![file("clip.mp4", 4096)], cx);
+    cx.simulate_keystrokes("down space");
+    // Wait only for the player to attach, not for a picture: the error must land before one.
+    wait_until(cx, &view, "the player", |v| v.video_player_ready_for_test());
+    shell.send_video(VideoEvent::Error(String::from("no decoder")));
+    wait_until(cx, &view, "the notice", |v| {
+        video_state(v) == Some(VideoUiState::Unsupported)
+    });
+    assert!(
+        view.read_with(cx, |v, _| {
+            video_frames(v).is_some_and(|frames| frames.live.is_none())
+        }),
+        "the video body is kept with its placeholder"
+    );
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ql-video-unsupported").is_some(),
+        "the unsupported notice is shown"
+    );
+    assert!(view.update(cx, |v, _| v.video_session.is_none()));
 }
 
 /// Other files get no player at all, even with Quick Look open.
@@ -1362,6 +1391,36 @@ fn after_linger(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// Past the idle countdown on the picture and the fade.
+fn after_idle(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(
+        Duration::from_millis(2500) + crate::motion::FAST + Duration::from_millis(60),
+    );
+    cx.run_until_parked();
+}
+
+/// Let any debounced stage re-open finish, so a following click can't land while a replacement
+/// player is starting.
+fn settle_video_resize(cx: &mut VisualTestContext, view: &Entity<Explorer>) {
+    for _ in 0..4 {
+        // A timer that fired starts the replacement on a background thread; wait for its player
+        // before deciding there is nothing left to settle.
+        wait_until(cx, view, "the settled player", |v| {
+            v.video_player_ready_for_test()
+        });
+        if !view.read_with(cx, |v, _| v.video_resize_pending_for_test()) {
+            return;
+        }
+        cx.executor()
+            .advance_clock(Duration::from_millis(320) + Duration::from_millis(40));
+        cx.run_until_parked();
+    }
+    assert!(
+        !view.read_with(cx, |v, _| v.video_resize_pending_for_test()),
+        "the resize settled"
+    );
+}
+
 fn controls_bounds(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
@@ -1386,6 +1445,91 @@ fn the_controls_fade_when_the_pointer_leaves(cx: &mut TestAppContext) {
     pointer_onto_card(cx);
     let back = controls_bounds(cx).expect("back on the card: shown at once");
     assert_eq!(back, before, "where they were");
+}
+
+/// A pointer resting on the picture does not keep the bar over the subtitles forever: after the
+/// idle countdown it fades, and any movement brings it back.
+#[gpui::test]
+fn controls_hide_while_the_pointer_rests_on_the_picture(cx: &mut TestAppContext) {
+    let (_view, cx, _shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    assert!(controls_bounds(cx).is_some(), "on the picture: shown");
+    after_idle(cx);
+    assert!(
+        controls_bounds(cx).is_none(),
+        "still on the picture but idle: gone"
+    );
+    let stage = cx.debug_bounds("ql-stage").expect("the stage");
+    let mid = point(
+        stage.origin.x + stage.size.width / 2. + px(2.),
+        stage.origin.y + stage.size.height / 2.,
+    );
+    cx.simulate_mouse_move(mid, None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        controls_bounds(cx).is_some(),
+        "a move brings them back at once"
+    );
+    after_idle(cx);
+    assert!(
+        controls_bounds(cx).is_none(),
+        "another still window lets them go again"
+    );
+}
+
+/// The bar itself is not idle space: the pointer on it keeps the controls through both timers.
+#[gpui::test]
+fn the_bar_keeps_the_controls_visible(cx: &mut TestAppContext) {
+    let (_view, cx, _shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    let bar = cx
+        .debug_bounds("ql-video-controls")
+        .expect("the controls are drawn");
+    let on = point(
+        bar.origin.x + bar.size.width / 2.,
+        bar.origin.y + bar.size.height / 2.,
+    );
+    cx.simulate_mouse_move(on, None, Modifiers::none());
+    cx.run_until_parked();
+    cx.executor().advance_clock(
+        Duration::from_millis(2500)
+            + Duration::from_millis(1500)
+            + crate::motion::FAST
+            + Duration::from_millis(100),
+    );
+    cx.run_until_parked();
+    assert!(
+        controls_bounds(cx).is_some(),
+        "the pointer is on the bar: it stays"
+    );
+    let stage = cx.debug_bounds("ql-stage").expect("the stage");
+    let mid = point(
+        stage.origin.x + stage.size.width / 2.,
+        stage.origin.y + stage.size.height / 2.,
+    );
+    cx.simulate_mouse_move(mid, None, Modifiers::none());
+    after_idle(cx);
+    assert!(
+        controls_bounds(cx).is_none(),
+        "back on the picture and idle: gone"
+    );
+}
+
+/// A pause keeps the controls: whoever paused likely wants them, even with the pointer still.
+#[gpui::test]
+fn a_paused_video_keeps_the_controls_when_idle(cx: &mut TestAppContext) {
+    let (view, cx, shell) = controls_shown(cx);
+    shell.send_video(VideoEvent::State {
+        playing: false,
+        ended: false,
+        position_ms: 10_000,
+    });
+    wait_until(cx, &view, "paused", |v| {
+        video_state(v) == Some(VideoUiState::Paused)
+    });
+    pointer_onto_card(cx);
+    after_idle(cx);
+    assert!(controls_bounds(cx).is_some(), "paused: they stay");
 }
 
 /// A pause keeps the controls: whoever paused likely wants them.
@@ -1772,8 +1916,7 @@ fn a_portrait_video_keeps_its_controls(cx: &mut TestAppContext) {
         video_meta(v).is_some_and(|m| m.height > m.width)
     });
     pointer_onto_card(cx);
-    pointer_off_card(cx);
-    after_linger(cx);
+    after_idle(cx);
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     assert!(
@@ -1870,6 +2013,40 @@ fn right_click_shows_the_speed_menu(cx: &mut TestAppContext) {
         speed_row(&mut menu, label);
     }
     crate::prefs::set_video_rate(1.0);
+}
+
+/// The menu names the keys it answers to: loop's L, the speed pair, and the frame-step line under
+/// the presets, which is not a selectable row.
+#[gpui::test]
+fn the_video_menu_labels_its_keys(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    let (view, cx, shell) = playing("clip.mp4", cx);
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    right_click_picture(cx);
+    let mut menu = speed_menu(cx);
+    assert!(
+        menu.debug_bounds("ql-video-loop-keys").is_some(),
+        "the loop row shows its key"
+    );
+    assert!(
+        menu.debug_bounds("ql-video-speed-keys").is_some(),
+        "the speed heading shows the pair"
+    );
+    let frame = menu
+        .debug_bounds("ql-video-frame-step")
+        .expect("the frame-step line is drawn");
+    let last = speed_row(&mut menu, "2");
+    assert!(
+        frame.origin.y > last.origin.y,
+        "the frame-step line follows the presets"
+    );
+    let rows = view
+        .update(cx, |v, _| v.video_rate_menu_rows_for_test())
+        .expect("the speed menu is open");
+    assert_eq!(rows.len(), SPEEDS.len(), "the static line is not a row");
 }
 
 /// Choosing a speed sends it to the player and keeps it for the next video; the chip shows what
@@ -2666,20 +2843,36 @@ fn double_click_switches_theater_without_playing_or_pausing(cx: &mut TestAppCont
     cx.simulate_keystrokes("t");
     cx.run_until_parked();
     assert_eq!(look_mode(&view, cx), LookMode::Normal);
-    shell.clear_video_commands();
     let at = cx.debug_bounds("ql-video").expect("the picture").center();
+    // The refreshed layout may arm a debounced re-open; let it finish before the click so a
+    // replacement player cannot start under the click and swallow it.
+    settle_video_resize(cx, &view);
+    shell.clear_video_commands();
     cx.simulate_click(at, Modifiers::none());
+    assert!(
+        view.read_with(cx, |v, _| v.video_click_pending_for_test()),
+        "the single click is waiting for the double-click window"
+    );
     assert!(
         shell.video_commands().is_empty(),
         "not before the wait: a second click could make it a double"
     );
-    cx.executor()
-        .advance_clock(Duration::from_millis(300) + Duration::from_millis(40));
+    // Let the click's delayed task register its timer before the clock moves; under parallel
+    // test load it may not be polled until after the advance otherwise.
     cx.run_until_parked();
+    cx.executor()
+        .advance_clock(Duration::from_millis(300) + Duration::from_millis(20));
+    cx.run_until_parked();
+    assert!(
+        !view.read_with(cx, |v, _| v.video_click_pending_for_test()),
+        "the delayed click has fired or been dropped"
+    );
     assert_eq!(
         shell.video_commands(),
         [VideoCommand::Pause],
-        "one click plays or pauses"
+        "one click plays or pauses (state {:?}, opens {})",
+        view.read_with(cx, |v, _| video_state(v)),
+        shell.video_opens.lock().len()
     );
 }
 
@@ -2944,6 +3137,100 @@ fn a_slightly_larger_stage_reopens_for_the_real_size(cx: &mut TestAppContext) {
     assert!(
         again.max_w > opened.max_w,
         "decoded wider for the larger stage: {opened:?} -> {again:?}"
+    );
+}
+
+/// A resize drag changes the viewport every frame. The player must keep playing the old box until
+/// the size settles, then re-open exactly once for the final stage, never once per pixel.
+#[gpui::test]
+fn a_resize_burst_reopens_once_when_it_settles(cx: &mut TestAppContext) {
+    // Start small, so the burst has room to grow: a player opened on a big stage would already
+    // decode the final box and nothing would need re-opening.
+    let (view, cx, shell) = folder(vec![file("clip.mkv", 4096)], cx);
+    cx.simulate_resize(gpui::size(px(900.), px(700.)));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.before_render_for_test(window, cx)));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.screen_for_test().0.width),
+        px(900.),
+        "the small window is seen before the player opens"
+    );
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "the video player", |v| {
+        v.video_player_ready_for_test() && video_state(v).is_some()
+    });
+    assert_eq!(shell.video_opens.lock().len(), 1, "one player to start");
+    let (_, opened) = shell.video_opens.lock()[0].clone();
+    assert!(opened.max_w < 2464, "started on a small stage: {opened:?}");
+    for height in [820., 880., 940., 1_000.] {
+        cx.simulate_resize(gpui::size(px(1_400.), px(height)));
+        // The real window runs a render pass between viewport changes; that pass notices the
+        // stage and schedules the settle.
+        cx.update(|window, cx| view.update(cx, |v, cx| v.before_render_for_test(window, cx)));
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        view.read_with(cx, |v, _| v.screen_for_test().0.width),
+        px(1_400.),
+        "the render pass followed the window to its final width"
+    );
+    assert_eq!(
+        shell.video_opens.lock().len(),
+        1,
+        "nothing restarts while the window is still resizing"
+    );
+    // Let the settle task register its timer before the clock moves.
+    cx.run_until_parked();
+    assert!(
+        view.read_with(cx, |v, _| v.video_resize_pending_for_test()),
+        "the settle timer is registered"
+    );
+    let (want, before_box) = view.read_with(cx, |v, _| {
+        (v.video_frame_size_for_test(), v.video_open_box_for_test())
+    });
+    assert!(
+        want.0.max(want.1) > before_box.unwrap().0.max(before_box.unwrap().1),
+        "the settled stage needs a bigger box: want {want:?}, open {before_box:?}, first {opened:?}"
+    );
+    cx.executor()
+        .advance_clock(Duration::from_millis(320) + Duration::from_millis(40));
+    wait_until(cx, &view, "the replacement player", |_| {
+        shell.video_opens.lock().len() == 2
+    });
+    let (settled, open_box) = view.read_with(cx, |v, _| {
+        (v.video_frame_size_for_test(), v.video_open_box_for_test())
+    });
+    assert_eq!(
+        open_box,
+        Some(want),
+        "the replacement records the settled box (want {want:?}, open {open_box:?}, first {opened:?})"
+    );
+    let (_, again) = shell.video_opens.lock()[1].clone();
+    assert_eq!(
+        again.max_w,
+        settled.0.max(settled.1),
+        "the replacement decodes for the settled stage"
+    );
+}
+
+/// Closing Quick Look while a grown stage waits to settle starts nothing behind the card.
+#[gpui::test]
+fn closing_quick_look_cancels_a_pending_resize(cx: &mut TestAppContext) {
+    let (view, cx, shell) = playing("clip.mkv", cx);
+    cx.simulate_resize(gpui::size(px(1_400.), px(800.)));
+    view.update(cx, |v, cx| v.schedule_video_resize_for_test(cx));
+    cx.simulate_keystrokes("space");
+    assert!(
+        !view.read_with(cx, |v, _| v.quick_look),
+        "Quick Look closed"
+    );
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(Duration::from_millis(320) + Duration::from_millis(40));
+    cx.run_until_parked();
+    assert_eq!(
+        shell.video_opens.lock().len(),
+        1,
+        "no player started for a card that is gone"
     );
 }
 

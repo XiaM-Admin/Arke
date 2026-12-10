@@ -3801,6 +3801,17 @@ impl Explorer {
         }
     }
 
+    /// A render pass a test can run without drawing, exactly as the window would.
+    #[cfg(test)]
+    pub(crate) fn before_render_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.before_render(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_for_test(&self) -> (gpui::Size<gpui::Pixels>, f32) {
+        self.screen
+    }
+
     /// Before each render: measure widths, collect background results, start background work as
     /// needed (preview, parent, folder sizes).
     fn before_render(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3822,9 +3833,11 @@ impl Explorer {
         let size_before = self.screen;
         self.screen = (window.viewport_size(), window.scale_factor());
         // A window that grew (a maximized window, a monitor move) shows the video at a bigger
-        // stage: the picture is decoded for it instead of being upscaled from the old box.
+        // stage: the picture is decoded for it instead of being upscaled from the old box. A live
+        // resize changes the viewport every frame, so wait for it to settle; mode changes re-open
+        // at once through `refresh_video_frame_size`.
         if self.screen != size_before {
-            self.refresh_video_frame_size(cx);
+            self.schedule_video_frame_size_refresh(cx);
         }
         let window_w = window.viewport_size().width;
         // A split tab's shared preview takes its room first; the panes share the rest.

@@ -1188,6 +1188,9 @@ pub(crate) struct Explorer {
     pub(crate) video_key_seek_at: std::rc::Rc<std::cell::Cell<Option<std::time::Instant>>>,
     /// The trailing send for a repeated arrow's last target; replaced by each coalesced press.
     pub(crate) video_key_seek_flush: Option<Task<()>>,
+    /// A stage growth waiting for the window to stop resizing before the video is opened again
+    /// at the new box; every viewport change replaces it.
+    pub(crate) video_resize_task: Option<Task<()>>,
     /// The volume bar is dragged.
     pub(crate) video_volume_drag: std::rc::Rc<std::cell::Cell<bool>>,
     /// Quick Look's card mode: the normal card, the theater card (the window) or fullscreen.
@@ -1621,6 +1624,7 @@ impl Explorer {
             video_key_seek_inflight: std::rc::Rc::default(),
             video_key_seek_at: std::rc::Rc::default(),
             video_key_seek_flush: None,
+            video_resize_task: None,
             video_volume_drag: std::rc::Rc::default(),
             look_mode: preview::LookMode::default(),
             look_exit_pending: false,

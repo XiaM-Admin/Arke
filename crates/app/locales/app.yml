@@ -9656,6 +9656,14 @@ preview.video_speed:
   es: Velocidad de reproducción
   pt-BR: Velocidade de reprodução
   ja: 再生速度
+preview.video_frame_step:
+  en: Step one frame
+  zh-TW: 逐格
+  zh-CN: 逐帧
+  de: Einzelbild
+  es: Fotograma a fotograma
+  pt-BR: Quadro a quadro
+  ja: コマ送り
 preview.video_theater:
   en: Theater mode
   zh-TW: 劇場模式
