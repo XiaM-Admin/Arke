@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "quality gate for background renders and tests"}
+{"file": ".trellis/spec/arke-app/backend/pdf-quicklook-zoom.md", "reason": "verify the corrected window box and coverage semantics"}
