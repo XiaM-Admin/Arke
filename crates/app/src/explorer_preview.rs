@@ -372,6 +372,16 @@ pub(crate) struct RenderedCrop {
     pub(crate) image: Option<Arc<RenderImage>>,
 }
 
+/// The page's own box (pixels): the sheet it is drawn in at the current zoom, so a window
+/// render laid out in it lands on the sheet exactly, one pixel per logical pixel.
+fn pdf_page_box(render: (u32, u32), area: gpui::Size<Pixels>) -> (u32, u32) {
+    let page = fit_rect(Bounds::new(Point::default(), area), render.0, render.1).size;
+    (
+        f32::from(page.width).round().max(1.) as u32,
+        f32::from(page.height).round().max(1.) as u32,
+    )
+}
+
 /// The window render box for `visible` (device pixels): the viewport plus
 /// [`PDF_WINDOW_MARGIN`] each side, kept inside the page and the window caps.
 fn pdf_crop_window(box_: (u32, u32), visible: [u32; 4]) -> Option<[u32; 4]> {
@@ -400,7 +410,9 @@ fn pdf_crop_window(box_: (u32, u32), visible: [u32; 4]) -> Option<[u32; 4]> {
     Some([x, y, w.min(bw - x), h.min(bh - y)])
 }
 
-/// Whether the window on hand still covers `visible` with [`PDF_WINDOW_SLACK`] to spare.
+/// Whether the window on hand still covers `visible`, with [`PDF_WINDOW_SLACK`] to spare on the
+/// sides where the page leaves room for it (a window clamped to the page's edge has no margin
+/// there).
 fn pdf_crop_covers(crop: &PdfCrop, want: &CropRequest, visible: [u32; 4]) -> bool {
     if crop.page != want.page || crop.rotate != want.rotate || crop.zoom != want.zoom {
         return false;
@@ -408,17 +420,19 @@ fn pdf_crop_covers(crop: &PdfCrop, want: &CropRequest, visible: [u32; 4]) -> boo
     if !close_enough(crop.box_, want.box_) {
         return false;
     }
-    let ix = (visible[2] as f32 * PDF_WINDOW_SLACK).round() as u32;
-    let iy = (visible[3] as f32 * PDF_WINDOW_SLACK).round() as u32;
+    let [vx, vy, vw, vh] = visible;
     let [x, y, w, h] = crop.window;
-    let x0 = x.saturating_add(ix);
-    let y0 = y.saturating_add(iy);
-    let x1 = x.saturating_add(w.saturating_sub(ix));
-    let y1 = y.saturating_add(h.saturating_sub(iy));
-    visible[0] >= x0
-        && visible[1] >= y0
-        && visible[0].saturating_add(visible[2]) <= x1
-        && visible[1].saturating_add(visible[3]) <= y1
+    let (bw, bh) = crop.box_;
+    let (vx1, vy1) = (vx.saturating_add(vw), vy.saturating_add(vh));
+    if vx < x || vy < y || vx1 > x.saturating_add(w) || vy1 > y.saturating_add(h) {
+        return false;
+    }
+    let ix = (vw as f32 * PDF_WINDOW_SLACK).round() as u32;
+    let iy = (vh as f32 * PDF_WINDOW_SLACK).round() as u32;
+    (x == 0 || x.saturating_add(ix) <= vx)
+        && (y == 0 || y.saturating_add(iy) <= vy)
+        && (x.saturating_add(w) >= bw || x.saturating_add(w.saturating_sub(ix)) >= vx1)
+        && (y.saturating_add(h) >= bh || y.saturating_add(h.saturating_sub(iy)) >= vy1)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1485,8 +1499,12 @@ impl Explorer {
         }
         let vis_w = vis_right - vis_x;
         let vis_h = vis_bottom - vis_y;
-        // The page's device box maps the display box exactly, capped or not.
-        let box_ = self.pdf_target();
+        // The page's own box, not the stage's: a wider stage box would stretch the page
+        // sideways, and the window would then meet a sheet of another shape.
+        let box_ = (
+            f32::from(page.width).round().max(1.) as u32,
+            f32::from(page.height).round().max(1.) as u32,
+        );
         let kx = box_.0 as f32 / f32::from(page.width).max(1.);
         let ky = box_.1 as f32 / f32::from(page.height).max(1.);
         let dev = |v: Pixels, k: f32| (f32::from(v) * k).round().max(0.) as u32;
@@ -5271,7 +5289,13 @@ impl Explorer {
         (crop.page == view.page
             && crop.rotate == view.rotate
             && crop.zoom == self.zoom.doc
-            && close_enough(crop.box_, self.pdf_target()))
+            && close_enough(
+                crop.box_,
+                pdf_page_box(
+                    (view.render.width, view.render.height),
+                    self.look_pdf_area(),
+                ),
+            ))
         .then_some(crop)
     }
 
@@ -5512,7 +5536,13 @@ impl Explorer {
                 .top(px(y as f32 * fy))
                 .w(px(w as f32 * fx))
                 .h(px(h as f32 * fy))
-                .child(img(Arc::clone(&crop.image)).size_full())
+                .child(
+                    img(Arc::clone(&crop.image))
+                        .size_full()
+                        // Its div has the image's shape; fill anyway so rounding can never
+                        // letterbox the window inside it.
+                        .object_fit(ObjectFit::Fill),
+                )
         });
         div()
             .relative()
@@ -9113,6 +9143,18 @@ impl Explorer {
                 .map(|crop| (crop.page, crop.box_, crop.window)),
             _ => None,
         }
+    }
+
+    /// The page's own box, the sheet the window must be laid out in (tests).
+    #[cfg(test)]
+    pub(crate) fn pdf_sheet_box_for_test(&self) -> Option<(u32, u32)> {
+        let PreviewBody::Pdf(view) = self.preview.as_ref().map(|preview| &preview.body)? else {
+            return None;
+        };
+        Some(pdf_page_box(
+            (view.render.width, view.render.height),
+            self.look_pdf_area(),
+        ))
     }
 
     /// Ctrl+wheel in Quick Look: `notches` (positive = in) zoom an image around `at`, or step the

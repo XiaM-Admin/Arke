@@ -719,7 +719,9 @@ fn pdf_zoom_goes_past_300_percent(cx: &mut TestAppContext) {
     let windows = || shell.pdf_windows.lock().clone();
     wait_until(cx, &view, "a window of the 800 % page", |v| {
         v.pdf_crop_for_test().is_some_and(|(page, box_, window)| {
-            page == 0 && (window[2] < box_.0 || window[3] < box_.1)
+            page == 0
+                && Some(box_) == v.pdf_sheet_box_for_test()
+                && (window[2] < box_.0 || window[3] < box_.1)
         })
     });
     let windows_seen = windows();
@@ -737,6 +739,13 @@ fn pdf_zoom_goes_past_300_percent(cx: &mut TestAppContext) {
     let (_, box_, window) = view
         .update(cx, |v, _| v.pdf_crop_for_test())
         .expect("the window on screen");
+    let sheet = view
+        .update(cx, |v, _| v.pdf_sheet_box_for_test())
+        .expect("the page's box");
+    assert_eq!(
+        box_, sheet,
+        "the window is laid out in the page's own box, not the wider stage box"
+    );
     assert!(
         window[0] + window[2] <= box_.0 && window[1] + window[3] <= box_.1,
         "the window stays inside the page"

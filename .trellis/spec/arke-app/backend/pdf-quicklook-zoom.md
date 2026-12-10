@@ -29,9 +29,17 @@ Session::render_window(page, page_box, window, rotate) -> Result<Frame, String>
   the base picture. `sync_pdf_crop` (from `sync_same_item`, every render) asks for a window
   render covering the viewport plus `PDF_WINDOW_MARGIN` (25 %) per side, clamped to the page,
   8192 per side and 24 M px. The window is drawn over the base at its page position.
-- Coverage: a window is reused while page, rotation, zoom step and box match and the visible
-  rectangle still lies inside the window inset by `PDF_WINDOW_SLACK` (10 % of the viewport).
-  One request in flight; a refused request (`crop_denied`) is never repeated identically.
+- The window's `page_box` is the **page's own box at the current zoom** (`pdf_page_box`: the
+  sheet size, rounded), never the zoomed stage box. The stage is usually a different shape from
+  the page; PDFium stretches a page to fill its box, and a window laid out in the stage's shape
+  would meet a page-shaped sheet with a different aspect — GPUI then letterboxes the image
+  (default `ObjectFit::Contain`), drawing a smaller page inside the sheet. The drawing image
+  also sets `ObjectFit::Fill` so rounding can never reintroduce the letterbox.
+- Coverage: a window is reused while page, rotation, zoom step and box (the page box) match and
+  the window holds the visible rectangle. `PDF_WINDOW_SLACK` (10 % of the viewport) applies only
+  on sides where the page leaves room: a window clamped to a page edge (`x == 0`, `x + w == bw`,
+  ...) still covers, so being at an edge never triggers a render per frame. One request in
+  flight; a refused request (`crop_denied`) is never repeated identically.
 - Invalidation: page turn (any `request_pdf_page`), a new whole-page render, rotation, closing
   Quick Look, a new item, `set_preview(None)`, or zoom back to ≤ 1 clears the window and the
   pending request. A late reply is taken only if it equals `crop_pending` and the generation.
@@ -55,7 +63,7 @@ Session::render_window(page, page_box, window, rotate) -> Result<Frame, String>
 - `win_pdf::tests::a_window_render_matches_the_whole_page` / `..._follows_the_quarter_turn`:
   a window's pixels equal the corresponding crop of the whole render (channel diff ≤ 2).
 - `tests::quick_look::pdf_zoom_goes_past_300_percent`: 800 %, one window request, window inside
-  the page box and smaller than it, no repeat while covered.
+  the page box and smaller than it, `box_` equals the page's own box, no repeat while covered.
 - `tests::quick_look::turning_a_page_drops_the_zoomed_window`: old page's window gone, next
   request is the new page.
 - `tests::quick_look::text_zoom_stops_at_300_percent`: text keeps the old ladder.
@@ -65,7 +73,11 @@ Session::render_window(page, page_box, window, rotate) -> Result<Frame, String>
 ## 6. Wrong vs Correct
 
 Wrong: raise `PDF_ZOOM_SIDE` to reach 800 % (a 8192-long A4 page is ~380 MB, and a 600 % page
-already exceeds it), or draw the base bitmap larger and call it zoom.
+already exceeds it), or draw the base bitmap larger and call it zoom. Also wrong: lay the
+window out in the zoomed **stage** box (`pdf_target()`); on a stage wider than the page it
+stretches the page sideways and the image, contained in a differently shaped div, shrinks and
+floats inside the sheet (a second smaller page).
 
-Correct: keep the base capped, render the visible window at device scale, reuse it while the
-viewport stays inside, and let a stale or refused window fall back to the base picture.
+Correct: keep the base capped, render the visible window at device scale in the **page's own
+box**, reuse it while the viewport stays inside (edge-clamped windows count as covering), and
+let a stale or refused window fall back to the base picture.
