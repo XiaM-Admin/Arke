@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "app backend conventions and checks"}
+{"file": ".trellis/spec/arke-app/backend/key-bindings.md", "reason": "new Ctrl shortcuts must use the right binding API and context"}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "cancellation, deferred work and isolated validation rules"}
+{"file": ".trellis/spec/arke-app/backend/directory-structure.md", "reason": "where the editor/find code belongs (explorer_* modules)"}
