@@ -22,7 +22,8 @@
     "12-07-video-vlc-rendering-proof",
     "12-07-video-vlc-runtime-delivery",
     "12-07-video-vlc-player-integration",
-    "12-07-video-vlc-integration-verification"
+    "12-07-video-vlc-integration-verification",
+    "12-09-quicklook-video-seek-repeat"
   ],
   "parent": null,
   "relatedFiles": [],

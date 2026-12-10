@@ -237,13 +237,24 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   target it asked for) is only cleared by a `VideoEvent::Frame` that lands within
   `SEEK_LANDED_MS` (1.2 s) of it — so no sample goes out while the previous one still waits for
   its picture, unless `SEEK_SETTLE` (400 ms) passes and the drag moves on regardless. A press on
-  the bar and ←/→ go through `seek_video_to`, which skips the sampler and seeks at once; a drag's
-  release (`flush_video_seek`) clears it and sends the exact spot, even inside the sample
-  window. While the bar is held, `VideoEvent::State` and `VideoEvent::Frame` positions are
-  ignored, so the player's sampled spot never pulls the thumb back under the pointer. Every
-  sample needs an open player (`VideoSession.player`); one still starting is seeked when it
-  reports `Ready`. `stop_video_session` clears the sampler with the drag. Keep `slider()` for
-  sliders that act on every tick.
+  the bar goes through `seek_video_to` at once; a drag's release (`flush_video_seek`) clears the
+  sampler and sends the exact spot, even inside the sample window. While the bar is held,
+  `VideoEvent::State` and `VideoEvent::Frame` positions are ignored, so the player's sampled
+  spot never pulls the thumb back under the pointer. Every sample needs an open player
+  (`VideoSession.player`); one still starting is seeked when it reports `Ready`.
+  **Arrow keys** get their own pacing, because a held key repeats every ~30 ms: `seek_quick_look_video` clamps the target and sends the first `Seek`; while a send is younger than
+  `KEY_SEEK_INTERVAL` (150 ms), the target is only recorded (`video_key_seek_pending`) and a
+  `KEY_SEEK_TRAIL` (200 ms) task sends the latest one when the repeats stop. The interval is
+  paced by `video_key_seek_at` (the last **send**), not by a picture landing: a cheap seek can
+  land between two repeats, and clearing the gate on its frame would put the command rate back
+  at the keyboard's. A held ← therefore sends a few seeks (each 5 s further back), not one per
+  repeat; the picture follows the newest target instead of waiting for a queue to drain.
+  **The asked spot**: `seek_video_to` also sets `video_seek_ask`; while that ask is younger than
+  `SEEK_TARGET_HOLD` (2 s) and its picture has not landed (`SEEK_LANDED_MS`), state/frame
+  positions do not overwrite `VideoView.position_ms`, so a late sample of the old spot cannot
+  pull the bar back. The frame image is always replaced. A landed frame, the hold expiring,
+  `flush_video_seek`, or `stop_video_session` clears the ask; the same clear covers the arrow
+  pending/inflight/flush state. Keep `slider()` for sliders that act on every tick.
 - **Controls overlay (`ControlsState`)**: in a landscape card the bar is placed absolutely by
   `controls_placement(stage, video_controls_size(), at)`, where `at` is a share `(x, y)` of the
   room the bar has (stage minus bar, less `s_8` all round); `(0.5, 1.)` is bottom center. `at`
@@ -381,7 +392,9 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | `tests_preview_video::a_video_resumes_where_it_stopped` / `a_finished_video_starts_over` / `a_barely_started_video_starts_over` / `stepping_away_records_the_position` / `a_spot_past_the_end_of_a_shorter_file_is_ignored` | `Ready` answered `[Seek(60_000), Play]` vs `[Play]`; 95%/3 s rules; a step away records; the real duration clamps the spot |
 | `video_positions::tests::*` | key folding + remote refusal; 3 s / 95% / `ended` forget (and drop a stale entry); 500-item LRU; round-trip, BOM, bad JSON, foreign `version`, save→load |
 | `p_and_k_play_and_pause_the_video` / `m_toggles_the_mute...` | `VideoCommand::Play/Pause` order; M mutes with `SetMuted(true)` and restores with `SetVolume(last)`, then `SetMuted(false)`; case-insensitive keys |
-| `arrow_keys_seek_within_the_video` | `Seek` clamped to `[0, duration]`; cursor unchanged |
+| `arrow_keys_seek_within_the_video` | distinct taps (each past `KEY_SEEK_INTERVAL`) each send a `Seek` clamped to `[0, duration]`; cursor unchanged |
+| `rapid_arrow_seeks_coalesce_into_the_last_target` | a burst of ←/→ sends one `Seek` for the first and the newest target; the trail sends the final one; pending/inflight cleared |
+| `the_bar_keeps_the_asked_spot_until_its_picture_lands` | an old `State`/`Frame` after a seek leaves `position_ms` at the asked spot; a frame on it clears the ask; the picture still changes |
 | `dragging_the_seek_bar_seeks_the_picture` | the press seeks at once; a move inside `SEEK_SAMPLE` moves the time only; a sample still waiting for its picture holds the next one; its frame (on target) releases it; the release sends the exact spot and clears the sampler |
 | `closing_quick_look_stops_the_player_at_once` / `switching_items_stops_the_played_video` | `close` observed once; stale frames dropped later |
 | `a_damaged_video_falls_back_to_its_icon` / `a_player_that_cannot_start_is_not_retried` | `Unsupported`/icon fallback; no second open |
