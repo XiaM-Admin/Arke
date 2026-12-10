@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 25
+- **Total Sessions**: 26
 - **Last Active**: 2026-12-10
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~718 | Active |
+| `journal-1.md` | ~759 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 26 | 2026-12-10 | Quick Look video preview iteration | `9365f9a`, `0628be0` | `feat/quick-look-video-iteration` |
 | 25 | 2026-12-10 | Quick Look video playback controls | `fd7df53`, `cac6a33`, `76803d4` | `main` |
 | 24 | 2026-12-10 | Bootstrap backend specs | `45fe2a1`, `b7700e4` | `main` |
 | 23 | 2026-12-10 | Quick Look video seek key repeat | `41fb5b4`, `6571cad` | `main` |

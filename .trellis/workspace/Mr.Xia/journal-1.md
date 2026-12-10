@@ -716,3 +716,44 @@ Gave Quick Look's video preview loop and auto-next, frame stepping, and eight sp
 ### Status
 
 [OK] **Completed**
+
+
+## Session 26: Quick Look video preview iteration
+<!-- trellis-session: v=2 fp=dcf1e0db9697f5d6 -->
+
+**Date**: 2026-12-10
+**Task**: Quick Look video preview iteration
+**Package**: arke-app
+**Branch**: `feat/quick-look-video-iteration`
+
+### Summary
+
+Debounced stage-growth re-opens, idle-hid the floating controls, kept the video body with an unsupported notice, and labeled the video menu keys.
+
+### Main Changes
+
+- Debounce stage-growth re-opens over 320 ms and carry a pending picture click across the swap
+- Hide floating controls after 2.5 s idle; bar hover, paused/starting/ended, menu and volume panel keep them; portrait stays permanent
+- Keep PreviewBody::Video with an unsupported notice when playback fails, and refuse to start a player for it again
+- Show L / [ ] / frame-step keycaps in the video menu and add the localized frame-step line
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `9365f9a` | feat(preview): settle video resizes and hide idle controls |
+| `0628be0` | docs(trellis): record the quick-look video preview iteration |
+
+### Testing
+
+- [OK] cargo test -p arke-app --bin arke tests::preview_video: 88 passed, 10 consecutive parallel runs
+- [OK] cargo test -p arke-app --bin arke video_host::tests: 20 passed, 1 ignored
+- [OK] ui_text_comes_from_locales passed; cargo check -p arke-app --bin arke passed
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Push feat/quick-look-video-iteration and open a PR when ready
