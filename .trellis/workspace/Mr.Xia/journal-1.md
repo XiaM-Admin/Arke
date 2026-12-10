@@ -637,3 +637,43 @@ Coalesced held arrow-key seeks at 150 ms with a 200 ms trailing send, held the b
 ### Status
 
 [OK] **Completed**
+
+
+## Session 24: Bootstrap backend specs
+<!-- trellis-session: v=2 fp=717806e9d321b825 -->
+
+**Date**: 2026-12-10
+**Task**: Bootstrap backend specs
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+Filled the Trellis backend specs from the real code for all seven workspace packages, removed the inapplicable database templates, merged the tool packages' error and logging rules into one quality guide, and archived 00-bootstrap-guidelines.
+
+### Main Changes
+
+- Rewrote directory-structure, error-handling, quality and logging guides for arke-core, arke-app, arke-indexd and arke-remote from current source paths
+- Folded genfiles/genicon/xtask error and logging rules into a single quality guide; deleted database-guidelines from every package
+- Updated all seven spec index files and marked the bootstrap checklist complete
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `45fe2a1` | docs(trellis): fill backend specs for every workspace package |
+| `b7700e4` | chore(task): archive 00-bootstrap-guidelines |
+
+### Testing
+
+- [OK] Placeholder scan: 0 occurrences of 'To be filled' / 'To fill' left in .trellis/spec
+- [OK] Index link check: 0 broken links and 0 empty markdown files
+- [OK] Git: spec commit 45fe2a1, archive commit b7700e4
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Triage the 10 remaining in_progress Trellis tasks
