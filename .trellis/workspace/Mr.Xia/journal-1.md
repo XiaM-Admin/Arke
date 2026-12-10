@@ -757,3 +757,45 @@ Debounced stage-growth re-opens, idle-hid the floating controls, kept the video 
 ### Next Steps
 
 - Push feat/quick-look-video-iteration and open a PR when ready
+
+
+## Session 27: Quick Look video polish: immersive stepping, wheel volume, resume pill, tagged sidecars
+<!-- trellis-session: v=2 fp=dd278e860f1f24d7 -->
+
+**Date**: 2026-12-10
+**Task**: Quick Look video polish: immersive stepping, wheel volume, resume pill, tagged sidecars
+**Package**: arke-app
+**Branch**: `main`
+
+### Summary
+
+Made the immersive modes steppable, the picture wheel a volume control, a remembered resume visible and reversible, and the sidecar matcher understand language tags.
+
+### Main Changes
+
+- Header chevrons (ql-header-prev/next) step items in theater and fullscreen through look_step, dead at both ends; the normal card keeps the footer's
+- The wheel over the picture is 5% a notch with a 1.2 s percentage OSD, stops propagation so the list never scrolls, and a click on the OSD only hides it
+- A volume above 0 set while muted lifts the mute: SetVolume then SetMuted(false), keeping the speaker click's order
+- The resume pill (Resumed at 12:34 + Start over) appears only for remembered spots, clears on play/seek/step/click and after 8 s, and never on a resize re-open
+- Sidecars accept .ssa/.vtt and <stem>.<tag> names, ranked exact-first then extension and tag, capped at 8
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `9db4b33` | feat(preview): step, wheel volume, resume pill, tagged sidecars |
+| `73ac943` | docs(trellis): record the quick-look video polish iteration |
+
+### Testing
+
+- [OK] cargo test -p arke-app --bin arke tests::preview_video: 96 passed
+- [OK] cargo test -p arke-app --bin arke video_host::tests: 22 passed, 1 ignored
+- [OK] cargo fmt --all --check clean; touched files add no clippy warning; full arke-app suite has 52 pre-existing environment failures (layout, recycle bin, DNS) and workspace clippy is red on pre-existing lints
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Nothing outstanding for this iteration; release the minor changeset with the next version
