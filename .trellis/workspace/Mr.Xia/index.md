@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 27
+- **Total Sessions**: 28
 - **Last Active**: 2026-12-10
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~801 | Active |
+| `journal-1.md` | ~834 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 28 | 2026-12-10 | Quick Look text: selection, find, in-place editing and IME | `3c8062e`, `a38fb0c`, `fd4b295` | `main` |
 | 27 | 2026-12-10 | Quick Look video polish: immersive stepping, wheel volume, resume pill, tagged sidecars | `9db4b33`, `73ac943` | `main` |
 | 26 | 2026-12-10 | Quick Look video preview iteration | `9365f9a`, `0628be0` | `feat/quick-look-video-iteration` |
 | 25 | 2026-12-10 | Quick Look video playback controls | `fd7df53`, `cac6a33`, `76803d4` | `main` |

@@ -799,3 +799,36 @@ Made the immersive modes steppable, the picture wheel a volume control, a rememb
 ### Next Steps
 
 - Nothing outstanding for this iteration; release the minor changeset with the next version
+
+
+## Session 28: Quick Look text: selection, find, in-place editing and IME
+<!-- trellis-session: v=2 fp=db719feff0d7c31b -->
+
+**Date**: 2026-12-10
+**Task**: Quick Look text: selection, find, in-place editing and IME
+**Package**: arke-app
+**Branch**: `main`
+
+### Summary
+
+Text Quick Look gained selection, copy, find, in-place editing with IME and save; spec quick-look-text.md records it.
+
+### Main Changes
+
+- Quick Look on a text/code file can be selected (drag, Shift+arrows, Ctrl+A), copied, searched (Ctrl+F with hit highlighting), edited in place (Ctrl+E: typing, IME, paste, Enter, Backspace/Delete, undo/redo) and saved with Ctrl+S in the file's own encoding and line endings; unsaved text guards closing. Explorer implements EntityInputHandler registered from a canvas paint callback.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `3c8062e` | feat(preview): edit text in Quick Look with find, save and IME |
+| `a38fb0c` | docs(trellis): record Quick Look text editing |
+| `fd4b295` | chore(task): archive 12-10-quick-look-text-editing |
+
+### Testing
+
+- [OK] cargo check -p arke-app clean; cargo test -p arke-app --bin arke -- quick_look preview_text settings_search find --test-threads=1 -> 60 passed (including the new tests_quick_look_text.rs: select/copy, drag, find, edit+save, undo/redo, close guard, IME composition, find bar input).
+
+### Status
+
+[OK] **Completed**
