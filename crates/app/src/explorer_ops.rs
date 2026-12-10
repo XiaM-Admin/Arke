@@ -832,6 +832,9 @@ impl Explorer {
     // ───────────────────────── Clipboard ─────────────────────────
 
     pub(super) fn copy_files(&mut self, _: &CopyFiles, _: &mut Window, cx: &mut Context<Self>) {
+        if self.text_copy_selection(cx) {
+            return;
+        }
         if self.pdf_copy_selection(cx) {
             return;
         }
@@ -915,6 +918,9 @@ impl Explorer {
     }
 
     pub(super) fn paste_files(&mut self, _: &PasteFiles, _: &mut Window, cx: &mut Context<Self>) {
+        if self.text_paste(cx) {
+            return;
+        }
         self.cancel_typeahead();
         let Some(dest) = self.current_path().map(PathBuf::from) else {
             return;
@@ -1130,6 +1136,10 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Editing Quick Look's text: Delete deletes a character, never the file.
+        if self.text_delete(false, cx) {
+            return;
+        }
         self.delete(true, window, cx);
     }
 

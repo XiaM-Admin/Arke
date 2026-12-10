@@ -128,6 +128,12 @@ pub trait Fs: Send + Sync + 'static {
     }
     /// Reads a whole file (for thumbnails). Errors without reading if larger than `max_len`.
     fn read(&self, path: &Path, max_len: u64) -> io::Result<Vec<u8>>;
+    /// Writes a whole file in place, atomically where the platform allows (a preview's editor
+    /// saving with Ctrl+S). Background thread. `Unsupported` where the store can't write.
+    fn write(&self, path: &Path, _bytes: &[u8]) -> io::Result<()> {
+        let _ = path;
+        Err(io::Error::new(io::ErrorKind::Unsupported, "write"))
+    }
     /// Reads up to `len` bytes from the start of a file (for text previews).
     fn read_head(&self, path: &Path, len: u64) -> io::Result<Vec<u8>>;
     /// Opens for random access. The default reads the whole file into memory (up to 64 MB);
@@ -289,6 +295,20 @@ impl Fs for RealFs {
             .take(len)
             .read_to_end(&mut bytes)?;
         Ok(bytes)
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        debug_assert_not_ui_thread("write", path);
+        let name = path.file_name().map_or_else(
+            || "arke.tmp".into(),
+            |name| {
+                let mut name = name.to_os_string();
+                name.push(".arke.tmp");
+                name
+            },
+        );
+        let tmp = path.with_file_name(name);
+        replace_file(path, &tmp, bytes)
     }
 
     fn open(&self, path: &Path) -> io::Result<Box<dyn ReadSeek>> {

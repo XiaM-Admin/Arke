@@ -1867,6 +1867,25 @@ impl Shell for WinShell {
             String::from_utf16_lossy(&buf[..usize::try_from(n).unwrap_or(0)])
         }
     }
+
+    fn encode_ansi(&self, text: &str) -> Vec<u8> {
+        use windows::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: pure conversion; the first call gets the length, the second fills a buffer of it.
+        unsafe {
+            let len = WideCharToMultiByte(CP_ACP, 0, &wide, None, None, None);
+            let Ok(len) = usize::try_from(len) else {
+                return text.as_bytes().to_vec();
+            };
+            let mut buf = vec![0u8; len];
+            let n = WideCharToMultiByte(CP_ACP, 0, &wide, Some(&mut buf), None, None);
+            buf.truncate(usize::try_from(n).unwrap_or(0));
+            buf
+        }
+    }
 }
 
 /// FILETIME ticks of a time at or after 1970 (`None` before it, as these lookups always did).

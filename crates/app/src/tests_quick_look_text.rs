@@ -1,0 +1,219 @@
+//! GPUI tests for Quick Look's text: selecting with Ctrl+A or a drag, copying, finding, and
+//! editing in place with save.
+
+use super::*;
+use crate::explorer::PreviewBody;
+use gpui::{EntityInputHandler, Modifiers, MouseButton, px};
+
+/// Quick Look open on `a.txt` in `C:\q`, holding `body`.
+fn text_look<'a>(
+    cx: &'a mut TestAppContext,
+    body: &str,
+) -> (Entity<Explorer>, &'a mut VisualTestContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\q", vec![file("a.txt", body.len() as u64)]);
+    fs.set_content(Path::new(r"C:\q\a.txt"), body.as_bytes().to_vec());
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\q");
+    wait_until(cx, &view, "load", loaded(r"C:\q"));
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "the text", |v| {
+        v.preview.as_ref().is_some_and(|p| p.body.text().is_some())
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// The clipboard's text.
+fn copied(cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+}
+
+/// The edit buffer's whole text, once every line is in memory.
+fn buffer(v: &Explorer) -> Option<String> {
+    match &v.preview.as_ref()?.body {
+        PreviewBody::Text { doc, .. } => doc.all_text(),
+        _ => None,
+    }
+}
+
+/// The bytes the file holds now (read off the UI thread, as the app does).
+fn saved(view: &Entity<Explorer>, cx: &mut VisualTestContext) -> Vec<u8> {
+    let fs = view.update(cx, |v, _| Arc::clone(&v.services.fs));
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        let mut file = fs.open_sequential(Path::new(r"C:\q\a.txt")).unwrap();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        bytes
+    })
+    .join()
+    .unwrap()
+}
+
+#[gpui::test]
+fn ctrl_a_selects_the_text_and_ctrl_c_copies_it(cx: &mut TestAppContext) {
+    let (view, cx) = text_look(cx, "hello\nworld");
+    assert!(!view.update(cx, |v, _| v.text_has_selection()));
+    cx.simulate_keystrokes("ctrl-a");
+    assert!(view.update(cx, |v, _| v.text_has_selection()));
+    cx.simulate_keystrokes("ctrl-c");
+    assert!(
+        view.update(cx, |v, _| v.quick_look),
+        "Quick Look stays open"
+    );
+    assert_eq!(copied(cx).as_deref(), Some("hello\r\nworld"));
+    // Esc clears the selection first; the card stays until the next Esc.
+    cx.simulate_keystrokes("escape");
+    assert!(!view.update(cx, |v, _| v.text_has_selection()));
+    assert!(view.update(cx, |v, _| v.quick_look));
+    cx.simulate_keystrokes("escape");
+    assert!(!view.update(cx, |v, _| v.quick_look));
+}
+
+#[gpui::test]
+fn dragging_over_the_text_selects_it(cx: &mut TestAppContext) {
+    let (view, cx) = text_look(cx, "alpha beta\ngamma delta");
+    let text = cx.debug_bounds("preview-text").expect("the text drawn");
+    let from = text.origin + gpui::point(px(70.), px(14.));
+    let to = text.origin + gpui::point(px(210.), px(40.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(view.update(cx, |v, _| v.text_has_selection()));
+    cx.simulate_keystrokes("ctrl-c");
+    let copied = copied(cx).expect("the selection on the clipboard");
+    assert!(!copied.is_empty());
+    assert!(
+        "alpha beta".contains(copied.lines().next().unwrap_or("")),
+        "the first line of the selection: {copied:?}"
+    );
+}
+
+#[gpui::test]
+fn ctrl_f_finds_in_the_text_and_escape_closes_the_bar(cx: &mut TestAppContext) {
+    let (view, cx) = text_look(cx, "alpha beta\ngamma beta");
+    cx.simulate_keystrokes("ctrl-f");
+    assert!(view.update(cx, |v, _| v.text_find.is_some()));
+    cx.simulate_keystrokes("b e t a");
+    wait_until(cx, &view, "the hits", |v| {
+        v.text_find.as_ref().is_some_and(|f| f.hits.len() == 2)
+    });
+    // The first hit is selected; Enter steps to the next.
+    let first = view.update(cx, |v, _| v.look_text_sel);
+    assert_eq!(first.map(|sel| sel.head.line), Some(0));
+    cx.simulate_keystrokes("enter");
+    let second = view.update(cx, |v, _| v.look_text_sel);
+    assert_eq!(second.map(|sel| sel.head.line), Some(1));
+    // Esc closes the bar, not the card.
+    cx.simulate_keystrokes("escape");
+    assert!(view.update(cx, |v, _| v.text_find.is_none()));
+    assert!(view.update(cx, |v, _| v.quick_look));
+}
+
+#[gpui::test]
+fn ctrl_e_edits_the_text_and_ctrl_s_saves_it(cx: &mut TestAppContext) {
+    let (view, cx) = text_look(cx, "one\ntwo");
+    cx.simulate_keystrokes("ctrl-e");
+    assert!(view.update(cx, |v, _| v.look_text_edit));
+    // Typed text goes to the caret (line 0, column 0): "X" and a new line.
+    cx.simulate_keystrokes("x enter");
+    assert_eq!(
+        view.update(cx, |v, _| buffer(v)).as_deref(),
+        Some("x\none\ntwo")
+    );
+    cx.simulate_keystrokes("ctrl-s");
+    wait_until(cx, &view, "the save", |v| !v.look_text_saving);
+    assert_eq!(saved(&view, cx), b"x\none\ntwo".to_vec());
+    assert!(
+        view.update(cx, |v, _| v.notice.is_some()),
+        "a toast says so"
+    );
+}
+
+#[gpui::test]
+fn deleting_and_undoing_in_the_editor(cx: &mut TestAppContext) {
+    let (view, cx) = text_look(cx, "abc");
+    cx.simulate_keystrokes("ctrl-e");
+    cx.simulate_keystrokes("delete");
+    assert_eq!(view.update(cx, |v, _| buffer(v)).as_deref(), Some("bc"));
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(view.update(cx, |v, _| buffer(v)).as_deref(), Some("abc"));
+    cx.simulate_keystrokes("ctrl-y");
+    assert_eq!(view.update(cx, |v, _| buffer(v)).as_deref(), Some("bc"));
+}
+
+#[gpui::test]
+fn closing_with_unsaved_text_asks_first(cx: &mut TestAppContext) {
+    let (view, cx) = text_look(cx, "keep me");
+    cx.simulate_keystrokes("ctrl-e x");
+    assert!(view.update(cx, |v, _| v.text_has_unsaved()));
+    // Esc leaves the caret, then clears the selection; the card stays either way.
+    cx.simulate_keystrokes("escape");
+    assert!(!view.update(cx, |v, _| v.look_text_edit));
+    assert!(view.update(cx, |v, _| v.quick_look));
+    // Closing now asks, and keeps the card until the question is answered.
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("escape");
+    assert!(view.update(cx, |v, _| v.confirm_title().is_some()));
+    assert!(view.update(cx, |v, _| v.quick_look));
+    // Confirming throws the edit away and closes.
+    cx.simulate_keystrokes("enter");
+    assert!(!view.update(cx, |v, _| v.quick_look));
+    assert_eq!(saved(&view, cx), b"keep me".to_vec());
+}
+
+#[gpui::test]
+fn ime_composition_replaces_the_selection_and_commits(cx: &mut TestAppContext) {
+    let (view, cx) = text_look(cx, "hi\nthere");
+    cx.simulate_keystrokes("ctrl-e");
+    cx.simulate_keystrokes("ctrl-a");
+    assert!(view.update(cx, |v, _| v.text_has_selection()));
+    // The platform asks for the text and the selection before it starts a composition.
+    view.update_in(cx, |v, window, cx| {
+        assert_eq!(v.text_length_utf16(window, cx), Some(8));
+        let mut actual = None;
+        assert_eq!(
+            v.text_for_range(0..8, &mut actual, window, cx).as_deref(),
+            Some("hi\nthere")
+        );
+        assert_eq!(actual, Some(0..8));
+        let sel = v
+            .selected_text_range(false, window, cx)
+            .expect("a selection");
+        assert_eq!(sel.range, 0..8);
+        // Typing pinyin replaces the whole selection with a marked composition.
+        v.replace_and_mark_text_in_range(Some(0..8), "zhong", None, window, cx);
+        assert_eq!(v.marked_text_range(window, cx), Some(0..5));
+        // The next composition step replaces the marked run only.
+        v.replace_and_mark_text_in_range(Some(0..5), "中", None, window, cx);
+        assert_eq!(v.marked_text_range(window, cx), Some(0..1));
+        // Committing replaces it for good, leaving a caret after the text.
+        v.replace_text_in_range(Some(0..1), "中文", window, cx);
+        assert_eq!(v.marked_text_range(window, cx), None);
+        assert!(!v.text_has_selection());
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |v, _| buffer(v)).as_deref(),
+        Some("中文")
+    );
+    assert!(view.update(cx, |v, _| v.text_has_unsaved()));
+    cx.simulate_keystrokes("ctrl-s");
+    assert_eq!(saved(&view, cx), "中文".as_bytes().to_vec());
+}
+
+#[gpui::test]
+fn the_find_bar_takes_the_input_while_it_is_open(cx: &mut TestAppContext) {
+    let (view, cx) = text_look(cx, "one two");
+    cx.simulate_keystrokes("ctrl-e");
+    assert!(view.update(cx, |v, _| v.text_can_type()));
+    cx.simulate_keystrokes("ctrl-f");
+    assert!(view.update(cx, |v, _| v.text_find.is_some()));
+    assert!(
+        !view.update(cx, |v, _| v.text_can_type()),
+        "the field owns the input, or an IME would write into the document"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(view.update(cx, |v, _| v.text_can_type()));
+}

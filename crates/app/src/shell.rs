@@ -1365,6 +1365,11 @@ pub(crate) trait Shell: Send + Sync + 'static {
     }
     /// Decodes non-UTF-8 archive entry names with the system ANSI code page (Big5 on Traditional Chinese Windows). Pure.
     fn decode_ansi(&self, bytes: &[u8]) -> String;
+    /// Encodes `text` with the same ANSI code page [`Self::decode_ansi`] reads, for the preview's
+    /// editor saving a legacy file back. Pure. The default keeps UTF-8.
+    fn encode_ansi(&self, text: &str) -> Vec<u8> {
+        text.as_bytes().to_vec()
+    }
     /// The local drive holding `path` is solid state, where reading or writing many files at once
     /// beats one after another (a zip is extracted on several threads). `false` when unknown.
     /// Background thread.

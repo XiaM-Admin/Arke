@@ -40,6 +40,8 @@ pub(crate) enum ConfirmAction {
         purge: Vec<PathBuf>,
         follow: OpFollowUp,
     },
+    /// Quick Look's text has unsaved changes: throw them away and close the card.
+    DiscardTextEdit,
 }
 
 /// Why items to recycle would be deleted permanently instead.
@@ -268,6 +270,10 @@ impl Explorer {
                     purge_follow,
                     cx,
                 );
+            }
+            ConfirmAction::DiscardTextEdit => {
+                self.text_discard_edit();
+                self.toggle_quick_look_now(cx);
             }
         }
         cx.notify();

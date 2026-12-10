@@ -66,6 +66,20 @@ mod office;
 mod pdf_pane;
 #[path = "explorer_text.rs"]
 mod text;
+pub(crate) use text::{TextHit, TextSel};
+
+/// The find bar over a text preview: its box, the hits and the one it is on.
+pub(crate) struct TextFind {
+    pub(crate) input: gpui::Entity<TextInput>,
+    pub(crate) query: String,
+    pub(crate) hits: Vec<TextHit>,
+    pub(crate) current: usize,
+    /// The query id scan results must carry to be used.
+    pub(crate) scan: u64,
+    /// Stops the scan when the query changes or the bar closes.
+    pub(crate) cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    _subscriptions: Vec<gpui::Subscription>,
+}
 use crate::a11y::A11yExt as _;
 use crate::shell::{
     Shell, VideoCommand, VideoEvent, VideoMeta, VideoOpenOptions, VideoPlayerHandle, VideoTrackList,
@@ -1359,6 +1373,8 @@ fn load(
                     encoding,
                     lang,
                 }),
+                bom: arke_core::text::bom_len(&bytes) > 0,
+                eol: text::eol_of(&text),
             })
         }
         _ => PreviewData::Nothing,
@@ -1822,6 +1838,13 @@ impl Explorer {
         if self.preview.as_ref().map(|p| &p.path) != preview.as_ref().map(|p| &p.path) {
             self.preview_scroll.set_offset(point(px(0.), px(0.)));
             self.look_scroll.set_offset(point(px(0.), px(0.)));
+            // The text state belonged to the document that just went.
+            self.look_text_edit = false;
+            self.look_text_sel = None;
+            self.look_text_drag = None;
+            self.look_text_saving = false;
+            self.text_marked = None;
+            self.text_find = None;
         }
         self.preview = preview;
         // Playing stops with the item it was started for (and starts for the next video, if Quick
@@ -1894,6 +1917,8 @@ impl Explorer {
                                 lines,
                                 encoding,
                                 source: None,
+                                bom: false,
+                                eol: text::Eol::Lf,
                             },
                             None,
                         )),
@@ -1962,8 +1987,23 @@ impl Explorer {
         }) = &self.preview
             && doc.generation == generation
         {
-            doc.apply(update);
-            cx.notify();
+            match update {
+                TextUpdate::Found { id, hits } => self.text_find_found(id, hits, cx),
+                TextUpdate::EditReady { .. } => {
+                    doc.apply(update);
+                    self.text_edit_began(cx);
+                    cx.notify();
+                }
+                TextUpdate::EditFailed => {
+                    doc.apply(update);
+                    self.notice = Some(t!("preview.edit_unavailable").into_owned());
+                    cx.notify();
+                }
+                update => {
+                    doc.apply(update);
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -3795,7 +3835,7 @@ impl Explorer {
     /// command line, or a line for a named pipe with a command line as its fallback
     /// (`external.rs`). When neither works (exe gone, a pipe that isn't there and no fallback, a
     /// setting it can't read), Arke's Quick Look opens instead.
-    pub(super) fn space_preview(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn space_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let program = crate::external::Preview::parse(
             &crate::settings::SettingsStore::global(cx)
                 .read(cx)
@@ -3808,14 +3848,14 @@ impl Explorer {
             .flatten()
             .filter(|(path, _)| !arke_core::remote::is_remote(path));
         let (Some(program), Some((item, _))) = (program, item) else {
-            self.toggle_quick_look(cx);
+            self.toggle_quick_look(window, cx);
             return;
         };
         let program = match program {
             Ok(program) => program,
             Err(err) => {
                 log::info!("the external preview program setting can't be used, Quick Look: {err}");
-                self.toggle_quick_look(cx);
+                self.toggle_quick_look(window, cx);
                 return;
             }
         };
@@ -3831,7 +3871,7 @@ impl Explorer {
             log::info!("the external preview program did not start, Quick Look: {err}");
             let _ = this.update(cx, |this, cx| {
                 if !this.quick_look {
-                    this.toggle_quick_look(cx);
+                    this.toggle_quick_look_now(cx);
                 }
             });
         })
@@ -3839,8 +3879,26 @@ impl Explorer {
     }
 
     /// Space: toggle Quick Look. Closing fades the card out; the item (and zoom) stay until the
-    /// fade is over so the ghost doesn't change under it.
-    pub(super) fn toggle_quick_look(&mut self, cx: &mut Context<Self>) {
+    /// fade is over so the ghost doesn't change under it. Unsaved text asks before it is thrown
+    /// away.
+    pub(super) fn toggle_quick_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_look && self.text_has_unsaved() {
+            self.ask(
+                t!("preview.unsaved_title").into_owned(),
+                t!("preview.unsaved_body").into_owned(),
+                t!("preview.discard").into_owned(),
+                true,
+                super::confirm::ConfirmAction::DiscardTextEdit,
+                window,
+                cx,
+            );
+            return;
+        }
+        self.toggle_quick_look_now(cx);
+    }
+
+    /// [`Self::toggle_quick_look`] without the unsaved-text question.
+    pub(super) fn toggle_quick_look_now(&mut self, cx: &mut Context<Self>) {
         self.quick_look = !self.quick_look;
         if !self.quick_look {
             // The card is going: its picture menu goes with it.
@@ -3911,7 +3969,13 @@ impl Explorer {
     /// nothing left to show).
     pub(super) fn close_quick_look(&mut self, cx: &mut Context<Self>) {
         if self.quick_look {
-            self.toggle_quick_look(cx);
+            // Unsaved text keeps the card up: the notice says how to save or leave.
+            if self.text_has_unsaved() {
+                self.notice = Some(t!("preview.save_first").into_owned());
+                cx.notify();
+                return;
+            }
+            self.toggle_quick_look_now(cx);
         }
     }
 
@@ -4731,7 +4795,7 @@ impl Explorer {
                     .into_any_element(),
             },
             PreviewBody::Text { doc, .. } => {
-                text::code_view(doc, None, !Self::is_table_text(preview), scroll)
+                text::code_view(doc, None, !Self::is_table_text(preview), scroll, None)
             }
             PreviewBody::Archive(listing) => Self::archive_list(listing, scroll),
             PreviewBody::Gzip(inner) => div()
@@ -6175,6 +6239,1015 @@ impl Explorer {
         } else {
             false
         }
+    }
+
+    // ───────────────────────── Quick Look text ─────────────────────────
+
+    /// The document Quick Look shows as text: it, whether its lines wrap, and the file's size.
+    fn text_target(&self) -> Option<(&std::rc::Rc<text::TextDoc>, bool, u64)> {
+        if !self.quick_look {
+            return None;
+        }
+        let preview = self.preview.as_ref()?;
+        match &preview.body {
+            PreviewBody::Text {
+                doc, inner: None, ..
+            } => Some((doc, !Self::is_table_text(preview), preview.entry.size)),
+            _ => None,
+        }
+    }
+
+    /// Whether Quick Look shows text that can be selected or edited.
+    pub(super) fn text_preview_open(&self) -> bool {
+        self.text_target().is_some()
+    }
+
+    /// The Quick Look text document, when there is one.
+    fn text_doc(&self) -> Option<&std::rc::Rc<text::TextDoc>> {
+        self.text_target().map(|(doc, _, _)| doc)
+    }
+
+    /// Whether the platform's text input should go to the Quick Look editor this frame.
+    pub(crate) fn text_can_type(&self) -> bool {
+        self.text_editing() && self.text_find.is_none()
+    }
+
+    /// The platform's text input: replaces `range` (the marked range, or the selection) with
+    /// `new_text`; `mark` keeps the new text as the composition the next update replaces.
+    pub(super) fn text_ime_replace(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        mark: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.text_editing() {
+            return;
+        }
+        let Some(doc) = self.text_doc().cloned() else {
+            return;
+        };
+        let (a, b) = if let Some(range) = range_utf16 {
+            (doc.utf16_to_pos(range.start), doc.utf16_to_pos(range.end))
+        } else if let Some(marked) = self.text_marked.clone() {
+            (doc.utf16_to_pos(marked.start), doc.utf16_to_pos(marked.end))
+        } else {
+            let Some(sel) = self.look_text_sel else {
+                return;
+            };
+            sel.ordered()
+        };
+        let Some(caret) = doc.edit_replace(a, b, new_text) else {
+            return;
+        };
+        self.look_text_sel = Some(text::TextSel::caret(caret));
+        if mark && !new_text.is_empty() {
+            let start = doc.pos_to_utf16(a);
+            self.text_marked = Some(start..start + new_text.encode_utf16().count());
+        } else {
+            self.text_marked = None;
+        }
+        self.text_reveal(caret.line, cx);
+        cx.notify();
+    }
+
+    /// Whether the text buffer is being edited.
+    pub(super) fn text_editing(&self) -> bool {
+        self.look_text_edit && self.text_target().is_some_and(|(doc, _, _)| doc.editing())
+    }
+
+    /// Whether a text selection (not just a caret) is showing.
+    pub(crate) fn text_has_selection(&self) -> bool {
+        self.look_text_sel.is_some_and(|sel| !sel.is_empty())
+    }
+
+    /// Arrow Up/Down while editing: moves the caret instead of the list cursor.
+    pub(super) fn text_key_vertical(
+        &mut self,
+        dy: i32,
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.text_editing() {
+            return false;
+        }
+        self.text_move_vertical(dy, extend, cx);
+        true
+    }
+
+    /// Page Up/Down while editing: a screen of lines, two rows short of a jump.
+    pub(super) fn text_key_page(
+        &mut self,
+        down: bool,
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.text_editing() {
+            return false;
+        }
+        let line_h = text::text_row_height(self.doc_zoom());
+        let rows = (self.look_scroll.bounds().size.height / line_h).floor() as i32 - 2;
+        let rows = rows.max(1);
+        self.text_move_vertical(if down { rows } else { -rows }, extend, cx);
+        true
+    }
+
+    /// Home / End (with `whole`: Ctrl+Home / Ctrl+End, the ends of the text).
+    pub(super) fn text_key_edge(
+        &mut self,
+        end: bool,
+        whole: bool,
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.text_editing() {
+            return false;
+        }
+        self.text_move_edge(end, whole, extend, cx);
+        true
+    }
+
+    /// Left / Right (with `word`: Ctrl+Left / Ctrl+Right).
+    pub(super) fn text_key_horizontal(
+        &mut self,
+        dx: i32,
+        word: bool,
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.text_editing() {
+            return false;
+        }
+        self.text_move_horizontal(dx, word, extend, cx);
+        true
+    }
+
+    /// Esc over Quick Look's text: the caret goes first, then the selection; `false` when there
+    /// is nothing left for Esc to clear here.
+    pub(super) fn text_key_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.text_preview_open() {
+            return false;
+        }
+        if self.text_editing() {
+            self.look_text_edit = false;
+            self.look_text_drag = None;
+            cx.notify();
+            return true;
+        }
+        if self.look_text_sel.take().is_some() {
+            self.look_text_drag = None;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// Keys while editing that the list's bindings don't take: Shift+arrows and Shift+Home/End,
+    /// Delete, word jumps and deletes with Ctrl, Shift+Enter, and the typed characters.
+    pub(super) fn text_key_edit(&mut self, ks: &gpui::Keystroke, cx: &mut Context<Self>) {
+        let key = ks.key.as_str();
+        let shift = ks.modifiers.shift;
+        if ks.modifiers.control {
+            match key {
+                "backspace" => {
+                    self.text_backspace(true, cx);
+                }
+                "delete" => {
+                    self.text_delete(true, cx);
+                }
+                "left" => self.text_move_horizontal(-1, true, shift, cx),
+                "right" => self.text_move_horizontal(1, true, shift, cx),
+                "home" => self.text_move_edge(false, true, shift, cx),
+                "end" => self.text_move_edge(true, true, shift, cx),
+                // Ctrl+A, C, F, S, Z and Y are bound actions.
+                _ => {}
+            }
+            return;
+        }
+        match key {
+            "left" if shift => self.text_move_horizontal(-1, false, true, cx),
+            "right" if shift => self.text_move_horizontal(1, false, true, cx),
+            "home" if shift => self.text_move_edge(false, false, true, cx),
+            "end" if shift => self.text_move_edge(true, false, true, cx),
+            "delete" => {
+                self.text_delete(false, cx);
+            }
+            "enter" if shift => {
+                self.text_insert("\n", cx);
+            }
+            // Focus moves on: Tab is not a character here.
+            "tab" => {}
+            // Plain Enter, Backspace, the arrows, Home/End and Esc come in as actions.
+            "enter" | "backspace" | "left" | "right" | "up" | "down" | "home" | "end"
+            | "escape" | "pageup" | "pagedown" => {}
+            _ => {
+                if let Some(text) = ks.key_char.as_deref()
+                    && !text.is_empty()
+                    && !text.chars().any(char::is_control)
+                {
+                    self.text_insert(text, cx);
+                }
+            }
+        }
+    }
+
+    /// Places the selection or caret and repaints.
+    fn text_set_selection(&mut self, sel: text::TextSel, cx: &mut Context<Self>) {
+        self.look_text_sel = Some(sel);
+        self.text_reveal(sel.head.line, cx);
+        cx.notify();
+    }
+
+    /// Scrolls the view so `line` is visible, with two rows of context around it.
+    fn text_reveal(&mut self, line: usize, cx: &mut Context<Self>) {
+        let Some((doc, wrap, _)) = self.text_target() else {
+            return;
+        };
+        let zoom = self.doc_zoom();
+        let row = text::text_row_of(doc, zoom, wrap, line);
+        let line_h = text::text_row_height(zoom);
+        let top = text::text_pad(zoom) + line_h * row as f32;
+        let view = self.look_scroll.bounds();
+        if view.size.height <= Pixels::ZERO {
+            return;
+        }
+        let offset = self.look_scroll.offset();
+        let shown = -offset.y;
+        let margin = line_h * 2.;
+        let want = if top - margin < shown {
+            top - margin
+        } else if top + line_h + margin > shown + view.size.height {
+            top + line_h + margin - view.size.height
+        } else {
+            return;
+        };
+        let max = (self.look_area().height - view.size.height).max(Pixels::ZERO);
+        self.look_scroll
+            .set_offset(point(offset.x, (-want).clamp(-max, Pixels::ZERO)));
+        cx.notify();
+    }
+
+    /// A click in the text: place the caret, select a word (double) or a line (triple), or extend
+    /// the selection with Shift. `false` when the point is outside the text.
+    pub(super) fn text_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((doc, wrap, _)) = self.text_target() else {
+            return false;
+        };
+        let doc = std::rc::Rc::clone(doc);
+        let zoom = self.doc_zoom();
+        let Some(pos) =
+            text::text_pos_at(&doc, zoom, wrap, &self.look_scroll, window, event.position)
+        else {
+            return false;
+        };
+        let mut sel = match event.click_count {
+            0 | 1 => text::TextSel::caret(pos),
+            2 => {
+                let len = doc.loaded_len(pos.line).unwrap_or(0);
+                let body = doc.line_text(pos.line).unwrap_or_default();
+                let (start, end) = text::word_at(&body, pos.col.min(len));
+                text::TextSel {
+                    anchor: text::TextPos::new(pos.line, start),
+                    head: text::TextPos::new(pos.line, end),
+                }
+            }
+            _ => {
+                let next = (pos.line + 1).min(doc.count().saturating_sub(1));
+                text::TextSel {
+                    anchor: text::TextPos::new(pos.line, 0),
+                    head: text::TextPos::new(next, if next == pos.line { usize::MAX } else { 0 }),
+                }
+            }
+        };
+        if event.modifiers.shift
+            && let Some(old) = self.look_text_sel
+        {
+            sel.anchor = old.anchor;
+        }
+        self.look_text_drag = Some(sel);
+        self.text_set_selection(sel, cx);
+        true
+    }
+
+    /// Extends the selection while the left button is held.
+    pub(super) fn text_mouse_drag(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.pressed_button != Some(MouseButton::Left) {
+            return false;
+        }
+        let Some(anchor) = self.look_text_drag.map(|drag| drag.anchor) else {
+            return false;
+        };
+        let Some((doc, wrap, _)) = self.text_target() else {
+            return false;
+        };
+        let doc = std::rc::Rc::clone(doc);
+        let zoom = self.doc_zoom();
+        let Some(pos) =
+            text::text_pos_at(&doc, zoom, wrap, &self.look_scroll, window, event.position)
+        else {
+            return false;
+        };
+        if self.look_text_sel == Some(text::TextSel { anchor, head: pos }) {
+            return true;
+        }
+        self.look_text_sel = Some(text::TextSel { anchor, head: pos });
+        cx.notify();
+        true
+    }
+
+    /// The button was released: the drag is over (the selection stays).
+    pub(super) fn text_mouse_up(&mut self) {
+        self.look_text_drag = None;
+    }
+
+    /// Ctrl+A: selects the whole text.
+    pub(super) fn text_select_all(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((doc, _, _)) = self.text_target() else {
+            return false;
+        };
+        let count = doc.count();
+        if count == 0 {
+            return false;
+        }
+        let sel = text::TextSel {
+            anchor: text::TextPos::new(0, 0),
+            head: text::TextPos::new(count - 1, usize::MAX),
+        };
+        self.look_text_drag = None;
+        self.look_text_sel = Some(sel);
+        cx.notify();
+        true
+    }
+
+    /// Ctrl+C with text selected: puts the characters on the clipboard instead of copying the
+    /// file. `false` when there is no selection to copy.
+    pub(super) fn text_copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.text_has_selection() {
+            return false;
+        }
+        let Some((doc, _, _)) = self.text_target() else {
+            return false;
+        };
+        let Some(sel) = self.look_text_sel else {
+            return false;
+        };
+        let (a, b) = sel.ordered();
+        if a == b {
+            return false;
+        }
+        let doc = std::rc::Rc::clone(doc);
+        match doc.text_in(a, b) {
+            Some(text) if !text.is_empty() => {
+                let text = text.replace('\n', "\r\n");
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                true
+            }
+            Some(_) => true,
+            None => {
+                // Part of the selection hasn't been read yet: read the file and copy what it
+                // holds when the read lands.
+                self.text_copy_async(a, b, cx);
+                true
+            }
+        }
+    }
+
+    /// Reads the selected lines in the background (a selection past the blocks in memory) and
+    /// copies them when they arrive.
+    fn text_copy_async(&mut self, a: text::TextPos, b: text::TextPos, cx: &mut Context<Self>) {
+        let Some(preview) = self.preview.as_ref() else {
+            return;
+        };
+        let path = preview.path.clone();
+        let generation = match &preview.body {
+            PreviewBody::Text { doc, .. } => doc.generation,
+            _ => return,
+        };
+        let token = self.look_text_copy.wrapping_add(1);
+        self.look_text_copy = token;
+        let fs = std::sync::Arc::clone(&self.services.fs);
+        let shell = std::sync::Arc::clone(&self.services.shell);
+        let tx = self.events_tx.clone();
+        text::copy_in_background(text::CopyJob {
+            path,
+            fs,
+            shell,
+            tx,
+            generation,
+            token,
+            start: a,
+            end: b,
+        });
+        let _ = cx;
+    }
+
+    /// Ctrl+V: pastes the clipboard's text at the caret, one line break style.
+    pub(super) fn text_paste(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.text_editing() {
+            return false;
+        }
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return true;
+        };
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        self.text_insert(&text, cx);
+        true
+    }
+
+    /// Ctrl+E: starts or leaves editing the text in Quick Look.
+    pub(super) fn text_toggle_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.text_preview_open() {
+            return false;
+        }
+        if self.look_text_edit {
+            self.look_text_edit = false;
+            cx.notify();
+            return true;
+        }
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| arke_core::remote::is_remote(&preview.path))
+        {
+            self.notice = Some(t!("preview.edit_remote").into_owned());
+            cx.notify();
+            return true;
+        }
+        let Some((doc, _, size)) = self.text_target() else {
+            return false;
+        };
+        let doc = std::rc::Rc::clone(doc);
+        match doc.begin_edit(size) {
+            text::EditStart::Ready => {
+                self.text_edit_began(cx);
+            }
+            text::EditStart::Loading => {
+                self.notice = Some(t!("preview.edit_loading").into_owned());
+                cx.notify();
+            }
+            text::EditStart::TooBig => {
+                self.notice = Some(t!("preview.edit_too_big").into_owned());
+                cx.notify();
+            }
+            text::EditStart::Unavailable => {
+                self.notice = Some(t!("preview.edit_unavailable").into_owned());
+                cx.notify();
+            }
+        }
+        true
+    }
+
+    /// The whole file is in memory: show the caret and start taking keys.
+    pub(super) fn text_edit_began(&mut self, cx: &mut Context<Self>) {
+        self.look_text_edit = true;
+        let caret = self
+            .look_text_sel
+            .map_or(text::TextPos::new(0, 0), |sel| sel.head);
+        self.look_text_sel = Some(text::TextSel::caret(caret));
+        self.text_reveal(caret.line, cx);
+        cx.notify();
+    }
+
+    /// The caret (or selection head) and the line it is on.
+    fn text_caret(&self) -> Option<text::TextPos> {
+        self.look_text_sel.map(|sel| sel.head)
+    }
+
+    fn text_line(&self, line: usize) -> (String, usize) {
+        let Some((doc, _, _)) = self.text_target() else {
+            return (String::new(), 0);
+        };
+        let text = doc.line_text(line).unwrap_or_default();
+        let len = text.len();
+        (text, len)
+    }
+
+    /// Moves the caret by `dx` characters on its line, or by words when `word`.
+    fn text_move_horizontal(&mut self, dx: i32, word: bool, extend: bool, cx: &mut Context<Self>) {
+        let Some(caret) = self.text_caret() else {
+            return;
+        };
+        let (text, len) = self.text_line(caret.line);
+        let col = caret.col.min(len);
+        let col = if word {
+            if dx < 0 {
+                text::prev_word(&text, col)
+            } else {
+                text::next_word(&text, col)
+            }
+        } else if dx < 0 {
+            text::prev_char(&text, col)
+        } else {
+            text::next_char(&text, col)
+        };
+        self.text_move_to(text::TextPos::new(caret.line, col), extend, cx);
+    }
+
+    /// Moves the caret a line up or down, keeping its column where the line is that long.
+    fn text_move_vertical(&mut self, dy: i32, extend: bool, cx: &mut Context<Self>) {
+        let Some(caret) = self.text_caret() else {
+            return;
+        };
+        let count = self.text_target().map_or(0, |(doc, _, _)| doc.count());
+        if count == 0 {
+            return;
+        }
+        let line = if dy < 0 {
+            caret.line.saturating_sub(1)
+        } else {
+            (caret.line + 1).min(count - 1)
+        };
+        let (_, len) = self.text_line(line);
+        self.text_move_to(text::TextPos::new(line, caret.col.min(len)), extend, cx);
+    }
+
+    fn text_move_to(&mut self, pos: text::TextPos, extend: bool, cx: &mut Context<Self>) {
+        let anchor = if extend {
+            self.look_text_sel.map_or(pos, |sel| sel.anchor)
+        } else {
+            pos
+        };
+        self.look_text_sel = Some(text::TextSel { anchor, head: pos });
+        self.text_reveal(pos.line, cx);
+        cx.notify();
+    }
+
+    /// Home / End (Ctrl goes to the start or end of the text).
+    fn text_move_edge(&mut self, end: bool, whole: bool, extend: bool, cx: &mut Context<Self>) {
+        let Some(caret) = self.text_caret() else {
+            return;
+        };
+        let count = self.text_target().map_or(0, |(doc, _, _)| doc.count());
+        let (line, col) = if whole {
+            let line = if end { count.saturating_sub(1) } else { 0 };
+            (line, if end { usize::MAX } else { 0 })
+        } else {
+            (caret.line, if end { usize::MAX } else { 0 })
+        };
+        self.text_move_to(text::TextPos::new(line, col), extend, cx);
+    }
+
+    /// Replaces the selection with `text` (typing, Enter, a paste). `false` when not editing.
+    pub(super) fn text_insert(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        if !self.text_editing() {
+            return false;
+        }
+        let Some(sel) = self.look_text_sel else {
+            return false;
+        };
+        let Some((doc, _, _)) = self.text_target() else {
+            return false;
+        };
+        let doc = std::rc::Rc::clone(doc);
+        let (a, b) = sel.ordered();
+        let Some(caret) = doc.edit_replace(a, b, text) else {
+            return false;
+        };
+        self.look_text_sel = Some(text::TextSel::caret(caret));
+        self.text_reveal(caret.line, cx);
+        cx.notify();
+        true
+    }
+
+    /// Backspace: deletes the selection, or the character (word) before the caret.
+    pub(super) fn text_backspace(&mut self, word: bool, cx: &mut Context<Self>) -> bool {
+        if !self.text_editing() {
+            return false;
+        }
+        let Some(sel) = self.look_text_sel else {
+            return false;
+        };
+        let (a, b) = sel.ordered();
+        if a != b {
+            return self.text_insert("", cx);
+        }
+        let Some(caret) = self.text_caret() else {
+            return false;
+        };
+        if caret.line == 0 && caret.col == 0 {
+            return false;
+        }
+        let (text, len) = self.text_line(caret.line);
+        if caret.col == 0 {
+            // Join with the line above at its end.
+            let (above, above_len) = self.text_line(caret.line - 1);
+            let _ = text;
+            self.text_replace(
+                text::TextPos::new(caret.line - 1, above_len),
+                text::TextPos::new(caret.line, 0),
+                "",
+                cx,
+            );
+            let _ = above;
+            return true;
+        }
+        let col = caret.col.min(len);
+        let from = if word {
+            text::prev_word(&text, col)
+        } else {
+            text::prev_char(&text, col)
+        };
+        self.text_replace(
+            text::TextPos::new(caret.line, from),
+            text::TextPos::new(caret.line, col),
+            "",
+            cx,
+        )
+    }
+
+    /// Delete: deletes the selection, or the character after the caret.
+    pub(super) fn text_delete(&mut self, word: bool, cx: &mut Context<Self>) -> bool {
+        if !self.text_editing() {
+            return false;
+        }
+        let Some(sel) = self.look_text_sel else {
+            return false;
+        };
+        let (a, b) = sel.ordered();
+        if a != b {
+            return self.text_insert("", cx);
+        }
+        let Some(caret) = self.text_caret() else {
+            return false;
+        };
+        let (text, len) = self.text_line(caret.line);
+        let count = self.text_target().map_or(0, |(doc, _, _)| doc.count());
+        if caret.col >= len && caret.line + 1 >= count {
+            return false;
+        }
+        let to = if caret.col >= len {
+            text::TextPos::new(caret.line + 1, 0)
+        } else {
+            let to = if word {
+                text::next_word(&text, caret.col)
+            } else {
+                text::next_char(&text, caret.col)
+            };
+            text::TextPos::new(caret.line, to)
+        };
+        self.text_replace(
+            text::TextPos::new(caret.line, caret.col.min(len)),
+            to,
+            "",
+            cx,
+        )
+    }
+
+    fn text_replace(
+        &mut self,
+        a: text::TextPos,
+        b: text::TextPos,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((doc, _, _)) = self.text_target() else {
+            return false;
+        };
+        let doc = std::rc::Rc::clone(doc);
+        let Some(caret) = doc.edit_replace(a, b, text) else {
+            return false;
+        };
+        self.look_text_sel = Some(text::TextSel::caret(caret));
+        self.text_reveal(caret.line, cx);
+        cx.notify();
+        true
+    }
+
+    /// Ctrl+Z / Ctrl+Y.
+    pub(super) fn text_undo(&mut self, redo: bool, cx: &mut Context<Self>) -> bool {
+        if !self.text_editing() {
+            return false;
+        }
+        let Some((doc, _, _)) = self.text_target() else {
+            return false;
+        };
+        let doc = std::rc::Rc::clone(doc);
+        let caret = if redo {
+            doc.edit_redo()
+        } else {
+            doc.edit_undo()
+        };
+        let Some(caret) = caret else {
+            return true;
+        };
+        self.look_text_sel = Some(text::TextSel::caret(caret));
+        self.text_reveal(caret.line, cx);
+        cx.notify();
+        true
+    }
+
+    /// Ctrl+S: writes the buffer back in the file's own encoding.
+    pub(super) fn text_save(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.text_editing() || self.look_text_saving {
+            return false;
+        }
+        let Some(preview) = self.preview.as_ref() else {
+            return false;
+        };
+        let (path, generation, body) = match &preview.body {
+            PreviewBody::Text { doc, .. } => (
+                preview.path.clone(),
+                doc.generation,
+                doc.edit_bytes(self.services.shell.as_ref()),
+            ),
+            _ => return false,
+        };
+        let Some(bytes) = body else {
+            return false;
+        };
+        let fs = std::sync::Arc::clone(&self.services.fs);
+        let tx = self.events_tx.clone();
+        self.look_text_saving = true;
+        text::save_in_background(fs, path, bytes, generation, tx);
+        cx.notify();
+        true
+    }
+
+    /// The save came back: clear the modified mark, or say why it failed.
+    pub(super) fn handle_text_saved(
+        &mut self,
+        generation: u64,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.look_text_saving = false;
+        let Some(preview) = self.preview.as_mut() else {
+            return;
+        };
+        let PreviewBody::Text { doc, .. } = &preview.body else {
+            return;
+        };
+        if doc.generation != generation {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                doc.edit_saved();
+                self.notice = Some(t!("preview.saved").into_owned());
+            }
+            Err(error) => {
+                self.error = Some(t!("preview.save_failed", error = error).into_owned());
+            }
+        }
+        cx.notify();
+    }
+
+    /// Saves nothing but has unsaved text: the close guard asks before Quick Look goes.
+    pub(crate) fn text_has_unsaved(&self) -> bool {
+        self.text_target()
+            .is_some_and(|(doc, _, _)| doc.editing() && doc.edit_dirty())
+    }
+
+    /// Throws the edit buffer away (the preview is closing).
+    pub(super) fn text_discard_edit(&mut self) {
+        if let Some((doc, _, _)) = self.text_target() {
+            doc.edit_discard();
+        }
+        self.look_text_edit = false;
+        self.look_text_sel = None;
+        self.look_text_drag = None;
+    }
+
+    // ───────────────────────── Quick Look text find ─────────────────────────
+
+    /// Ctrl+F over a text preview: opens the find bar (or focuses it again).
+    pub(super) fn open_text_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.text_target().is_none() {
+            return false;
+        }
+        if let Some(find) = self.text_find.as_ref() {
+            let focus = find.input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            cx.notify();
+            return true;
+        }
+        let input = cx.new(|cx| crate::text_input::TextInput::new(t!("preview.find_in"), cx));
+        let focus = input.read(cx).focus_handle(cx);
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &crate::text_input::InputEvent, window, cx| match event {
+                crate::text_input::InputEvent::Changed => this.text_find_changed(true, cx),
+                crate::text_input::InputEvent::Confirm => this.text_find_step(true, cx),
+                crate::text_input::InputEvent::Cancel => this.close_text_find(window, cx),
+            },
+        );
+        self.text_find = Some(TextFind {
+            input,
+            query: String::new(),
+            hits: Vec::new(),
+            current: 0,
+            scan: 0,
+            cancel: std::sync::Arc::default(),
+            _subscriptions: vec![subscription],
+        });
+        window.focus(&focus, cx);
+        cx.notify();
+        true
+    }
+
+    /// The query changed: find it again (in the buffer while editing, in the file when reading).
+    fn text_find_changed(&mut self, select_first: bool, cx: &mut Context<Self>) {
+        let query = self
+            .text_find
+            .as_ref()
+            .map(|find| find.input.read(cx).text().trim().to_string())
+            .unwrap_or_default();
+        let Some(find) = self.text_find.as_mut() else {
+            return;
+        };
+        find.query.clone_from(&query);
+        find.current = 0;
+        find.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        find.cancel = std::sync::Arc::default();
+        find.scan = find.scan.wrapping_add(1);
+        find.hits.clear();
+        let scan = find.scan;
+        let cancel = std::sync::Arc::clone(&find.cancel);
+        if query.is_empty() {
+            cx.notify();
+            return;
+        }
+        if let Some((doc, _, _)) = self.text_target()
+            && doc.editing()
+        {
+            let hits = doc.find_in_buffer(&query).unwrap_or_default();
+            if let Some(find) = self.text_find.as_mut() {
+                find.hits = hits;
+            }
+            if select_first {
+                self.text_find_select_current(cx);
+            }
+            cx.notify();
+            return;
+        }
+        let Some(preview) = self.preview.as_ref() else {
+            return;
+        };
+        let path = preview.path.clone();
+        let generation = match &preview.body {
+            PreviewBody::Text { doc, .. } => doc.generation,
+            _ => return,
+        };
+        let job = text::FindJob {
+            path,
+            fs: std::sync::Arc::clone(&self.services.fs),
+            shell: std::sync::Arc::clone(&self.services.shell),
+            tx: self.events_tx.clone(),
+            generation,
+            id: scan,
+            query,
+            cancel,
+        };
+        text::find_in_background(job);
+        cx.notify();
+    }
+
+    /// Hits for the current query landed (from the background scan).
+    pub(super) fn text_find_found(
+        &mut self,
+        id: u64,
+        hits: Vec<text::TextHit>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(find) = self.text_find.as_mut() else {
+            return;
+        };
+        if find.scan != id {
+            return;
+        }
+        find.hits = hits;
+        find.current = 0;
+        self.text_find_select_current(cx);
+        cx.notify();
+    }
+
+    /// Selects the hit the find bar is on and scrolls it into view.
+    fn text_find_select_current(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = self.text_find.as_ref() else {
+            return;
+        };
+        let Some(hit) = find.hits.get(find.current).copied() else {
+            return;
+        };
+        self.look_text_sel = Some(text::TextSel {
+            anchor: text::TextPos::new(hit.line, hit.start),
+            head: text::TextPos::new(hit.line, hit.end),
+        });
+        self.text_reveal(hit.line, cx);
+        cx.notify();
+    }
+
+    /// Enter, Shift+Enter or the arrows: step through the hits, wrapping.
+    fn text_find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(find) = self.text_find.as_mut() else {
+            return;
+        };
+        if find.hits.is_empty() {
+            return;
+        }
+        let len = find.hits.len();
+        find.current = if forward {
+            (find.current + 1) % len
+        } else {
+            (find.current + len - 1) % len
+        };
+        self.text_find_select_current(cx);
+    }
+
+    /// Esc or the close button: the bar and its highlights go.
+    pub(super) fn close_text_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(find) = self.text_find.take() {
+            find.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            self.look_text_sel = None;
+            self.look_text_drag = None;
+            window.focus(&self.list_focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// The find bar floating over the text.
+    fn text_find_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(find) = self.text_find.as_ref() else {
+            return div().into_any_element();
+        };
+        let total = find.hits.len();
+        let position = if total == 0 {
+            if find.query.is_empty() {
+                String::new()
+            } else {
+                t!("preview.no_matches").into_owned()
+            }
+        } else {
+            format!("{} / {total}", find.current + 1)
+        };
+        div()
+            .absolute()
+            .top(px(10.))
+            .left(px(0.))
+            .right(px(0.))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .debug_selector(|| "ql-text-find".into())
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_6())
+                    .px(theme::s_8())
+                    .py(theme::s_4())
+                    .rounded(theme::R_FULL)
+                    .bg(theme::card())
+                    .shadow(theme::elev_float())
+                    .child(div().w(px(220.)).child(find.input.clone()))
+                    .child(
+                        div()
+                            .min_w(px(52.))
+                            .text_size(theme::fs_12())
+                            .text_color(theme::text_muted())
+                            .child(position),
+                    )
+                    .child(Self::pdf_find_button(
+                        "ql-text-find-prev",
+                        "↑",
+                        cx,
+                        |this, cx| this.text_find_step(false, cx),
+                    ))
+                    .child(Self::pdf_find_button(
+                        "ql-text-find-next",
+                        "↓",
+                        cx,
+                        |this, cx| this.text_find_step(true, cx),
+                    ))
+                    .child(
+                        div()
+                            .id("ql-text-find-close")
+                            .size(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme::R_FULL)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme::wash_strong()))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.close_text_find(window, cx);
+                            }))
+                            .child("×"),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// Closes the outline panel (Esc); returns whether it was open.
@@ -8148,8 +9221,14 @@ impl Explorer {
             PreviewBody::Image { .. } | PreviewBody::Pdf(_)
         );
         let up = -std::f32::consts::FRAC_PI_2;
+        let text = matches!(&preview.body, PreviewBody::Text { inner: None, .. });
+        let editing = text && self.text_editing();
         let hints = (width >= look_hints_min_w())
-            .then(|| Self::look_hints(index, total, video, pages, rotate, width, window, cx))
+            .then(|| {
+                Self::look_hints(
+                    index, total, video, pages, rotate, text, editing, width, window, cx,
+                )
+            })
             .flatten();
         div()
             .debug_selector(|| "ql-footer".into())
@@ -8220,6 +9299,8 @@ impl Explorer {
         video: bool,
         pages: bool,
         rotate: bool,
+        text: bool,
+        editing: bool,
         width: Pixels,
         window: &Window,
         cx: &mut Context<Self>,
@@ -8232,8 +9313,19 @@ impl Explorer {
                 .sum::<Pixels>()
                 + theme::s_2() * (group.len() as f32 - 1.)
         };
-        let base =
-            group_w(&HINT_MOVE) + group_w(&HINT_OPEN) + group_w(&HINT_CLOSE) + theme::s_8() * 2.;
+        // Quick Look's text always offers Ctrl+F, and Ctrl+E (Ctrl+S while editing).
+        let text_group: Option<&[LookHint]> = text.then(|| {
+            if editing {
+                &HINT_TEXT_EDIT[..]
+            } else {
+                &HINT_TEXT_READ[..]
+            }
+        });
+        let base = group_w(&HINT_MOVE)
+            + group_w(&HINT_OPEN)
+            + group_w(&HINT_CLOSE)
+            + theme::s_8() * 2.
+            + text_group.map_or(Pixels::ZERO, |group| theme::s_8() + group_w(group));
         if base > available {
             return None;
         }
@@ -8261,6 +9353,9 @@ impl Explorer {
             extras.push(group);
         }
         let mut shown: Vec<&[LookHint]> = vec![&HINT_MOVE];
+        if let Some(group) = text_group {
+            shown.push(group);
+        }
         shown.extend(extras);
         shown.push(&HINT_OPEN);
         shown.push(&HINT_CLOSE);
@@ -8305,6 +9400,15 @@ impl Explorer {
             }
             LookHint::RotateLeft => {
                 self.rotate_look(false, window.scale_factor(), cx);
+            }
+            LookHint::TextEdit => {
+                self.text_toggle_edit(cx);
+            }
+            LookHint::TextSave => {
+                self.text_save(cx);
+            }
+            LookHint::TextFind => {
+                self.open_text_find(window, cx);
             }
             LookHint::Open => self.look_open(window, cx),
             LookHint::Close => {
@@ -8808,6 +9912,9 @@ enum LookHint {
     PageNext,
     RotateRight,
     RotateLeft,
+    TextEdit,
+    TextSave,
+    TextFind,
     Open,
     Close,
 }
@@ -8825,6 +9932,9 @@ impl LookHint {
             Self::PageNext => "page-next",
             Self::RotateRight => "rotate-right",
             Self::RotateLeft => "rotate-left",
+            Self::TextEdit => "edit",
+            Self::TextSave => "save",
+            Self::TextFind => "find",
             Self::Open => "open",
             Self::Close => "close",
         }
@@ -8841,6 +9951,9 @@ impl LookHint {
             Self::SeekForward | Self::PageNext => &["→"],
             Self::RotateRight => &["Ctrl+Shift", "+"],
             Self::RotateLeft => &["Ctrl+Shift", "-"],
+            Self::TextEdit => &["Ctrl", "E"],
+            Self::TextSave => &["Ctrl", "S"],
+            Self::TextFind => &["Ctrl", "F"],
             Self::Open => &["Enter"],
             Self::Close => &["Esc"],
         }
@@ -8873,6 +9986,9 @@ impl LookHint {
             Self::PageNext => t!("preview.next_page").into_owned(),
             Self::RotateRight => t!("preview.ql_hint_rotate_right").into_owned(),
             Self::RotateLeft => t!("preview.ql_hint_rotate_left").into_owned(),
+            Self::TextEdit => t!("preview.ql_hint_edit").into_owned(),
+            Self::TextSave => t!("preview.ql_hint_save").into_owned(),
+            Self::TextFind => t!("preview.ql_hint_find").into_owned(),
             Self::Open => t!("menu.open").into_owned(),
             Self::Close => t!("toast.close").into_owned(),
         }
@@ -8894,6 +10010,8 @@ const HINT_PLAY: [LookHint; 1] = [LookHint::Play];
 const HINT_SEEK: [LookHint; 2] = [LookHint::SeekBack, LookHint::SeekForward];
 const HINT_PAGES: [LookHint; 2] = [LookHint::PagePrev, LookHint::PageNext];
 const HINT_ROTATE: [LookHint; 2] = [LookHint::RotateRight, LookHint::RotateLeft];
+const HINT_TEXT_READ: [LookHint; 2] = [LookHint::TextEdit, LookHint::TextFind];
+const HINT_TEXT_EDIT: [LookHint; 2] = [LookHint::TextSave, LookHint::TextFind];
 const HINT_OPEN: [LookHint; 1] = [LookHint::Open];
 const HINT_CLOSE: [LookHint; 1] = [LookHint::Close];
 
@@ -10079,12 +11197,92 @@ impl Explorer {
             PreviewBody::Video(view) => return self.video_look(preview, view, cx),
             PreviewBody::Text { doc, .. } => {
                 let wrap = !Self::is_table_text(preview);
-                return Self::with_preview_scrollbars(
-                    text::code_view(doc, Some(zoom), wrap, &self.look_scroll),
+                let hits = self
+                    .text_find
+                    .as_ref()
+                    .map_or(&[][..], |find| find.hits.as_slice());
+                let decor = text::TextDecor {
+                    sel: self.look_text_sel,
+                    hits,
+                    current_hit: self
+                        .text_find
+                        .as_ref()
+                        .filter(|find| !find.hits.is_empty())
+                        .map(|find| find.current),
+                    caret: self.look_text_edit && doc.editing(),
+                };
+                // The handlers read the pointer in window space against the scroll view's bounds,
+                // so they sit on the view's own box, inside the scrollbars.
+                let body = div()
+                    .relative()
+                    .size_full()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            if this.text_mouse_down(event, window, cx) {
+                                cx.stop_propagation();
+                            }
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                        if this.text_mouse_drag(event, window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                            this.text_mouse_up();
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                            this.text_mouse_up();
+                            cx.notify();
+                        }),
+                    )
+                    .child(text::code_view(
+                        doc,
+                        Some(zoom),
+                        wrap,
+                        &self.look_scroll,
+                        Some(&decor),
+                    ))
+                    // The editor takes the platform's text input, so IME compositions (Chinese,
+                    // Japanese, Korean) write into the buffer. Registered in prepaint, as GPUI
+                    // asks; the find bar has its own field and registers its own.
+                    .when(self.text_can_type(), |d| {
+                        let input = cx.entity();
+                        let focus = self.list_focus.clone();
+                        d.child(
+                            gpui::canvas(
+                                |_, _, _| {},
+                                move |bounds, _, window, cx| {
+                                    window.handle_input(
+                                        &focus,
+                                        gpui::ElementInputHandler::new(bounds, input.clone()),
+                                        cx,
+                                    );
+                                },
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                    });
+                let scrolled = Self::with_preview_scrollbars(
+                    body.into_any_element(),
                     &self.look_scroll,
                     &self.look_scrollbar,
                     (!wrap).then_some(&self.look_hscrollbar),
                 );
+                return div()
+                    .relative()
+                    .size_full()
+                    .child(scrolled)
+                    .child(self.text_find_bar(cx))
+                    .into_any_element();
             }
             PreviewBody::Markdown(text) => {
                 let page = div()
@@ -10444,6 +11642,121 @@ fn kind_counts(entries: &[&Entry]) -> Vec<(String, FileKind, usize)> {
     }
     kinds.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
     kinds
+}
+
+/// The platform's text input for Quick Look's editor: typed text, and IME composition (Chinese,
+/// Japanese, Korean) which arrives here rather than as key presses.
+impl gpui::EntityInputHandler for Explorer {
+    fn text_for_range(
+        &mut self,
+        range_utf16: std::ops::Range<usize>,
+        actual_range: &mut Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let doc = self.text_doc()?;
+        let end = doc.utf16_len();
+        let start = range_utf16.start.min(end);
+        let stop = range_utf16.end.min(end).max(start);
+        actual_range.replace(start..stop);
+        doc.text_in(doc.utf16_to_pos(start), doc.utf16_to_pos(stop))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<gpui::UTF16Selection> {
+        let doc = self.text_doc()?;
+        let sel = self.look_text_sel?;
+        let (a, b) = sel.ordered();
+        Some(gpui::UTF16Selection {
+            range: doc.pos_to_utf16(a)..doc.pos_to_utf16(b),
+            reversed: sel.head < sel.anchor,
+        })
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: std::ops::Range<usize>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.text_doc().cloned() else {
+            return;
+        };
+        let sel = text::TextSel {
+            anchor: doc.utf16_to_pos(range_utf16.start),
+            head: doc.utf16_to_pos(range_utf16.end),
+        };
+        self.look_text_sel = Some(sel);
+        cx.notify();
+    }
+
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        self.text_doc().map(|doc| doc.utf16_len())
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        self.text_marked.clone()
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.text_marked.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.text_marked = None;
+        self.text_ime_replace(range_utf16, new_text, false, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        _new_selected_range_utf16: Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.text_ime_replace(range_utf16, new_text, true, cx);
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: std::ops::Range<usize>,
+        bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        // The candidate window sits under the text area (its line is not measured here).
+        Some(bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
 }
 
 #[cfg(test)]

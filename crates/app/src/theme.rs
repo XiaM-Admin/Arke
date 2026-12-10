@@ -1174,6 +1174,10 @@ pub(crate) fn signal_line() -> Rgba {
 pub(crate) fn text_selection() -> Rgba {
     alpha(signal(), 0.28)
 }
+/// A find hit other than the one the find bar is on, quieter than a selection.
+pub(crate) fn find_hit() -> Rgba {
+    alpha(signal(), 0.16)
+}
 /// Text on the signal color.
 pub(crate) fn on_signal() -> Rgba {
     accent(1).unwrap_or_else(|| p().on_signal)

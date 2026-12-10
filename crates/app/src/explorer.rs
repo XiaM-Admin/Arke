@@ -198,6 +198,13 @@ actions!(
         LookRotateLeft,
         /// F11 in Quick Look on a video: the window goes fullscreen over the card, and back.
         ToggleLookFullscreen,
+        /// Ctrl+E in Quick Look on text: edit the file in place, and back to reading.
+        TextEdit,
+        /// Ctrl+S while editing Quick Look's text: write the buffer back to the file.
+        TextSave,
+        /// Ctrl+Z / Ctrl+Y while editing Quick Look's text.
+        TextUndo,
+        TextRedo,
     ]
 );
 
@@ -247,6 +254,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // Ctrl+Shift+= / Ctrl+Shift+- turn a picture or a PDF page; bound below through
         // KeyBinding::load, because Windows reports those keys as `+` and `_`, without Shift.
         KeyBinding::new("f11", ToggleLookFullscreen, list),
+        // Quick Look's text editor: reading stays the default, Ctrl+E opens the caret. Ctrl+S and
+        // Ctrl+Z / Ctrl+Y only act while editing, and pass on to the file operations otherwise.
+        KeyBinding::new("ctrl-e", TextEdit, list),
+        KeyBinding::new("ctrl-s", TextSave, list),
+        KeyBinding::new("ctrl-z", TextUndo, list),
+        KeyBinding::new("ctrl-y", TextRedo, list),
         // Down in the filter box moves focus to the list.
         KeyBinding::new("down", SelectNext, filter),
         KeyBinding::new("alt-up", GoUp, root),
@@ -353,6 +366,17 @@ pub(crate) enum AppEvent {
     },
     /// Status bar message (Ok) or error (Err), already as display text.
     Notice(Result<String, String>),
+    /// Quick Look's text editor wrote its file (`Err` is the user-facing reason).
+    TextSaved {
+        generation: u64,
+        result: Result<(), String>,
+    },
+    /// A selection past the blocks in memory was read for the clipboard.
+    TextCopied {
+        generation: u64,
+        token: u64,
+        text: Option<String>,
+    },
     /// Open this folder in Arke (e.g. a shortcut to a folder).
     OpenFolder(PathBuf),
     /// Go to the item's folder and select it ("Open file location" on a shortcut).
@@ -1257,6 +1281,19 @@ pub(crate) struct Explorer {
     pub(crate) look_scroll: gpui::ScrollHandle,
     pub(crate) look_scrollbar: crate::scrollbar::ScrollbarDrag,
     pub(crate) look_hscrollbar: crate::scrollbar::ScrollbarDrag,
+    /// Quick Look text: the selection or the caret, and the anchor a drag started from.
+    pub(crate) look_text_sel: Option<crate::explorer::preview::TextSel>,
+    pub(crate) look_text_drag: Option<crate::explorer::preview::TextSel>,
+    /// Quick Look text: the find bar, when open.
+    pub(crate) text_find: Option<crate::explorer::preview::TextFind>,
+    /// Quick Look text: editing the whole file in place.
+    pub(crate) look_text_edit: bool,
+    /// Quick Look text: a save is being written.
+    pub(crate) look_text_saving: bool,
+    /// Quick Look text: which past-the-blocks selection read the clipboard should take.
+    pub(crate) look_text_copy: u64,
+    /// Quick Look text: the IME composition's range, in the whole text's UTF-16 units.
+    pub(crate) text_marked: Option<std::ops::Range<usize>>,
     /// Error banner button (server unreachable: retry; login needed: log in).
     pub(crate) error_action: Option<ErrorAction>,
     /// Showing the last cached contents of a network folder (fresh listing pending, or the server
@@ -1663,6 +1700,13 @@ impl Explorer {
             look_scroll: gpui::ScrollHandle::new(),
             look_scrollbar: crate::scrollbar::ScrollbarDrag::default(),
             look_hscrollbar: crate::scrollbar::ScrollbarDrag::default(),
+            look_text_sel: None,
+            look_text_drag: None,
+            text_find: None,
+            look_text_edit: false,
+            look_text_saving: false,
+            look_text_copy: 0,
+            text_marked: None,
             error_action: None,
             showing_cached: false,
             listing_failure: None,
@@ -2342,6 +2386,10 @@ impl Explorer {
     }
 
     pub(crate) fn go_up(&mut self, _: &GoUp, _: &mut Window, cx: &mut Context<Self>) {
+        // Editing Quick Look's text: Backspace deletes, it doesn't leave the folder.
+        if self.text_backspace(false, cx) {
+            return;
+        }
         self.cancel_typeahead();
         let Some(here) = self.display_path().map(Path::to_path_buf) else {
             return;
@@ -2572,6 +2620,26 @@ impl Explorer {
             AppEvent::PdfCrop(crop) => self.handle_pdf_crop(crop, cx),
             AppEvent::PreviewText { generation, update } => {
                 self.handle_preview_text(generation, update, cx);
+            }
+            AppEvent::TextSaved { generation, result } => {
+                self.handle_text_saved(generation, result, cx);
+            }
+            AppEvent::TextCopied {
+                generation,
+                token,
+                text,
+            } => {
+                if generation
+                    == self.preview.as_ref().map_or(u64::MAX, |p| match &p.body {
+                        crate::explorer::preview::PreviewBody::Text { doc, .. } => doc.generation,
+                        _ => u64::MAX,
+                    })
+                    && token == self.look_text_copy
+                    && let Some(text) = text.filter(|text| !text.is_empty())
+                {
+                    let text = text.replace('\n', "\r\n");
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                }
             }
             AppEvent::PreviewCreated {
                 generation,
@@ -3641,6 +3709,10 @@ impl Explorer {
             self.open_pdf_find(window, cx);
             return;
         }
+        // Over Quick Look's text, Ctrl+F finds in the text instead of filtering the folder.
+        if self.open_text_find(window, cx) {
+            return;
+        }
         // Already in the box while searching subfolders or this PC (Ctrl+K, Ctrl+Shift+F): Ctrl+F
         // goes back to this folder, the typed text kept (#388).
         let in_box = self
@@ -3759,6 +3831,12 @@ impl Explorer {
             return;
         }
         let ix = ix.min(len - 1);
+        // Unsaved text in Quick Look would go with the preview: the selection waits for a save.
+        if self.cursor != Some(ix) && self.text_has_unsaved() {
+            self.notice = Some(t!("preview.save_first").into_owned());
+            cx.notify();
+            return;
+        }
         if self.search_mode {
             self.search_select_only(ix);
             let row = self.search_row_of(ix);
@@ -3853,6 +3931,9 @@ impl Explorer {
     }
 
     fn move_left(&mut self, _: &MoveLeft, w: &mut Window, cx: &mut Context<Self>) {
+        if self.text_key_horizontal(-1, false, false, cx) {
+            return;
+        }
         self.cancel_typeahead();
         // Quick Look on a video seeks first; a PDF turns pages; otherwise the Details tree
         // collapses.
@@ -3871,6 +3952,9 @@ impl Explorer {
     }
 
     fn move_right(&mut self, _: &MoveRight, w: &mut Window, cx: &mut Context<Self>) {
+        if self.text_key_horizontal(1, false, false, cx) {
+            return;
+        }
         self.cancel_typeahead();
         if self.seek_quick_look_video(preview::SEEK_STEP_MS, cx)
             || self.turn_pdf_page(preview::PageTurn::Next, cx)
@@ -4060,6 +4144,9 @@ impl Explorer {
     }
 
     fn select_prev(&mut self, _: &SelectPrev, w: &mut Window, cx: &mut Context<Self>) {
+        if self.text_key_vertical(-1, false, cx) {
+            return;
+        }
         self.cancel_typeahead();
         if self.search_move(Step::Prev, w, cx) {
             return;
@@ -4067,6 +4154,9 @@ impl Explorer {
         self.select_index(self.target(Step::Prev, w), cx);
     }
     fn select_next(&mut self, _: &SelectNext, w: &mut Window, cx: &mut Context<Self>) {
+        if self.text_key_vertical(1, false, cx) {
+            return;
+        }
         self.cancel_typeahead();
         if self.search_move(Step::Next, w, cx) {
             return;
@@ -4074,6 +4164,9 @@ impl Explorer {
         self.select_index(self.target(Step::Next, w), cx);
     }
     fn select_page_up(&mut self, _: &SelectPageUp, w: &mut Window, cx: &mut Context<Self>) {
+        if self.text_key_page(false, false, cx) {
+            return;
+        }
         self.cancel_typeahead();
         if self.turn_pdf_page(preview::PageTurn::Prev, cx) || self.search_move(Step::PageUp, w, cx)
         {
@@ -4082,6 +4175,9 @@ impl Explorer {
         self.select_index(self.target(Step::PageUp, w), cx);
     }
     fn select_page_down(&mut self, _: &SelectPageDown, w: &mut Window, cx: &mut Context<Self>) {
+        if self.text_key_page(true, false, cx) {
+            return;
+        }
         self.cancel_typeahead();
         if self.turn_pdf_page(preview::PageTurn::Next, cx)
             || self.search_move(Step::PageDown, w, cx)
@@ -4091,6 +4187,9 @@ impl Explorer {
         self.select_index(self.target(Step::PageDown, w), cx);
     }
     fn select_first(&mut self, _: &SelectFirst, w: &mut Window, cx: &mut Context<Self>) {
+        if self.text_key_edge(false, false, false, cx) {
+            return;
+        }
         self.cancel_typeahead();
         if self.turn_pdf_page(preview::PageTurn::First, cx) || self.search_move(Step::First, w, cx)
         {
@@ -4099,6 +4198,9 @@ impl Explorer {
         self.select_index(self.target(Step::First, w), cx);
     }
     fn select_last(&mut self, _: &SelectLast, w: &mut Window, cx: &mut Context<Self>) {
+        if self.text_key_edge(true, false, false, cx) {
+            return;
+        }
         self.cancel_typeahead();
         if self.turn_pdf_page(preview::PageTurn::Last, cx) || self.search_move(Step::Last, w, cx) {
             return;
@@ -4106,6 +4208,9 @@ impl Explorer {
         self.select_index(self.target(Step::Last, w), cx);
     }
     fn extend_prev(&mut self, _: &ExtendPrev, w: &mut Window, cx: &mut Context<Self>) {
+        if self.text_key_vertical(-1, true, cx) {
+            return;
+        }
         // Search results with "Similar results" move by list rows, extending from hit to hit.
         if self.search_extend_move(Step::Prev, w, cx) {
             return;
@@ -4113,26 +4218,45 @@ impl Explorer {
         self.extend_index(self.target(Step::Prev, w), cx);
     }
     fn extend_next(&mut self, _: &ExtendNext, w: &mut Window, cx: &mut Context<Self>) {
+        if self.text_key_vertical(1, true, cx) {
+            return;
+        }
         if self.search_extend_move(Step::Next, w, cx) {
             return;
         }
         self.extend_index(self.target(Step::Next, w), cx);
     }
     fn extend_page_up(&mut self, _: &ExtendPageUp, w: &mut Window, cx: &mut Context<Self>) {
+        if self.text_key_page(false, true, cx) {
+            return;
+        }
         self.extend_index(self.target(Step::PageUp, w), cx);
     }
     fn extend_page_down(&mut self, _: &ExtendPageDown, w: &mut Window, cx: &mut Context<Self>) {
+        if self.text_key_page(true, true, cx) {
+            return;
+        }
         self.extend_index(self.target(Step::PageDown, w), cx);
     }
     fn extend_first(&mut self, _: &ExtendFirst, w: &mut Window, cx: &mut Context<Self>) {
+        if self.text_key_edge(false, false, true, cx) {
+            return;
+        }
         self.extend_index(self.target(Step::First, w), cx);
     }
     fn extend_last(&mut self, _: &ExtendLast, w: &mut Window, cx: &mut Context<Self>) {
+        if self.text_key_edge(true, false, true, cx) {
+            return;
+        }
         self.extend_index(self.target(Step::Last, w), cx);
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.cancel_typeahead();
+        // Quick Look's text: Ctrl+A takes the text, not the files.
+        if self.text_select_all(cx) {
+            return;
+        }
         if self.pdf_select_all(cx) {
             return;
         }
@@ -4188,13 +4312,21 @@ impl Explorer {
             self.close_pdf_find(window, cx);
             return;
         }
+        if self.text_find.is_some() {
+            self.close_text_find(window, cx);
+            return;
+        }
+        // Quick Look's text: Esc leaves the caret behind, then the selection, then the card.
+        if self.text_key_escape(cx) {
+            return;
+        }
         // A PDF text selection is the first thing Esc clears; the next Esc closes Quick Look.
         // The contents panel, when open, goes before the selection.
         if self.close_pdf_outline(cx) || self.clear_pdf_selection(cx) {
             return;
         }
         if self.quick_look {
-            self.toggle_quick_look(cx);
+            self.toggle_quick_look(window, cx);
             return;
         }
         if !self.query.is_empty() || self.search_mode {
@@ -4206,7 +4338,38 @@ impl Explorer {
         cx.notify();
     }
 
+    /// Ctrl+E: edit Quick Look's text in place, or stop typing in it (the buffer stays until the
+    /// card closes or the edit is saved).
+    fn on_text_edit(&mut self, _: &TextEdit, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.text_toggle_edit(cx) {
+            cx.propagate();
+        }
+    }
+
+    /// Ctrl+S: write the edit buffer back to the file.
+    fn on_text_save(&mut self, _: &TextSave, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.text_save(cx) {
+            cx.propagate();
+        }
+    }
+
+    fn on_text_undo(&mut self, _: &TextUndo, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.text_undo(false, cx) {
+            cx.propagate();
+        }
+    }
+
+    fn on_text_redo(&mut self, _: &TextRedo, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.text_undo(true, cx) {
+            cx.propagate();
+        }
+    }
+
     fn open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
+        // Editing Quick Look's text: Enter starts a new line.
+        if self.text_insert("\n", cx) {
+            return;
+        }
         // "Similar results" isn't an item: Enter opens or closes them.
         if self.search_mode && self.similar_focused() {
             self.toggle_similar(cx);
@@ -4637,6 +4800,14 @@ impl Explorer {
         // A key between the clicks and the rename: no rename (#89).
         self.rename_wait = None;
         let ks = &event.keystroke;
+        // Editing Quick Look's text: the keys the list binds elsewhere were handled by their
+        // actions (Enter, Backspace, Home/End, arrows, Esc); here are the editor's own keys and
+        // the typed characters.
+        if self.text_editing() {
+            self.text_key_edit(ks, cx);
+            cx.stop_propagation();
+            return;
+        }
         if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
             return;
         }
@@ -4653,7 +4824,7 @@ impl Explorer {
         }
         if text == " " && !self.typeahead.is_typing(Instant::now()) {
             self.cancel_typeahead();
-            self.space_preview(cx);
+            self.space_preview(window, cx);
             cx.stop_propagation();
             return;
         }

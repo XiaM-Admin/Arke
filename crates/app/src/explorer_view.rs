@@ -2215,6 +2215,10 @@ impl Explorer {
                     }
                 }),
             )
+            .on_action(cx.listener(Self::on_text_edit))
+            .on_action(cx.listener(Self::on_text_save))
+            .on_action(cx.listener(Self::on_text_undo))
+            .on_action(cx.listener(Self::on_text_redo))
             .child(body)
             .children(self.render_marquee(cx))
             .child(Self::render_zoom_capture(cx))

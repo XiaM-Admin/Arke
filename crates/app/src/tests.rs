@@ -108,6 +108,9 @@ mod properties_window;
 mod quick_look;
 #[path = "tests_quick_look_rename.rs"]
 mod quick_look_rename;
+
+#[path = "tests_quick_look_text.rs"]
+mod quick_look_text;
 #[path = "tests_quiet_toasts.rs"]
 mod quiet_toasts;
 #[path = "tests_quiet_update.rs"]

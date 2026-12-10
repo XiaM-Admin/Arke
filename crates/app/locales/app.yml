@@ -12419,3 +12419,123 @@ batch_rename.sort.size_desc:
   es: "Tamaño ↓"
   pt-BR: "Tamanho ↓"
   ja: "サイズ ↓"
+preview.find_in:
+  en: Find in text
+  zh-TW: 在文字中尋找
+  zh-CN: 在文本中查找
+  de: Im Text suchen
+  es: Buscar en el texto
+  pt-BR: Localizar no texto
+  ja: テキスト内を検索
+preview.no_matches:
+  en: No matches
+  zh-TW: 沒有符合的結果
+  zh-CN: 无匹配结果
+  de: Keine Treffer
+  es: Sin coincidencias
+  pt-BR: Nenhuma ocorrência
+  ja: 一致なし
+preview.saved:
+  en: Saved
+  zh-TW: 已儲存
+  zh-CN: 已保存
+  de: Gespeichert
+  es: Guardado
+  pt-BR: Salvo
+  ja: 保存しました
+preview.save_failed:
+  en: "Could not save: %{error}"
+  zh-TW: "無法儲存：%{error}"
+  zh-CN: "无法保存：%{error}"
+  de: "Speichern fehlgeschlagen: %{error}"
+  es: "No se pudo guardar: %{error}"
+  pt-BR: "Não foi possível salvar: %{error}"
+  ja: "保存できませんでした：%{error}"
+preview.discard:
+  en: Discard
+  zh-TW: 捨棄
+  zh-CN: 放弃
+  de: Verwerfen
+  es: Descartar
+  pt-BR: Descartar
+  ja: 破棄
+preview.unsaved_title:
+  en: Unsaved changes
+  zh-TW: 未儲存的變更
+  zh-CN: 未保存的更改
+  de: Nicht gespeicherte Änderungen
+  es: Cambios sin guardar
+  pt-BR: Alterações não salvas
+  ja: 保存されていない変更
+preview.unsaved_body:
+  en: The text has changes that are not saved. Close the preview and throw them away?
+  zh-TW: 文字有尚未儲存的變更。要關閉預覽並捨棄這些變更嗎？
+  zh-CN: 文本有尚未保存的更改。要关闭预览并放弃这些更改吗？
+  de: Der Text hat nicht gespeicherte Änderungen. Vorschau schließen und verwerfen?
+  es: El texto tiene cambios sin guardar. ¿Cerrar la vista previa y descartarlos?
+  pt-BR: O texto tem alterações não salvas. Fechar a visualização e descartá-las?
+  ja: 保存されていない変更があります。プレビューを閉じて破棄しますか？
+preview.save_first:
+  en: Save the text first (Ctrl+S), or stop editing (Ctrl+E)
+  zh-TW: 請先儲存文字（Ctrl+S），或停止編輯（Ctrl+E）
+  zh-CN: 请先保存文本（Ctrl+S），或停止编辑（Ctrl+E）
+  de: Den Text zuerst speichern (Strg+S) oder das Bearbeiten beenden (Strg+E)
+  es: Guarda el texto primero (Ctrl+S) o deja de editar (Ctrl+E)
+  pt-BR: Salve o texto primeiro (Ctrl+S) ou pare de editar (Ctrl+E)
+  ja: 先に保存する（Ctrl+S）か、編集を終了してください（Ctrl+E）
+preview.edit_remote:
+  en: Text on a server or a share cannot be edited here
+  zh-TW: 無法在這裡編輯伺服器或共享上的文字
+  zh-CN: 无法在这里编辑服务器或共享上的文本
+  de: Text auf einem Server oder einer Freigabe lässt sich hier nicht bearbeiten
+  es: El texto en un servidor o recurso compartido no se puede editar aquí
+  pt-BR: Texto em um servidor ou compartilhamento não pode ser editado aqui
+  ja: サーバーや共有上のテキストはここでは編集できません
+preview.edit_loading:
+  en: Reading the file for editing…
+  zh-TW: 正在讀取檔案以進行編輯…
+  zh-CN: 正在读取文件以进行编辑…
+  de: Datei wird zum Bearbeiten gelesen…
+  es: Leyendo el archivo para editarlo…
+  pt-BR: Lendo o arquivo para editar…
+  ja: 編集用にファイルを読み込んでいます…
+preview.edit_too_big:
+  en: This file is too big to edit here (4 MB at most)
+  zh-TW: 這個檔案太大，無法在此編輯（上限 4 MB）
+  zh-CN: 此文件太大，无法在此编辑（上限 4 MB）
+  de: Diese Datei ist zum Bearbeiten hier zu groß (höchstens 4 MB)
+  es: Este archivo es demasiado grande para editarlo aquí (4 MB como máximo)
+  pt-BR: Este arquivo é grande demais para editar aqui (no máximo 4 MB)
+  ja: このファイルは大きすぎてここでは編集できません（最大 4 MB）
+preview.edit_unavailable:
+  en: This file cannot be edited here
+  zh-TW: 無法在此編輯這個檔案
+  zh-CN: 无法在此编辑此文件
+  de: Diese Datei lässt sich hier nicht bearbeiten
+  es: Este archivo no se puede editar aquí
+  pt-BR: Este arquivo não pode ser editado aqui
+  ja: このファイルはここでは編集できません
+preview.ql_hint_edit:
+  en: Edit
+  zh-TW: 編輯
+  zh-CN: 编辑
+  de: Bearbeiten
+  es: Editar
+  pt-BR: Editar
+  ja: 編集
+preview.ql_hint_save:
+  en: Save
+  zh-TW: 儲存
+  zh-CN: 保存
+  de: Speichern
+  es: Guardar
+  pt-BR: Salvar
+  ja: 保存
+preview.ql_hint_find:
+  en: Find
+  zh-TW: 尋找
+  zh-CN: 查找
+  de: Suchen
+  es: Buscar
+  pt-BR: Localizar
+  ja: 検索

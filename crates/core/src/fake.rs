@@ -132,6 +132,11 @@ impl FakeFs {
         self.state.lock().contents.insert(path.into(), bytes);
     }
 
+    /// The bytes `path` holds now (`write` included).
+    pub fn content(&self, path: &Path) -> Option<Vec<u8>> {
+        self.state.lock().contents.get(path).cloned()
+    }
+
     /// Makes every read of `path` sleep for `delay` first.
     pub fn set_delay(&self, path: impl Into<PathBuf>, delay: Duration) {
         self.state.lock().delays.insert(path.into(), delay);
@@ -257,6 +262,18 @@ impl Fs for FakeFs {
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         bytes.truncate(usize::try_from(len).unwrap_or(usize::MAX));
         Ok(bytes)
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        Self::guard("write", path);
+        self.block_on(path);
+        let mut state = self.state.lock();
+        let slot = state
+            .contents
+            .get_mut(path)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        *slot = bytes.to_vec();
+        Ok(())
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<DirIter> {
