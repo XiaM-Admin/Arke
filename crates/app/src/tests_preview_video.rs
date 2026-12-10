@@ -26,6 +26,7 @@ fn meta(duration_ms: u64) -> VideoMeta {
         width: 1280,
         height: 720,
         has_audio: true,
+        frame_ms: 33,
     }
 }
 
@@ -703,6 +704,13 @@ fn switching_to_another_window_keeps_a_playing_video_open(cx: &mut TestAppContex
 #[gpui::test]
 fn switching_to_another_window_closes_a_video_that_is_not_playing(cx: &mut TestAppContext) {
     let (view, cx, shell) = playing("clip.mp4", cx);
+    // This test is about a Quick Look that closes on blur; the settings default keeps it open.
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|st| st.keep_quick_look_on_blur = false, cx);
+        });
+    });
+    cx.run_until_parked();
 
     // Paused.
     shell.send_video(VideoEvent::State {
@@ -907,6 +915,7 @@ fn portrait_meta(duration_ms: u64) -> VideoMeta {
         width: 1080,
         height: 1920,
         has_audio: true,
+        frame_ms: 33,
     }
 }
 
@@ -1780,12 +1789,14 @@ fn a_portrait_video_keeps_its_controls(cx: &mut TestAppContext) {
 // ───────────────────────── Speed ─────────────────────────
 
 /// The speeds the menu lists, in order, and the name each row is found by.
-const SPEEDS: [(f64, &str); 6] = [
+const SPEEDS: [(f64, &str); 8] = [
+    (0.25, "0.25"),
     (0.5, "0.5"),
     (0.75, "0.75"),
     (1.0, "1"),
     (1.25, "1.25"),
     (1.5, "1.5"),
+    (1.75, "1.75"),
     (2.0, "2"),
 ];
 
@@ -1853,7 +1864,7 @@ fn right_click_shows_the_speed_menu(cx: &mut TestAppContext) {
         .iter()
         .map(|(speed, _)| (*speed, (*speed - 1.0).abs() < 0.005))
         .collect();
-    assert_eq!(rows, expected, "six speeds, the one playing checked");
+    assert_eq!(rows, expected, "eight speeds, the one playing checked");
     let mut menu = speed_menu(cx);
     for (_, label) in SPEEDS {
         speed_row(&mut menu, label);
@@ -3126,6 +3137,13 @@ fn picker_notice(v: &Explorer) -> bool {
 }
 
 fn paused_picker_completion(cx: &mut TestAppContext, fail: bool) {
+    // The blur at the end of this test closes Quick Look, so it needs the setting that does.
+    cx.update(|cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|st| st.keep_quick_look_on_blur = false, cx);
+        });
+    });
+    cx.run_until_parked();
     let (view, cx, shell) = playing("clip.mkv", cx);
     shell.send_video(VideoEvent::Tracks(tracks_fixture()));
     pause_video(&view, cx, &shell);
@@ -3392,7 +3410,7 @@ fn long_video_menus_are_bounded_scrollable_and_keyboard_reachable(cx: &mut TestA
     assert!(panel.contains(&off.center()) && panel.contains(&load.center()));
     assert_eq!(
         view.read_with(cx, |v, _| v.video_menu_scroll_for_test().unwrap().0),
-        88
+        92
     );
     menu.simulate_event(ScrollEvent {
         position: scroll.center(),
@@ -3410,7 +3428,7 @@ fn long_video_menus_are_bounded_scrollable_and_keyboard_reachable(cx: &mut TestA
     menu.run_until_parked();
     let (count, highlighted, offset) =
         view.read_with(cx, |v, _| v.video_menu_scroll_for_test().unwrap());
-    assert_eq!((count, highlighted), (88, Some(85)));
+    assert_eq!((count, highlighted), (92, Some(89)));
     assert!(offset.y < px(0.));
     let last = menu.debug_bounds("ql-video-subtitle-239").unwrap();
     assert!(
@@ -3447,17 +3465,17 @@ fn long_video_menus_are_bounded_scrollable_and_keyboard_reachable(cx: &mut TestA
     }
     let (count, highlighted, offset) =
         view.read_with(cx, |v, _| v.video_menu_scroll_for_test().unwrap());
-    assert_eq!(count, 88);
+    assert_eq!(count, 92);
     // Deep in the audio section (one dispatched key can land while the menu is being focused;
     // the exact count is proven above), so the highlighted row must be the one revealed.
-    let Some(row_ix) = highlighted.filter(|ix| (40..=50).contains(ix)) else {
+    let Some(row_ix) = highlighted.filter(|ix| (44..=54).contains(ix)) else {
         panic!("the highlight should be deep in the audio tracks: {highlighted:?}");
     };
     assert!(
         offset.y < px(0.),
         "the list scrolled for the reveal: {offset:?}"
     );
-    let audio = 100 + (row_ix - 6) as i64;
+    let audio = 100 + (row_ix - 10) as i64;
     let selector: &'static str = Box::leak(format!("ql-video-audio-{audio}").into_boxed_str());
     let rows = menu.debug_bounds("ql-video-menu-rows").unwrap();
     let row = menu.debug_bounds(selector).expect("the highlighted row");
@@ -3485,4 +3503,305 @@ fn long_video_menus_are_bounded_scrollable_and_keyboard_reachable(cx: &mut TestA
     wait_until(cx, &view, "keyboard Load cancelled", |v| {
         v.video_controls.picker_completions == 1
     });
+}
+
+/// The session preferences the new playback tests share: every test starts from the defaults and
+/// puts them back, even when it fails.
+struct PlaybackPrefs;
+
+impl Drop for PlaybackPrefs {
+    fn drop(&mut self) {
+        crate::prefs::set_video_rate(1.0);
+    }
+}
+
+/// `L` and loop: the end seeks to 0 and plays again, once; the repeated state reports that follow
+/// an ended player send nothing more, and auto-next does not also move on.
+#[gpui::test]
+fn loop_restarts_the_video_once_per_end(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    let _reset = PlaybackPrefs;
+    let (view, cx, shell) = playing("clip.mp4", cx);
+    view.update(cx, |v, _| {
+        v.video_loop = true;
+        v.video_autoplay_next = true;
+    });
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    shell.clear_video_commands();
+
+    shell.send_video(VideoEvent::State {
+        playing: false,
+        ended: true,
+        position_ms: 90_000,
+    });
+    wait_until(cx, &view, "looping", |v| {
+        video_state(v) == Some(VideoUiState::Playing) && video_position(v) == Some(0)
+    });
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::Seek(0), VideoCommand::Play],
+        "one restart, not a move to the next video"
+    );
+    assert_eq!(
+        shell.video_opens.lock().len(),
+        1,
+        "loop wins over auto-next"
+    );
+
+    // The player keeps reporting the end while it is still restarting: no second seek.
+    shell.clear_video_commands();
+    shell.send_video(VideoEvent::State {
+        playing: false,
+        ended: true,
+        position_ms: 90_000,
+    });
+    cx.run_until_parked();
+    assert!(shell.video_commands().is_empty());
+    assert_eq!(
+        view.read_with(cx, |v, _| video_state(v)),
+        Some(VideoUiState::Playing)
+    );
+}
+
+/// Auto-next opens the next playable video, skipping text and folders, and stops at the last one.
+#[gpui::test]
+fn auto_next_opens_the_next_video_and_skips_the_rest(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    let _reset = PlaybackPrefs;
+    let (view, cx, shell) = folder(
+        vec![
+            file("a_one.mp4", 4096),
+            file("b_notes.txt", 5),
+            file("c_two.mp4", 4096),
+            file("d_three.mp4", 4096),
+        ],
+        cx,
+    );
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "the first player", |v| {
+        v.video_player_ready_for_test() && video_state(v).is_some()
+    });
+    view.update(cx, |v, _| v.video_autoplay_next = true);
+    shell.send_video(VideoEvent::Ready(meta(60_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+
+    shell.send_video(VideoEvent::State {
+        playing: false,
+        ended: true,
+        position_ms: 60_000,
+    });
+    wait_until(cx, &view, "the second player", |_| {
+        shell.video_opens.lock().len() == 2
+    });
+    wait_until(cx, &view, "the second player runs", |v| {
+        v.video_player_ready_for_test() && video_state(v).is_some()
+    });
+    assert_eq!(
+        shell.video_opens.lock()[1].0,
+        PathBuf::from(r"C:\clips\c_two.mp4"),
+        "the text file is skipped"
+    );
+
+    shell.send_video(VideoEvent::Ready(meta(60_000)));
+    wait_until(cx, &view, "the second video plays", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    shell.send_video(VideoEvent::State {
+        playing: false,
+        ended: true,
+        position_ms: 60_000,
+    });
+    wait_until(cx, &view, "the third player", |_| {
+        shell.video_opens.lock().len() == 3
+    });
+    wait_until(cx, &view, "the third player runs", |v| {
+        v.video_player_ready_for_test() && video_state(v).is_some()
+    });
+    assert_eq!(
+        shell.video_opens.lock()[2].0,
+        PathBuf::from(r"C:\clips\d_three.mp4")
+    );
+
+    shell.send_video(VideoEvent::Ready(meta(60_000)));
+    wait_until(cx, &view, "the last video plays", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    shell.send_video(VideoEvent::State {
+        playing: false,
+        ended: true,
+        position_ms: 60_000,
+    });
+    wait_until(cx, &view, "the last video ends", |v| {
+        video_state(v) == Some(VideoUiState::Ended)
+    });
+    cx.run_until_parked();
+    assert_eq!(shell.video_opens.lock().len(), 3, "nowhere left to go");
+}
+
+/// `.` and `,` step one frame: the forward key pauses first and asks the engine for its next
+/// frame; the backward key seeks one frame's duration. The bar follows both.
+#[gpui::test]
+fn frame_keys_step_one_frame_at_a_time(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    let _reset = PlaybackPrefs;
+    let (view, cx, shell) = playing("clip.mp4", cx);
+    shell.send_video(VideoEvent::Ready(meta(10_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    shell.send_video(VideoEvent::State {
+        playing: true,
+        ended: false,
+        position_ms: 5_000,
+    });
+    wait_until(cx, &view, "where it is", |v| {
+        video_position(v) == Some(5_000)
+    });
+    shell.clear_video_commands();
+
+    cx.simulate_keystrokes(".");
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::Pause, VideoCommand::NextFrame],
+        "pause, then the engine's next frame"
+    );
+    assert_eq!(
+        view.read_with(cx, |v, _| (video_state(v), video_position(v))),
+        (Some(VideoUiState::Paused), Some(5_033))
+    );
+
+    // Already paused: no second pause, just the next frame.
+    shell.clear_video_commands();
+    cx.simulate_keystrokes(".");
+    assert_eq!(shell.video_commands(), [VideoCommand::NextFrame]);
+    assert_eq!(view.read_with(cx, |v, _| video_position(v)), Some(5_066));
+
+    shell.clear_video_commands();
+    cx.simulate_keystrokes(",");
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::Seek(5_033)],
+        "back one frame's duration"
+    );
+    assert_eq!(
+        view.read_with(cx, |v, _| (video_state(v), video_position(v))),
+        (Some(VideoUiState::Paused), Some(5_033))
+    );
+
+    // At the first frame the backward step stays at 0, and still shows that frame.
+    view.update(cx, |v, _| {
+        v.video_seek_ask.set(None);
+        if let Some(PreviewBody::Video(view)) = v.preview.as_mut().map(|p| &mut p.body) {
+            view.position_ms = 0;
+        }
+    });
+    shell.clear_video_commands();
+    cx.simulate_keystrokes(",");
+    assert_eq!(shell.video_commands(), [VideoCommand::Seek(0)]);
+    assert_eq!(view.read_with(cx, |v, _| video_position(v)), Some(0));
+}
+
+/// `[` and `]` walk the presets; the ends stop rather than wrap; the chip still waits for the
+/// engine, while the next key steps from the speed last chosen.
+#[gpui::test]
+fn speed_keys_step_the_presets_and_stop_at_the_ends(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    let _reset = PlaybackPrefs;
+    crate::prefs::set_video_rate(1.0);
+    let (view, cx, shell) = playing("clip.mp4", cx);
+    shell.send_video(VideoEvent::Ready(meta(60_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    shell.clear_video_commands();
+
+    cx.simulate_keystrokes("] ]");
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::SetRate(1.25), VideoCommand::SetRate(1.5)],
+        "each key steps from the speed before it"
+    );
+    assert!((crate::prefs::video_rate() - 1.5).abs() < 0.005);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.video_rate_chip_text_for_test()),
+        speed_text(1.0),
+        "the chip follows the engine's report, not the keys"
+    );
+    shell.send_video(VideoEvent::Rate(1.5));
+    wait_until(cx, &view, "the chip", |v| {
+        v.video_rate_chip_text_for_test() == speed_text(1.5)
+    });
+
+    shell.clear_video_commands();
+    cx.simulate_keystrokes("] ] ]");
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::SetRate(1.75), VideoCommand::SetRate(2.0),],
+        "2 is the fastest preset"
+    );
+    shell.clear_video_commands();
+    cx.simulate_keystrokes("]");
+    assert!(shell.video_commands().is_empty(), "no wrap past the top");
+
+    crate::prefs::set_video_rate(0.25);
+    shell.clear_video_commands();
+    cx.simulate_keystrokes("[");
+    assert!(shell.video_commands().is_empty(), "no wrap past the bottom");
+}
+
+/// The menu's first two rows are the loop and auto-next toggles, each with its own window row.
+#[gpui::test]
+fn the_video_menu_toggles_loop_and_auto_next(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    let _reset = PlaybackPrefs;
+    let (view, cx, shell) = playing("clip.mp4", cx);
+    shell.send_video(VideoEvent::Ready(meta(60_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+
+    right_click_picture(cx);
+    let mut menu = speed_menu(cx);
+    let loop_row = menu.debug_bounds("ql-video-loop").expect("a loop row");
+    assert!(
+        menu.debug_bounds("ql-video-auto-next").is_some(),
+        "an auto-next row"
+    );
+    assert!(
+        !view.read_with(cx, |v, _| v.video_loop)
+            && !view.read_with(cx, |v, _| v.video_autoplay_next)
+    );
+    menu.simulate_click(loop_row.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        view.read_with(cx, |v, _| v.video_loop),
+        "the loop row turns it on"
+    );
+    assert!(
+        view.update(cx, |v, _| v.video_rate_menu_rows_for_test())
+            .is_none(),
+        "choosing closes the menu"
+    );
+
+    right_click_picture(cx);
+    let mut menu = speed_menu(cx);
+    let auto_row = menu.debug_bounds("ql-video-auto-next").expect("the row");
+    menu.simulate_click(auto_row.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        view.read_with(cx, |v, _| v.video_autoplay_next),
+        "the auto-next row turns it on"
+    );
+
+    // `L` is the keyboard's loop toggle.
+    view.update(cx, |v, _| v.video_loop = false);
+    cx.simulate_keystrokes("l");
+    assert!(view.read_with(cx, |v, _| v.video_loop));
+    cx.simulate_keystrokes("l");
+    assert!(!view.read_with(cx, |v, _| v.video_loop));
 }

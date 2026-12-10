@@ -9624,6 +9624,22 @@ preview.video_audio_track:
   es: Pista de audio
   pt-BR: Faixa de áudio
   ja: 音声トラック
+preview.video_loop:
+  en: Loop
+  zh-TW: 循環播放
+  zh-CN: 循环播放
+  de: Wiederholen
+  es: Repetir
+  pt-BR: Repetir
+  ja: ループ
+preview.video_autoplay_next:
+  en: Play the next video
+  zh-TW: 播放下一部影片
+  zh-CN: 播放下一个视频
+  de: Nächstes Video abspielen
+  es: Reproducir el siguiente vídeo
+  pt-BR: Reproduzir o próximo vídeo
+  ja: 次の動画を再生
 preview.copy_image:
   en: Copy image
   zh-TW: 複製圖片

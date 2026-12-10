@@ -562,6 +562,9 @@ pub(crate) struct VideoSession {
     next_picker_request: u64,
     /// Playback was paused when the stage forced a re-open.
     paused: bool,
+    /// The end already handled for this file: loop restarted it, or auto-next moved on (or found
+    /// nothing to move to). Repeated `Ended` reports must not repeat that.
+    ended_handled: bool,
     /// The audio track the user chose, by its engine description (ids are host-local).
     audio_pick: Option<String>,
     /// The subtitle the user chose: off, or a track by description.
@@ -706,6 +709,9 @@ pub(crate) struct ImageCopyMenu {
 
 #[derive(Clone, Copy)]
 enum VideoMenuAction {
+    /// The new state asked for; the check mark follows the session preference after the click.
+    Loop(bool),
+    AutoNext(bool),
     Rate(f64),
     Audio(i64),
     Subtitle(Option<i64>),
@@ -743,7 +749,9 @@ fn menu_heading(text: String) -> AnyElement {
 }
 
 /// The speeds the menu offers.
-const RATE_PRESETS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+const VIDEO_RATE_PRESETS: [f64; 8] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+/// The video menu's rows before the speed presets: loop and auto-next.
+const VIDEO_MENU_TOGGLES: usize = 2;
 /// Two speeds closer than this are the same one (the engine reports floats).
 const RATE_EPS: f64 = 0.005;
 
@@ -1959,6 +1967,7 @@ impl Explorer {
             subtitle_picker: None,
             next_picker_request: 0,
             paused: carry.paused,
+            ended_handled: false,
             audio_pick: carry.audio.clone(),
             subtitle_pick: carry.subtitle.clone(),
             attached_subtitles: carry.attachments,
@@ -2289,24 +2298,50 @@ impl Explorer {
                 if self.video_seek_ask.get().is_some() && !holding {
                     self.video_seek_ask.set(None);
                 }
-                if let Some(view) = self.video_view(&path) {
-                    view.state = if ended {
-                        VideoUiState::Ended
-                    } else if playing {
-                        VideoUiState::Playing
-                    } else {
-                        VideoUiState::Paused
-                    };
-                    if !scrubbing && !holding {
-                        view.position_ms = position_ms;
-                    }
-                }
+                let looping = ended && self.video_loop;
+                let mut restart = false;
+                let mut advance = false;
                 if let Some(session) = self
                     .video_session
                     .as_mut()
                     .filter(|s| s.generation == generation)
                 {
-                    session.paused = !playing;
+                    if ended {
+                        if !session.ended_handled {
+                            session.ended_handled = true;
+                            restart = looping;
+                            advance = !looping && self.video_autoplay_next;
+                        }
+                    } else {
+                        session.ended_handled = false;
+                    }
+                    session.paused = !playing && !looping;
+                }
+                if let Some(view) = self.video_view(&path) {
+                    view.state = if ended {
+                        if looping {
+                            VideoUiState::Playing
+                        } else {
+                            VideoUiState::Ended
+                        }
+                    } else if playing {
+                        VideoUiState::Playing
+                    } else {
+                        VideoUiState::Paused
+                    };
+                    if looping {
+                        view.position_ms = 0;
+                    } else if !scrubbing && !holding {
+                        view.position_ms = position_ms;
+                    }
+                }
+                if restart {
+                    if let Some(player) = self.video_player() {
+                        player.control(VideoCommand::Seek(0));
+                        player.control(VideoCommand::Play);
+                    }
+                } else if advance {
+                    self.advance_to_next_video(cx);
                 }
             }
             VideoEvent::Frame { image, position_ms } => {
@@ -2543,6 +2578,111 @@ impl Explorer {
                 player.control(command);
             }
         }
+        self.touch_controls(cx);
+        cx.notify();
+    }
+
+    /// Steps the picture one frame forward (`.`) or backward (`,`), pausing first. libVLC 3 has
+    /// only a next-frame call, so the backward step is a seek of one frame's own duration.
+    /// Returns whether Quick Look was on a video that could step.
+    pub(super) fn step_video_frame(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let Some((state, position_ms, frame_ms)) =
+            self.preview.as_ref().and_then(|p| match &p.body {
+                PreviewBody::Video(view) if view.state != VideoUiState::Unsupported => Some((
+                    view.state,
+                    view.position_ms,
+                    view.meta.map_or(33, |meta| meta.frame_ms.max(1)),
+                )),
+                _ => None,
+            })
+        else {
+            return false;
+        };
+        // The end is a still picture already and the start has no picture yet; stepping there
+        // would be a seek or a no-op with no frame to show. Play is the way back.
+        if !matches!(state, VideoUiState::Playing | VideoUiState::Paused) {
+            return false;
+        }
+        let frame_ms = u64::from(frame_ms);
+        // Stepping must not ask for a spot past the end: the bar and the seek would disagree with
+        // the engine, which stops on its last frame.
+        let end = self
+            .preview
+            .as_ref()
+            .and_then(|p| match &p.body {
+                PreviewBody::Video(view) => Some(view.meta.map_or(u64::MAX, |m| m.duration_ms)),
+                _ => None,
+            })
+            .unwrap_or(u64::MAX);
+        let target = if forward {
+            position_ms.saturating_add(frame_ms)
+        } else {
+            position_ms.saturating_sub(frame_ms)
+        }
+        .min(end);
+        if let Some(view) = self.current_video_mut() {
+            view.position_ms = target;
+            if view.state != VideoUiState::Paused {
+                view.state = VideoUiState::Paused;
+            }
+        }
+        if let Some(player) = self.video_player() {
+            if state != VideoUiState::Paused {
+                player.control(VideoCommand::Pause);
+            }
+            if forward {
+                player.control(VideoCommand::NextFrame);
+            } else {
+                player.control(VideoCommand::Seek(target));
+            }
+        }
+        // The next frame lands on `target` for the forward step, and the seek's picture for the
+        // backward one; until then the bar keeps the spot the key asked for.
+        self.video_seek_ask
+            .set(Some((target, std::time::Instant::now())));
+        self.touch_controls(cx);
+        cx.notify();
+        true
+    }
+
+    /// Steps the speed one preset slower (`[`) or faster (`]`); at either end nothing is sent.
+    pub(super) fn step_video_rate(&mut self, faster: bool, cx: &mut Context<Self>) -> bool {
+        if !self.has_active_video_preview() {
+            return false;
+        }
+        // Step from the speed last chosen, not the engine's report: a rapid second key must not
+        // repeat the first preset while the engine is still answering.
+        let current = crate::prefs::video_rate();
+        let Some(ix) = VIDEO_RATE_PRESETS
+            .iter()
+            .position(|rate| (rate - current).abs() <= RATE_EPS)
+            .or_else(|| {
+                // An engine-corrected speed between presets: pick the nearest one to step from.
+                VIDEO_RATE_PRESETS
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| (*a - current).abs().total_cmp(&(*b - current).abs()))
+                    .map(|(ix, _)| ix)
+            })
+        else {
+            return false;
+        };
+        let next = if faster {
+            ix.checked_add(1)
+        } else {
+            ix.checked_sub(1)
+        };
+        let Some(rate) = next.and_then(|ix| VIDEO_RATE_PRESETS.get(ix)).copied() else {
+            return false;
+        };
+        self.set_video_rate(rate, cx);
+        true
+    }
+
+    /// The video menu's loop row and `L`: keep this file playing when it ends. The next video opens
+    /// with the same choice.
+    pub(super) fn toggle_video_loop(&mut self, cx: &mut Context<Self>) {
+        self.video_loop = !self.video_loop;
         self.touch_controls(cx);
         cx.notify();
     }
@@ -3316,7 +3456,7 @@ impl Explorer {
         self.video_controls.menu.as_ref()?;
         let rate = self.current_video_rate();
         Some(
-            RATE_PRESETS
+            VIDEO_RATE_PRESETS
                 .into_iter()
                 .map(|preset| (preset, (rate - preset).abs() < RATE_EPS))
                 .collect(),
@@ -6446,9 +6586,13 @@ impl Explorer {
             .into_iter()
             .enumerate()
             .map(|(ix, row)| {
-                let heading = if ix == RATE_PRESETS.len() && !tracks.audio.is_empty() {
+                let heading = if ix == VIDEO_MENU_TOGGLES {
+                    Some(t!("preview.video_speed").into_owned())
+                } else if ix == VIDEO_MENU_TOGGLES + VIDEO_RATE_PRESETS.len()
+                    && !tracks.audio.is_empty()
+                {
                     Some(t!("preview.video_audio_track").into_owned())
-                } else if ix == RATE_PRESETS.len() + tracks.audio.len() {
+                } else if ix == VIDEO_MENU_TOGGLES + VIDEO_RATE_PRESETS.len() + tracks.audio.len() {
                     Some(t!("preview.video_subtitle_track").into_owned())
                 } else {
                     None
@@ -6497,15 +6641,26 @@ impl Explorer {
     fn video_menu_rows(&self) -> Vec<VideoMenuRow> {
         let rate = self.current_video_rate();
         let tracks = self.current_video_tracks();
-        let mut rows: Vec<_> = RATE_PRESETS
-            .into_iter()
-            .map(|preset| VideoMenuRow {
-                action: VideoMenuAction::Rate(preset),
-                label: format_rate(preset).into(),
-                selector: format!("ql-video-rate-{}", format_speed(preset)),
-                checked: (rate - preset).abs() < RATE_EPS,
-            })
-            .collect();
+        let mut rows = vec![
+            VideoMenuRow {
+                action: VideoMenuAction::Loop(!self.video_loop),
+                label: t!("preview.video_loop").into_owned().into(),
+                selector: "ql-video-loop".into(),
+                checked: self.video_loop,
+            },
+            VideoMenuRow {
+                action: VideoMenuAction::AutoNext(!self.video_autoplay_next),
+                label: t!("preview.video_autoplay_next").into_owned().into(),
+                selector: "ql-video-auto-next".into(),
+                checked: self.video_autoplay_next,
+            },
+        ];
+        rows.extend(VIDEO_RATE_PRESETS.into_iter().map(|preset| VideoMenuRow {
+            action: VideoMenuAction::Rate(preset),
+            label: format_rate(preset).into(),
+            selector: format!("ql-video-rate-{}", format_speed(preset)),
+            checked: (rate - preset).abs() < RATE_EPS,
+        }));
         rows.extend(tracks.audio.iter().map(|track| VideoMenuRow {
             action: VideoMenuAction::Audio(track.id),
             label: track.name.clone().into(),
@@ -6558,6 +6713,18 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         match action {
+            VideoMenuAction::Loop(on) => {
+                self.video_loop = on;
+                self.close_video_rate_menu(cx);
+                self.touch_controls(cx);
+                cx.notify();
+            }
+            VideoMenuAction::AutoNext(on) => {
+                self.video_autoplay_next = on;
+                self.close_video_rate_menu(cx);
+                self.touch_controls(cx);
+                cx.notify();
+            }
             VideoMenuAction::Rate(rate) => self.set_video_rate(rate, cx),
             VideoMenuAction::Audio(id) => self.select_video_audio(id, cx),
             VideoMenuAction::Subtitle(id) => self.select_video_subtitle(id, cx),
@@ -7683,6 +7850,33 @@ impl Explorer {
         if next < self.list_len() {
             self.select_index(next, cx);
         }
+    }
+
+    /// Auto-next: opened the first playable video after the cursor in the listing. Text, folders,
+    /// remote and cloud placeholders are skipped; `false` when there is nothing to open (the
+    /// ended frame stays). A title edit in progress wins: auto-next never moves the item under it.
+    fn advance_to_next_video(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.search_mode || self.renaming.as_ref().is_some_and(|r| r.look) {
+            return false;
+        }
+        let Some(cursor) = self.current_cursor() else {
+            return false;
+        };
+        let Some(dir) = self.model.as_ref().map(|m| m.path.clone()) else {
+            return false;
+        };
+        let Some(entries) = self.view() else {
+            return false;
+        };
+        let next = (cursor + 1..entries.len()).find(|&ix| {
+            let entry = &entries[ix];
+            playable_video(&dir.join(&*entry.name), entry)
+        });
+        let Some(ix) = next else {
+            return false;
+        };
+        self.select_index(ix, cx);
+        true
     }
 }
 
@@ -10211,7 +10405,7 @@ mod zoom_tests {
 
 #[cfg(test)]
 mod rate_tests {
-    use super::{RATE_PRESETS, format_rate};
+    use super::{VIDEO_RATE_PRESETS, format_rate};
 
     #[test]
     fn speeds_are_shown_as_the_menu_lists_them() {
@@ -10229,13 +10423,15 @@ mod rate_tests {
         assert_eq!(format_rate(0.999_999_9), "1\u{d7}");
         assert_eq!(format_rate(1.500_000_1), "1.5\u{d7}");
         assert_eq!(
-            RATE_PRESETS.map(format_rate),
+            VIDEO_RATE_PRESETS.map(format_rate),
             [
+                "0.25\u{d7}",
                 "0.5\u{d7}",
                 "0.75\u{d7}",
                 "1\u{d7}",
                 "1.25\u{d7}",
                 "1.5\u{d7}",
+                "1.75\u{d7}",
                 "2\u{d7}",
             ]
         );

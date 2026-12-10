@@ -811,6 +811,9 @@ pub(crate) struct VideoMeta {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) has_audio: bool,
+    /// One frame's duration in milliseconds, as the media reports it; 0 when unknown. Frame
+    /// stepping uses it for the backward step (libVLC 3 has no previous-frame call).
+    pub(crate) frame_ms: u32,
 }
 
 /// How [`Shell::open_video_player`] should open the file.
@@ -862,6 +865,8 @@ impl VideoTrackList {
 pub(crate) enum VideoCommand {
     Play,
     Pause,
+    /// Show the next frame while paused (`libvlc_media_player_next_frame`).
+    NextFrame,
     /// Jump to `position_ms` and show the frame there.
     Seek(u64),
     /// 0 to 1.

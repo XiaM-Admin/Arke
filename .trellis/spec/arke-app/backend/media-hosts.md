@@ -115,7 +115,20 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   UI thread (same as `video_thumbnail`). Fakes in `tests.rs` must `assert!(!arke_core::fs::is_ui_thread())`.
 - **Host process**: `arke.exe --video-host` (`video_host::run`). Parent↔child speak JSON lines on
   stdin/stdout (`Command`/`Event`, serde default field names, snake_case fields). First command is
-  `Open` carrying the shared-memory section name; a second `Open` is ignored.
+  `Open` carrying the shared-memory section name; a second `Open` is ignored. The wire protocol is
+  `PROTOCOL` in `video_host.rs` (currently **4**): 4 added `Command::NextFrame` and
+  `Event::Ready { frame_ms }` for frame stepping, so a host and app of different versions refuse
+  each other instead of silently mis-stepping.
+- **Frame stepping**: `VideoMeta.frame_ms` is the track's frame rate (`VisibleGeometry` num/den),
+  then `libvlc_media_player_get_fps`, then 33 ms. `.` pauses (if playing) and sends
+  `NextFrame`; `,` pauses and seeks `position_ms − frame_ms`, clamped to `[0, duration_ms]`.
+  `Starting` and `Ended` ignore both keys. The UI's remembered seek target (`video_seek_ask`) keeps
+  the bar from snapping back to the last reported state.
+- **Loop and auto-next are window state**: `Explorer::video_loop` / `video_autoplay_next`, not
+  `prefs.rs` (two windows differ, and tests don't leak choices). `VideoSession::ended_handled`
+  makes the first `ended` with loop on send exactly one `Seek(0), Play` and show `Playing`; later
+  reports are ignored. Loop suppresses auto-next; auto-next scans forward in the current listing
+  only (search mode and an in-progress rename opt out) and leaves `Ended` at the last video.
 - **Runtime loading**: `vlc.rs::Lib::load` calls `LoadLibraryExW` on `<prepared dir>\libvlc.dll`
   with `LOAD_WITH_ALTERED_SEARCH_PATH`, after checking `libvlc_get_version` against the version the
   application recorded. Never a system VLC, never `PATH`, the current directory or the media's own

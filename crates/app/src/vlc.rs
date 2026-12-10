@@ -112,6 +112,9 @@ struct VisibleGeometry {
     sar_num: u32,
     sar_den: u32,
     orientation: c_int,
+    /// The track's frame rate numerator and denominator (0 when it doesn't say).
+    frame_rate_num: u32,
+    frame_rate_den: u32,
 }
 
 impl VisibleGeometry {
@@ -135,6 +138,16 @@ impl VisibleGeometry {
         } else {
             (w, self.height)
         })
+    }
+
+    /// One frame's duration in milliseconds, from the track's own frame rate; 0 when the file
+    /// doesn't report one.
+    fn frame_ms(self) -> Option<u32> {
+        if self.frame_rate_num == 0 || self.frame_rate_den == 0 {
+            return None;
+        }
+        let ms = 1000. * f64::from(self.frame_rate_den) / f64::from(self.frame_rate_num);
+        (ms.is_finite() && ms > 0.).then(|| ms.round().clamp(1., 1000.) as u32)
     }
 }
 
@@ -169,6 +182,8 @@ type FnPlayerGetTime = unsafe extern "C" fn(Raw) -> i64;
 type FnPlayerSetTime = unsafe extern "C" fn(Raw, i64);
 type FnPlayerSetRate = unsafe extern "C" fn(Raw, f32) -> c_int;
 type FnPlayerGetRate = unsafe extern "C" fn(Raw) -> f32;
+type FnPlayerNextFrame = unsafe extern "C" fn(Raw);
+type FnPlayerGetFps = unsafe extern "C" fn(Raw) -> f32;
 type FnEventManager = unsafe extern "C" fn(Raw) -> Raw;
 type FnEventAttach = unsafe extern "C" fn(Raw, c_int, Option<EventCallback>, *mut c_void) -> c_int;
 type FnEventDetach = unsafe extern "C" fn(Raw, c_int, Option<EventCallback>, *mut c_void);
@@ -230,6 +245,8 @@ struct Lib {
     player_set_time: FnPlayerSetTime,
     player_set_rate: FnPlayerSetRate,
     player_get_rate: FnPlayerGetRate,
+    player_next_frame: FnPlayerNextFrame,
+    player_get_fps: FnPlayerGetFps,
     event_manager: FnEventManager,
     event_attach: FnEventAttach,
     event_detach: FnEventDetach,
@@ -313,6 +330,8 @@ impl Lib {
                     player_set_time: symbol(module, "libvlc_media_player_set_time")?,
                     player_set_rate: symbol(module, "libvlc_media_player_set_rate")?,
                     player_get_rate: symbol(module, "libvlc_media_player_get_rate")?,
+                    player_next_frame: symbol(module, "libvlc_media_player_next_frame")?,
+                    player_get_fps: symbol(module, "libvlc_media_player_get_fps")?,
                     event_manager: symbol(module, "libvlc_media_player_event_manager")?,
                     event_attach: symbol(module, "libvlc_event_attach")?,
                     event_detach: symbol(module, "libvlc_event_detach")?,
@@ -741,6 +760,10 @@ impl Player {
                 // SAFETY: as above.
                 unsafe { (self.lib.player_set_pause)(self.mp, 1) };
             }
+            Command::NextFrame => {
+                // SAFETY: as above; libVLC 3 shows the next frame while the player is paused.
+                unsafe { (self.lib.player_next_frame)(self.mp) };
+            }
             Command::Seek { position_ms } => {
                 self.silent_since = None;
                 self.shared.seek_epoch.fetch_add(1, Ordering::AcqRel);
@@ -888,10 +911,10 @@ impl Player {
         // knows it once the engine decoded one. Whichever came first answers `Ready`, so a video
         // starts as soon as either is known; a file whose parser gives up on the container still
         // reports through the picture it is holding.
-        let (parsed_w, parsed_h, parsed_audio, parsed_video) = if self.parsed {
+        let (parsed_w, parsed_h, parsed_audio, parsed_video, parsed_frame_ms) = if self.parsed {
             self.parsed_geometry()
         } else {
-            (0, 0, false, false)
+            (0, 0, false, false, None)
         };
         let (vout_w, vout_h) = (
             self.shared.width.load(Ordering::Acquire),
@@ -932,22 +955,34 @@ impl Player {
         }
         self.ready = true;
         self.video_expected = width > 0 || parsed_video;
+        // The track's own frame rate answers frame stepping; the running engine's is the
+        // fallback (a container the parser gave up on), and 30 fps the last one.
+        let frame_ms = parsed_frame_ms
+            .or_else(|| {
+                // SAFETY: the player is live.
+                let fps = unsafe { (self.lib.player_get_fps)(self.mp) };
+                (fps.is_finite() && fps > 0.)
+                    .then(|| (1000. / f64::from(fps)).round().clamp(1., 1000.) as u32)
+            })
+            .unwrap_or(33);
         Some(Event::Ready {
             duration_ms: u64::try_from(length).unwrap_or(0),
             width,
             height,
             has_audio,
+            frame_ms,
         })
     }
 
-    fn parsed_geometry(&self) -> (u32, u32, bool, bool) {
+    fn parsed_geometry(&self) -> (u32, u32, bool, bool, Option<u32>) {
         let (video, audio, video_present) = self
             .shared
             .source
             .as_ref()
             .map_or((None, false, false), GeometrySource::read);
+        let frame_ms = video.and_then(VisibleGeometry::frame_ms);
         let (w, h) = video.and_then(|v| v.display_size().ok()).unwrap_or((0, 0));
-        (w, h, audio, video_present)
+        (w, h, audio, video_present, frame_ms)
     }
 
     pub(crate) fn pump(&mut self, emit: &mut dyn FnMut(Event)) {
@@ -1215,6 +1250,8 @@ impl GeometrySource {
                         sar_num: video.sar_num,
                         sar_den: video.sar_den,
                         orientation: video.orientation,
+                        frame_rate_num: video.frame_rate_num,
+                        frame_rate_den: video.frame_rate_den,
                     },
                 ));
             }
@@ -1353,6 +1390,8 @@ unsafe extern "C" fn vmem_setup(
                     sar_num: 1,
                     sar_den: 1,
                     orientation: 0,
+                    frame_rate_num: 0,
+                    frame_rate_den: 0,
                 }
             }
         };
@@ -1684,6 +1723,10 @@ mod tests {
     unsafe extern "C" fn rate(_: Raw) -> f32 {
         1.0
     }
+    unsafe extern "C" fn next_frame(_: Raw) {}
+    unsafe extern "C" fn fps(_: Raw) -> f32 {
+        0.0
+    }
     unsafe extern "C" fn description(_: Raw) -> *mut TrackDescription {
         std::ptr::null_mut()
     }
@@ -1728,6 +1771,8 @@ mod tests {
             player_set_time: set_time,
             player_set_rate: set_rate,
             player_get_rate: rate,
+            player_next_frame: next_frame,
+            player_get_fps: fps,
             event_manager: manager,
             event_attach: attach,
             event_detach: detach,
@@ -1804,6 +1849,8 @@ mod tests {
             sar_num: 1,
             sar_den: 1,
             orientation: 0,
+            frame_rate_num: 0,
+            frame_rate_den: 0,
         }
     }
 

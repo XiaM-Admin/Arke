@@ -38,7 +38,7 @@ use crate::shell::{
 pub(crate) const HOST_ARG: &str = "--video-host";
 /// Version of the command/event messages. A host refuses a different one: an older or newer
 /// `current_exe()` must not be driven by this build's protocol.
-pub(crate) const PROTOCOL: u32 = 3;
+pub(crate) const PROTOCOL: u32 = 4;
 /// Layout identity is checked before either process accesses slot metadata.
 const FRAME_LAYOUT: u32 = 0x4156_0003;
 /// Frames are fitted inside this, keeping their aspect ratio: UHD, the largest picture Quick Look
@@ -112,6 +112,8 @@ pub(crate) enum Command {
     },
     Play,
     Pause,
+    /// Show the next frame while paused.
+    NextFrame,
     Seek {
         position_ms: u64,
     },
@@ -148,6 +150,8 @@ pub(crate) enum Event {
         width: u32,
         height: u32,
         has_audio: bool,
+        /// One frame's duration in milliseconds; 0 when the file doesn't say.
+        frame_ms: u32,
     },
     /// Playing, paused or ended, and where it is.
     State {
@@ -738,6 +742,7 @@ impl VideoPlayerHandle for Session {
         self.send(&match command {
             VideoCommand::Play => Command::Play,
             VideoCommand::Pause => Command::Pause,
+            VideoCommand::NextFrame => Command::NextFrame,
             VideoCommand::Seek(position_ms) => Command::Seek { position_ms },
             VideoCommand::SetVolume(volume) => Command::SetVolume { volume },
             VideoCommand::SetMuted(muted) => Command::SetMuted { muted },
@@ -799,6 +804,7 @@ fn start_reader(
                         width,
                         height,
                         has_audio,
+                        frame_ms,
                     } => {
                         ready.store(true, Ordering::Relaxed);
                         tx.send(VideoEvent::Ready(VideoMeta {
@@ -806,6 +812,7 @@ fn start_reader(
                             width,
                             height,
                             has_audio,
+                            frame_ms,
                         }))
                         .is_ok()
                     }
@@ -1230,6 +1237,12 @@ mod fake {
                     self.playing = false;
                     self.dirty = true;
                 }
+                Command::NextFrame => {
+                    self.position_ms =
+                        (self.position_ms + FRAME.as_millis() as u64).min(self.duration_ms);
+                    self.write_frame();
+                    self.dirty = true;
+                }
                 Command::Seek { position_ms } => {
                     self.position_ms = position_ms.min(self.duration_ms);
                     self.ended = false;
@@ -1247,6 +1260,7 @@ mod fake {
                     width: self.width,
                     height: self.height,
                     has_audio: true,
+                    frame_ms: FRAME.as_millis() as u32,
                 });
             }
             if self.playing && !self.ended && self.last_frame.elapsed() >= FRAME {
@@ -1774,6 +1788,10 @@ pub(crate) mod tests {
                 assert_eq!(meta.duration_ms, 60_000);
                 assert!(meta.width > 0 && meta.height > 0);
                 assert!(meta.has_audio);
+                assert!(
+                    (1..100).contains(&meta.frame_ms),
+                    "one frame's duration came through: {meta:?}"
+                );
             }
             _ => panic!("no metadata"),
         }

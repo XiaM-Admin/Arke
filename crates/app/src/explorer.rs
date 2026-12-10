@@ -1159,6 +1159,10 @@ pub(crate) struct Explorer {
     /// The Quick Look video player (`explorer_preview.rs`): its generation and running session.
     pub(crate) video_gen: u64,
     pub(crate) video_session: Option<preview::VideoSession>,
+    /// Quick Look's playback choices for this window: loop the file, and open the next video when
+    /// one ends. Kept across videos (like the speed), not in the settings file.
+    pub(crate) video_loop: bool,
+    pub(crate) video_autoplay_next: bool,
     /// The video seek bar is dragged; where to seek to when it is let go.
     pub(crate) video_seek_drag: std::rc::Rc<std::cell::Cell<bool>>,
     pub(crate) video_seek_target: std::rc::Rc<std::cell::Cell<Option<u64>>>,
@@ -1606,6 +1610,8 @@ impl Explorer {
             pdf_find: None,
             video_gen: 0,
             video_session: None,
+            video_loop: false,
+            video_autoplay_next: false,
             video_seek_drag: std::rc::Rc::default(),
             video_seek_target: std::rc::Rc::default(),
             video_seek_sent: std::rc::Rc::default(),
@@ -4647,8 +4653,9 @@ impl Explorer {
             cx.stop_propagation();
             return;
         }
-        // A video playing in Quick Look takes P/K (play, pause, replay), M (mute), T (theater)
-        // and F (fullscreen) before typeahead can see them.
+        // A video playing in Quick Look takes P/K (play, pause, replay), M (mute), L (loop),
+        // T/F (theater, fullscreen), . and , (one frame at a time) and [ / ] (speed) before
+        // typeahead can see them.
         if self.quick_look && self.has_active_video_preview() {
             if text.eq_ignore_ascii_case("p") || text.eq_ignore_ascii_case("k") {
                 self.toggle_video_playback(cx);
@@ -4660,6 +4667,11 @@ impl Explorer {
                 cx.stop_propagation();
                 return;
             }
+            if text.eq_ignore_ascii_case("l") {
+                self.toggle_video_loop(cx);
+                cx.stop_propagation();
+                return;
+            }
             if text.eq_ignore_ascii_case("t") {
                 self.toggle_look_theater(window, cx);
                 cx.stop_propagation();
@@ -4667,6 +4679,26 @@ impl Explorer {
             }
             if text.eq_ignore_ascii_case("f") {
                 self.toggle_look_fullscreen(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if text == "." {
+                self.step_video_frame(true, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if text == "," {
+                self.step_video_frame(false, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if text == "[" {
+                self.step_video_rate(false, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if text == "]" {
+                self.step_video_rate(true, cx);
                 cx.stop_propagation();
                 return;
             }
