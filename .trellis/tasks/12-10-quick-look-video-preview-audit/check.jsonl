@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/arke-app/backend/media-hosts.md", "reason": "Verify the spec matches the new resize, idle-fade and failure behavior."}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "Check focused tests and that no native user process is disturbed."}

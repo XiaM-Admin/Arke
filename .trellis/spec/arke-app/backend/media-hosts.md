@@ -41,10 +41,11 @@ old (wrong) descriptions and must be read through these invariants:
 - **Subtitles:** adjacent sidecars are offered only after playback started and the embedded
   streams have settled; the confirmation baseline is taken at attach time. A user
   Select/Attach/Off cancels an unconfirmed attach, so late growth can never override it.
-- **Same-media re-open (stage grew):** any growth that needs more pixels re-opens (smaller stages
-  wait); the new host resumes at the exact picture (near-EOF included), restores pause, re-attaches
-  user-loaded subtitle files, applies an explicit Off, and re-selects audio/subtitle tracks by
-  description (never raw ids).
+- **Same-media re-open (stage grew):** viewport changes are debounced: each re-arms
+  `VIDEO_RESIZE_SETTLE` (320 ms) and only the last timer re-opens. Any growth that needs more
+  pixels re-opens (smaller stages wait); the new host resumes at the exact picture (near-EOF
+  included), restores pause, re-attaches user-loaded subtitle files, applies an explicit Off, and
+  re-selects audio/subtitle tracks by description (never raw ids).
 - **Update quiescence:** while an update is being applied, `update::is_replacing()` blocks new
   video hosts; a failed apply reopens the gate.
 - **Loader:** `LOAD_WITH_ALTERED_SEARCH_PATH`, process isolation and the environment variables are
@@ -153,8 +154,11 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   size that `fits`; `slot_fits_pixels(width, lines)` checks the *padded* rows against the slot's
   bytes. `Command::Open` clamps `max_w`/`max_h` to `2..=3840`. `Explorer::video_frame_size` asks
   for the current mode's stage (`look_area`, so theater/fullscreen ask for the window) on both axes;
-  `refresh_video_frame_size` re-opens the same file (resuming where it was) when the stage grew by
-  more than a quarter, which is how a 4K display gets a 4K picture instead of an upscaled preview.
+  `schedule_video_frame_size_refresh` re-arms `VIDEO_RESIZE_SETTLE` (320 ms) on every viewport
+  change and only the last timer calls `refresh_video_frame_size`; that re-opens the same file
+  (resuming where it was) whenever the settled stage's long side is larger than the open box, which
+  is how a 4K display gets a 4K picture instead of an upscaled preview. A mode change cancels the
+  timer and refreshes directly; closing Quick Look cancels it too.
 - **Timeouts**: local 5 s / UNC 8 s (`OPEN_TIMEOUT`, `OPEN_TIMEOUT_NETWORK`); both 1500 ms under
   `cfg(test)`. Watchdog posts `VideoEvent::Error` if no `Ready` before the deadline. Child EOF
   (crash or exit) posts `Error("the video host stopped")`.
@@ -229,19 +233,23 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   differs from `prefs::video_rate()`) is re-sent at `Ready`, before `Seek`/`Play`, so the first
   frame never plays at the old speed. Not promised: pitch-preserving time-stretch; Media
   Foundation's own audio behavior at rates other than 1.0 applies.
-- **Speed menu**: right-clicking the picture (`ql-video` stage's `on_mouse_down(Right)`, after
+- **Video menu**: right-clicking the picture (`ql-video` stage's `on_mouse_down(Right)`, after
   the `Unsupported` early return) or clicking the `ql-video-rate-chip` opens a `RateMenu`
   (`ControlsState.menu`) at the click: a `popup::Single` window (like the text boxes' edit menu)
-  with six rows `RATE_PRESETS` (0.5/0.75/1/1.25/1.5/2, labelled by `format_rate`, `×` = U+00D7)
-  found by `debug_selector ql-video-rate-<number>`, checked against `VideoView.rate` within
-  `RATE_EPS`. A full-window scrim (priority `RATE_MENU_PRIORITY = 10`, over Quick Look's veil)
-  closes it on a left or right press; `Explorer::escape` closes the menu first and leaves Quick
-  Look open. While the menu is open `controls_are_busy()` is true, so the bar does not fade;
-  closing restarts the linger countdown when the pointer is off the card. `stop_video_session`
-  and `set_preview` close the menu with the player. The chip always shows the current speed
-  (1× included) and `video_controls_size()` includes its `scaled_px(56.)` width plus an `s_2`
-  gap — enough for its widest label (`0.75×`, `1.25×`), since the bar's width is fixed before
-  it is laid out.
+  with Loop, Auto-next, eight `RATE_PRESETS` (0.25–2, labelled by `format_rate`, `×` = U+00D7),
+  the engine's audio/subtitle tracks, Off and Load. Rows carry right-aligned keycaps for keys that
+  do the same thing (the Loop row shows `L`); the speed section heading shows `[` `]`. A static,
+  non-selectable line `ql-video-frame-step` under the presets labels the frame-step keys (`.` and
+  `,`) from `preview.video_frame_step`. Preset rows are found by `debug_selector
+  ql-video-rate-<number>`, checked against `VideoView.rate` within `RATE_EPS`. A full-window scrim
+  (priority `RATE_MENU_PRIORITY = 10`, over Quick Look's veil) closes it on a left or right press;
+  `Explorer::escape` closes the menu first and leaves Quick Look open. While the menu is open
+  `controls_are_busy()` is true, so the bar does not fade; closing restarts the idle countdown when
+  the pointer is on the picture, or the linger when it is off the card. `stop_video_session` and
+  `set_preview` close the menu with the player. The chip always shows the current speed (1×
+  included) and `video_controls_size()` includes its `scaled_px(56.)` width plus an `s_2` gap —
+  enough for its widest label (`0.25×`, `1.75×`), since the bar's width is fixed before it is laid
+  out.
 - **Sampled seek**: the seek slider follows the pointer while it is dragged (`scrub_video_to`
   sets `VideoView.position_ms` and notifies on every move), and the picture follows too — but a
   `Seek` is sent at most once per `SEEK_SAMPLE` (100 ms), since every seek flushes the decoder.
@@ -274,12 +282,15 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   comes from `ControlsState.dragged` (this session) or `Settings.video_controls_pos` (permille,
   `None` = default), and a drag saves it there. The bar's size is the fixed
   `video_controls_size()`, not a measurement, so placement and clamping need no layout pass.
-  **Fading**: `Shown { Visible, Hiding, Hidden }`. The card's `on_hover(false)` starts a
-  `CONTROLS_LINGER` (1.5 s) task unless `controls_are_busy()` (paused, a slider or the bar being
-  dragged); the task goes to `Hiding` (a `motion::FAST` fade, or straight to `Hidden` when
-  motion is off) and `on_hover(true)` or `touch_controls()` (any video key, a slider release)
-  brings it back at once and restarts the linger if the pointer is off the card. `Hidden` draws
-  nothing, so the click that plays or pauses reaches the picture. **Dragging**: the bar's own
+  **Fading**: `Shown { Visible, Hiding, Hidden }`. The pointer's position decides the countdown:
+  off the card starts `CONTROLS_LINGER` (1.5 s); on the picture starts/restarts `CONTROLS_IDLE`
+  (2.5 s); on the bar sets `bar_hovered`, which keeps the bar up without a countdown. Any video
+  key, slider release or volume interaction restarts the countdown for where the pointer is.
+  `controls_are_busy()` holds the bar up while paused, starting or ended, while a slider or the
+  bar is dragged, while the menu is open, or while the volume panel is open or fading. When the
+  countdown ends the task goes to `Hiding` (a `motion::FAST` fade, or straight to `Hidden` when
+  motion is off); `on_hover(true)`, `controls_hovered(true)` or `touch_controls()` brings it back
+  at once. `Hidden` draws nothing, so the click that plays or pauses reaches the picture. **Dragging**: the bar's own
   `on_mouse_down` only fires on its empty space (the sliders and buttons `stop_propagation` on
   theirs, children bubbling first); the move and release are tracked on the **stage**, because the
   pointer leaves the small bar at once and an element's `on_mouse_move` only fires while hovered
@@ -367,12 +378,14 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | host never sends `Ready` before timeout     | watchdog `Error` after 5 s (8 s UNC), no retry                 |
 | host crashes / pipe closes                  | reader EOF → `Error("the video host stopped")`                 |
 | second `Open` while playing                 | ignored (host keeps the current file)                          |
-| video fell back to icon (`PreviewBody::Nothing`) and QL reopened | no player started (`video_target` requires Loading/Video) |
+| video fell back to `Unsupported` (still `PreviewBody::Video`) and QL reopened | no player started (`video_target` refuses `Unsupported`); the notice and poster stay |
 | audio-only stream                           | plays; `Ready` reported; no `0 × 0` dimensions row             |
 | `video_positions.json` missing / broken / another `version` | empty table (warn for broken); next save replaces it |
 | remembered spot ≥ new `duration_ms − 3 s`  | ignored, starts from 0                                       |
 | pointer off the card 1.5 s while playing | controls fade to `Hidden`; a click on the picture plays/pauses and shows them |
-| pointer off the card while paused / dragging | controls stay                                           |
+| pointer on the picture 2.5 s while playing | controls fade to `Hidden` too; moving the pointer brings them back |
+| pointer on the controls bar               | the bar stays up while hovered; leaving restarts idle/linger |
+| pointer off the card while paused / dragging / menu open / volume open | controls stay |
 | bar dragged past the stage's edge         | clamped to the room (`s_8` inside the stage)                  |
 | double click on the bar's empty space     | back to bottom center, `video_controls_pos = None`            |
 | volume dragged to 0                       | volume 0, unmuted, `VolumeOff`; the speaker restores `video_last_nonzero` |
@@ -410,13 +423,14 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | `the_bar_keeps_the_asked_spot_until_its_picture_lands` | an old `State`/`Frame` after a seek leaves `position_ms` at the asked spot; a frame on it clears the ask; the picture still changes |
 | `dragging_the_seek_bar_seeks_the_picture` | the press seeks at once; a move inside `SEEK_SAMPLE` moves the time only; a sample still waiting for its picture holds the next one; its frame (on target) releases it; the release sends the exact spot and clears the sampler |
 | `closing_quick_look_stops_the_player_at_once` / `switching_items_stops_the_played_video` | `close` observed once; stale frames dropped later |
-| `a_damaged_video_falls_back_to_its_icon` / `a_player_that_cannot_start_is_not_retried` | `Unsupported`/icon fallback; no second open |
+| `a_damaged_video_shows_the_unsupported_notice` / `a_player_that_cannot_start_is_not_retried` / `a_failure_before_the_first_frame_keeps_the_video_state` | the body stays `Video` with `Unsupported` (poster and notice, not an icon); no second open; reopening Quick Look starts nothing |
 | `video_host::tests::a_host_plays_a_file` / `a_crashing_host_is_reported` / `a_host_that_never_opens_is_given_up_on` | end-to-end protocol, EOF classification, watchdog timing (player handle kept alive!) |
 | `video_host::tests::a_frame_read_while_it_is_replaced_is_never_half_written` | ring seq guard: never a torn frame |
 | `video_host::tests::frames_fit_the_stage_without_upscaling` / `a_portrait_frame_keeps_its_height` / `fit_size_never_exceeds_the_slot` | `fit_size` never upscales, keeps 9:16, and the result always `fits` (exhaustive grid) |
 | `video_host::tests::a_portrait_frame_fits_a_slot` | a 1080 × 1920 frame writes and reads back; one over the area is refused without disturbing the last frame |
 | `tests_preview_video::a_portrait_video_gets_a_tall_card` / `a_landscape_video_gets_a_card_that_follows_the_picture` / `stepping_between_portrait_and_landscape_resizes_the_card` | `max_w == max_h` (the long side); the card is tall only after `Ready` with a portrait size (the controls sit in a strip under the picture); a landscape card is fitted to the picture after `Ready` (its stage keeps 16:9, the plain card's extra width or height gone, the controls still float); pictures keep the plain card |
-| `tests_preview_video::the_controls_fade_when_the_pointer_leaves` / `paused_video_keeps_its_controls` / `dragging_the_seek_bar_keeps_the_controls` / `a_key_brings_the_controls_back` | linger then gone; pause / a real hold on the seek bar / a key keep or bring them back |
+| `tests_preview_video::a_resize_burst_reopens_once_when_it_settles` / `closing_quick_look_cancels_a_pending_resize` | a burst of viewport changes opens nothing until 320 ms after the last; then exactly one re-open for the settled box; closing cancels the timer |
+| `tests_preview_video::the_controls_fade_when_the_pointer_leaves` / `controls_hide_while_the_pointer_rests_on_the_picture` / `the_bar_keeps_the_controls_visible` / `a_paused_video_keeps_the_controls_when_idle` / `dragging_the_seek_bar_keeps_the_controls` / `a_key_brings_the_controls_back` | linger then gone off the card; idle then gone on the picture; a hovered bar or pause holds them; a real hold on the seek bar / a key keeps or brings them back |
 | `video_host::tests::track_messages_round_trip` | track snapshots, `SelectSubtitle { id: -1 }` (off) and a CJK UNC subtitle path survive the pipe |
 | `video_host::tests::sidecars_are_the_videos_own_stem` | the exact stem only, ASS before SRT, either case, nothing from another folder |
 | `vlc_runtime::tests::a_payload_cannot_write_outside_its_directory` | traversal, absolute/UNC, backslash, alternate-stream and root-escaping names are refused |
@@ -432,7 +446,8 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | `tests_preview_video::t_fills_the_window_and_gives_the_card_back` / `f_and_f11_toggle_the_system_fullscreen` / `the_mode_buttons_toggle_theater_and_fullscreen` / `escape_unwinds_fullscreen_then_theater` / `double_click_switches_theater_without_playing_or_pausing` / `closing_quick_look_in_fullscreen_leaves_it` / `theater_header_drags_the_window` | the card becomes the viewport with no `ql-footer`; `is_fullscreen` follows F/F11/buttons and returns to the entry mode; Esc unwinds fullscreen, theater, close; a double click switches theater with no net play/pause, a single click acts after 300 ms; closing while fullscreen leaves it after the ghost; the header's drag area replaces the static one in theater only, spans the bar's height up to Open, and fullscreen has none |
 | `settings::tests::video_controls_pos_round_trips` | `Some([500, 1000])` through save/load and export; a file from before has `None` |
 | `video_host::tests::set_rate_round_trips` | `Command::SetRate` / `Event::Rate` / `Open.rate` serde round-trip |
-| `tests_preview_video::right_click_shows_the_speed_menu` | six rows, current speed checked, right-click on the picture opens a popup window of its own |
+| `tests_preview_video::right_click_shows_the_speed_menu` | eight speed presets, current speed checked, right-click on the picture opens a popup window of its own |
+| `tests_preview_video::the_video_menu_labels_its_keys` | the Loop row shows `L`, the speed heading shows `[` `]`, and the static frame-step line (`ql-video-frame-step`) shows `.` and `,` |
 | `tests_preview_video::choosing_a_speed_sends_it_and_is_kept` | `SetRate` sent, prefs kept, menu closed, chip moves only on `VideoEvent::Rate`, next open carries `options.rate` |
 | `tests_preview_video::changing_speed_while_starting` | speed chosen before `Ready` precedes `Play` (at `Ready`, before Seek/Play) |
 | `tests_preview_video::rate_event_moves_check_and_chip` | the engine's report moves the chip and the menu check; prefs untouched |
