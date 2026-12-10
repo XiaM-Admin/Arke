@@ -2,6 +2,12 @@
 
 由 `cargo xtask version` 從 `.changeset/` 的檔案產生；英文版是 [CHANGELOG.md](CHANGELOG.md)。
 
+## 0.31.1 (2026-12-10)
+
+### 修正
+
+- Quick Look 影片預覽：按住方向鍵時不再向播放器連續送出大量 seek，倒退 seek 會立即顯示新畫面，不再卡住或放開按鍵後才追上。
+
 ## 0.31.0 (2026-12-09)
 
 ### 新功能
