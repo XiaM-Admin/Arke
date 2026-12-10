@@ -2,6 +2,12 @@
 
 由 `cargo xtask version` 從 `.changeset/` 的檔案產生；英文版是 [CHANGELOG.md](CHANGELOG.md)。
 
+## 0.31.2 (2026-12-10)
+
+### 修正
+
+- 快速預覽放大的 PDF 頁面不再畫出第二份較小的內容
+
 ## 0.31.1 (2026-12-10)
 
 ### 修正
