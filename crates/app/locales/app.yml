@@ -9664,6 +9664,30 @@ preview.video_frame_step:
   es: Fotograma a fotograma
   pt-BR: Quadro a quadro
   ja: コマ送り
+preview.video_resumed:
+  en: "Resumed at %{time}"
+  zh-TW: "從 %{time} 繼續播放"
+  zh-CN: "从 %{time} 继续播放"
+  de: "Fortgesetzt bei %{time}"
+  es: "Reanudado en %{time}"
+  pt-BR: "Retomado em %{time}"
+  ja: "%{time} から再開"
+preview.video_start_over:
+  en: Start over
+  zh-TW: 從頭播放
+  zh-CN: 从头播放
+  de: Von vorn
+  es: Desde el principio
+  pt-BR: Do início
+  ja: 最初から
+preview.video_volume_pct:
+  en: "Volume %{percent}%"
+  zh-TW: "音量 %{percent}%"
+  zh-CN: "音量 %{percent}%"
+  de: "Lautstärke %{percent} %"
+  es: "Volumen %{percent}%"
+  pt-BR: "Volume %{percent}%"
+  ja: "音量 %{percent}%"
 preview.video_theater:
   en: Theater mode
   zh-TW: 劇場模式

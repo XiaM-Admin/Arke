@@ -258,45 +258,70 @@ impl FrameLayout {
 }
 
 /// The subtitle sidecars Quick Look offers by itself: files in the video's own folder whose name is
-/// exactly the video's stem plus `.ass` or `.srt` (either case), ASS first — the precedence the
-/// reviewed plan asks for. No recursion, no other folders, no download. An error (a share that is
-/// gone, a permission) is not a failure to play: the result is simply empty.
+/// the video's stem plus `.ass`/`.ssa`, `.srt` or `.vtt` (either case), then files named
+/// `<stem>.<tag>.srt` and the like (`movie.en.srt`, `movie.zh-CN.srt`, `movie.forced.ass`): the
+/// release naming people actually have. Exact-stem files come first, ASS/SSA before SRT before
+/// WebVTT, then tagged ones in tag order; the list is capped. No recursion, no other folders, no
+/// download. An error (a share that is gone, a permission) is not a failure to play: the result is
+/// simply empty.
 ///
 /// The list travels in the `Open` message, so the choice is made once, before the first frame, and
 /// the host never has to look at the media's folder itself.
 pub(crate) fn sidecar_subtitles(video: &Path) -> Vec<PathBuf> {
+    /// Most sidecars offered with one video: enough for a few languages, not a folder dump.
+    const MAX_SIDECARS: usize = 8;
     let (Some(folder), Some(stem)) = (video.parent(), video.file_stem()) else {
         return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(folder) else {
         return Vec::new();
     };
-    let mut ass = Vec::new();
-    let mut srt = Vec::new();
+    let stem = stem.to_string_lossy();
+    // (exact, extension, tag, file name) — the whole rank, so the order is the enumeration's
+    // independent.
+    let mut found: Vec<((u8, u8, String, String), PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        let Some(ext) = path.extension() else {
+        let (Some(ext), Some(name_stem)) = (path.extension(), path.file_stem()) else {
             continue;
         };
-        let Some(name_stem) = path.file_stem() else {
+        let ext_rank = match ext.to_string_lossy().to_ascii_lowercase().as_str() {
+            // ASS/SSA share libass and the same precedence.
+            "ass" | "ssa" => 0u8,
+            "srt" => 1,
+            "vtt" => 2,
+            _ => continue,
+        };
+        let name_stem = name_stem.to_string_lossy();
+        let (exact, tag) = if name_stem.eq_ignore_ascii_case(&stem) {
+            (0u8, String::new())
+        } else if let Some(tag) = tagged_stem(&name_stem, &stem) {
+            (1u8, tag.to_ascii_lowercase())
+        } else {
             continue;
         };
-        if !name_stem.eq_ignore_ascii_case(stem) {
-            continue;
-        }
-        let ext = ext.to_string_lossy().to_ascii_lowercase();
-        match ext.as_str() {
-            "ass" => ass.push(path),
-            "srt" => srt.push(path),
-            _ => {}
-        }
+        let name = match path.file_name() {
+            Some(name) => name.to_string_lossy().to_ascii_lowercase(),
+            None => continue,
+        };
+        found.push(((exact, ext_rank, tag, name), path));
     }
-    // The extension match is case-insensitive, so `clip.SRT` and `clip.srt` both count; order the
-    // lists so the result is stable whatever the directory enumeration returns.
-    ass.sort();
-    srt.sort();
-    ass.extend(srt);
-    ass
+    found.sort();
+    found
+        .into_iter()
+        .take(MAX_SIDECARS)
+        .map(|(_, path)| path)
+        .collect()
+}
+
+/// The tag of a `<stem>.<tag>` subtitle name: what follows the video's stem and its dot
+/// (`en`, `zh-CN`, `forced`). `None` when the name is not the stem plus a dot plus something.
+fn tagged_stem<'a>(name: &'a str, stem: &str) -> Option<&'a str> {
+    if !name.get(..stem.len())?.eq_ignore_ascii_case(stem) {
+        return None;
+    }
+    let tag = name.get(stem.len()..)?.strip_prefix('.')?;
+    (!tag.is_empty() && !tag.starts_with('.')).then_some(tag)
 }
 // ───────────────────────── Shared frames ─────────────────────────
 
@@ -1552,8 +1577,8 @@ pub(crate) mod tests {
         ));
     }
 
-    /// The sidecars Quick Look offers by itself: the exact stem, `.ass` before `.srt`, either case,
-    /// and nothing from another folder or with a different stem.
+    /// The sidecars Quick Look offers by itself: the exact stem first (`ASS`/`SSA` before `.srt`),
+    /// then language-tagged files, and nothing from another folder or with a different stem.
     #[test]
     fn sidecars_are_the_videos_own_stem() {
         let root = std::env::temp_dir().join(format!("arke-sidecars-{}", std::process::id()));
@@ -1578,9 +1603,78 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(
             names,
-            ["Holiday 2026.ASS", "Holiday 2026.srt"],
-            "ASS first, then SRT, the exact stem only (either case), nothing from another folder"
+            [
+                "Holiday 2026.ASS",
+                "Holiday 2026.srt",
+                "Holiday 2026.zh.srt"
+            ],
+            "the exact stem first (either case), then the tagged one, nothing from a subfolder"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Release-style sidecars: `<stem>.<tag>.ass/ssa/srt/vtt`, ranked deterministically, with
+    /// empty tags and other stems left out.
+    #[test]
+    fn language_tagged_sidecars_follow_the_exact_stem() {
+        let root = std::env::temp_dir().join(format!("arke-sidecars-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a temporary folder");
+        let video = root.join("Movie.mp4");
+        for name in [
+            "Movie.srt",
+            "Movie.ASS",
+            "Movie.en.srt",
+            "Movie.zh-CN.srt",
+            "Movie.forced.ass",
+            "Movie.jp.ssa",
+            "Movie.de.vtt",
+            "Movie..srt",
+            "Moviex.en.srt",
+            "Other.en.srt",
+        ] {
+            std::fs::write(root.join(name), b"1\n").expect("a fixture");
+        }
+
+        let names: Vec<String> = sidecar_subtitles(&video)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Movie.ASS",
+                "Movie.srt",
+                "Movie.forced.ass",
+                "Movie.jp.ssa",
+                "Movie.en.srt",
+                "Movie.zh-CN.srt",
+                "Movie.de.vtt"
+            ],
+            "exact stem first, ASS/SSA then SRT then VTT, tags alphabetical, junk left out"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A folder full of sidecars offers a bounded list, in rank order.
+    #[test]
+    fn sidecar_lists_are_capped() {
+        let root = std::env::temp_dir().join(format!("arke-sidecars-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a temporary folder");
+        let video = root.join("Movie.mp4");
+        for tag in 1..=12 {
+            let name = format!("Movie.a{tag:02}.srt");
+            std::fs::write(root.join(name), b"1\n").expect("a fixture");
+        }
+
+        let names: Vec<String> = sidecar_subtitles(&video)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 8, "bounded: {names:?}");
+        assert_eq!(names.first().map(String::as_str), Some("Movie.a01.srt"));
+        assert_eq!(names.last().map(String::as_str), Some("Movie.a08.srt"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

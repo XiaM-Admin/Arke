@@ -1342,6 +1342,180 @@ fn a_spot_past_the_end_of_a_shorter_file_is_ignored(cx: &mut TestAppContext) {
     );
 }
 
+/// Reopens the video that was closed at `position_ms` and reports `Ready` for it: the second
+/// open, with the remembered spot on screen.
+fn reopened_at(
+    view: &Entity<Explorer>,
+    cx: &mut VisualTestContext,
+    shell: &FakeShell,
+    position_ms: u64,
+) {
+    cx.simulate_keystrokes("space");
+    wait_until(cx, view, "the second player", |_| {
+        shell.video_opens.lock().len() == 2
+    });
+    shell.clear_video_commands();
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, view, "resumed", |v| {
+        video_position(v) == Some(position_ms)
+    });
+}
+
+/// A video that opens at a remembered spot says so, and its "Start over" goes back to 0:00.
+#[gpui::test]
+fn a_resumed_video_says_so_and_can_start_over(cx: &mut TestAppContext) {
+    let (view, cx, shell) = opened_at(60_000, cx);
+    cx.simulate_keystrokes("escape");
+    wait_until(cx, &view, "closed", |v| !v.quick_look);
+    reopened_at(&view, cx, &shell, 60_000);
+
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let pill = cx
+        .debug_bounds("ql-video-resume")
+        .expect("the resume pill over the picture");
+    let button = cx
+        .debug_bounds("ql-video-start-over")
+        .expect("the pill's Start over");
+    assert!(
+        button.top() >= pill.top() && button.bottom() <= pill.bottom(),
+        "{button:?} inside {pill:?}"
+    );
+
+    shell.clear_video_commands();
+    cx.simulate_click(button.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |v, _| video_position(v)),
+        Some(0),
+        "back to the start"
+    );
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::Seek(0)],
+        "one seek to 0:00; it was already playing"
+    );
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ql-video-resume").is_none(),
+        "the pill said its part"
+    );
+}
+
+/// The pill goes as soon as playback moves (a key here), and on its own after a while.
+#[gpui::test]
+fn the_resume_pill_goes_when_playback_moves(cx: &mut TestAppContext) {
+    let (view, cx, shell) = opened_at(60_000, cx);
+    cx.simulate_keystrokes("escape");
+    wait_until(cx, &view, "closed", |v| !v.quick_look);
+    reopened_at(&view, cx, &shell, 60_000);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ql-video-resume").is_some());
+
+    cx.simulate_keystrokes("p");
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ql-video-resume").is_none(),
+        "paused: the pill is gone"
+    );
+
+    cx.simulate_keystrokes("k");
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |v, _| video_state(v)),
+        Some(VideoUiState::Playing)
+    );
+
+    // A click on the picture goes too.
+    pointer_onto_card(cx);
+    cx.simulate_keystrokes("escape");
+    wait_until(cx, &view, "closed", |v| !v.quick_look);
+    cx.simulate_keystrokes("space");
+    wait_until(cx, &view, "the third player", |_| {
+        shell.video_opens.lock().len() == 3
+    });
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "resumed again", |v| {
+        video_position(v) == Some(60_000)
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ql-video-resume").is_some());
+    let stage = cx.debug_bounds("ql-stage").expect("the stage");
+    cx.simulate_click(stage.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ql-video-resume").is_none(),
+        "a click moved playback on: gone"
+    );
+}
+
+/// The pill times out after 8 s on screen.
+#[gpui::test]
+fn the_resume_pill_times_out(cx: &mut TestAppContext) {
+    let (view, cx, shell) = opened_at(60_000, cx);
+    cx.simulate_keystrokes("escape");
+    wait_until(cx, &view, "closed", |v| !v.quick_look);
+    reopened_at(&view, cx, &shell, 60_000);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ql-video-resume").is_some());
+    cx.executor()
+        .advance_clock(Duration::from_millis(8_000) + Duration::from_millis(80));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ql-video-resume").is_none(),
+        "past its time: gone"
+    );
+}
+
+/// A video that starts at 0:00 has nothing to say about resuming.
+#[gpui::test]
+fn a_video_from_the_start_has_no_resume_pill(cx: &mut TestAppContext) {
+    let (_view, cx, _shell) = controls_shown(cx);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ql-video-resume").is_none());
+}
+
+/// A same-media re-open for a bigger stage is the same viewing carrying on: no pill, even when
+/// the first open had one.
+#[gpui::test]
+fn a_resize_reopen_drops_the_resume_pill(cx: &mut TestAppContext) {
+    let (view, cx, shell) = opened_at(60_000, cx);
+    cx.simulate_keystrokes("escape");
+    wait_until(cx, &view, "closed", |v| !v.quick_look);
+    reopened_at(&view, cx, &shell, 60_000);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ql-video-resume").is_some());
+
+    cx.simulate_resize(gpui::size(px(1_400.), px(800.)));
+    view.update(cx, |v, cx| v.refresh_video_frame_size_for_test(cx));
+    wait_until(cx, &view, "the replacement player", |_| {
+        shell.video_opens.lock().len() == 3
+    });
+    shell.clear_video_commands();
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "resumed for the bigger stage", |v| {
+        video_position(v) == Some(60_000) && video_state(v) == Some(VideoUiState::Playing)
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ql-video-resume").is_none(),
+        "a re-open is not a new visit"
+    );
+}
+
 // ───────────────────── Controls: fading and dragging ─────────────────────
 
 /// Quick Look open on a landscape video, playing, with the controls drawn; the pointer is put
@@ -2566,7 +2740,101 @@ fn wheel_on_the_speaker_turns_the_volume_by_five_percent(cx: &mut TestAppContext
     crate::prefs::set_video_volume(1.0);
 }
 
-/// A bar dragged to the stage's top has no room above: the panel drops under the speaker instead.
+/// The wheel over the picture is the volume: a notch a step, fractions adding up, a percentage
+/// pill for a moment, and the list under the card never moves.
+#[gpui::test]
+fn wheel_over_the_picture_turns_the_volume(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_volume(0.5);
+    crate::prefs::set_video_muted(false);
+    let (view, cx, _shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    let at = cx.debug_bounds("ql-stage").expect("the stage").center();
+    let cursor = view.read_with(cx, |v, _| v.cursor);
+    let wheel = |cx: &mut VisualTestContext, delta: ScrollDelta| {
+        cx.simulate_event(ScrollEvent {
+            position: at,
+            delta,
+            modifiers: Modifiers::none(),
+            ..ScrollEvent::default()
+        });
+        cx.run_until_parked();
+    };
+    wheel(cx, ScrollDelta::Lines(point(0., 1.)));
+    assert!(
+        (crate::prefs::video_volume() - 0.55).abs() < 1e-6,
+        "one notch up: {}",
+        crate::prefs::video_volume()
+    );
+    assert!(
+        cx.debug_bounds("ql-video-volume-osd").is_some(),
+        "the percentage over the picture"
+    );
+    wheel(cx, ScrollDelta::Pixels(point(px(0.), px(24.))));
+    assert!(
+        (crate::prefs::video_volume() - 0.55).abs() < 1e-6,
+        "half a notch is kept, not applied"
+    );
+    wheel(cx, ScrollDelta::Pixels(point(px(0.), px(24.))));
+    assert!(
+        (crate::prefs::video_volume() - 0.60).abs() < 1e-6,
+        "the second half makes the notch: {}",
+        crate::prefs::video_volume()
+    );
+    assert_eq!(
+        view.read_with(cx, |v, _| v.cursor),
+        cursor,
+        "the wheel never reaches the list under the card"
+    );
+
+    cx.executor()
+        .advance_clock(Duration::from_millis(1_200) + Duration::from_millis(80));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ql-video-volume-osd").is_none(),
+        "the pill said its part"
+    );
+    crate::prefs::set_video_volume(1.0);
+}
+
+/// Turning the volume up while muted is a request to hear it: the mute is lifted, after the
+/// volume it was raised to.
+#[gpui::test]
+fn raising_the_volume_lifts_the_mute(cx: &mut TestAppContext) {
+    let _prefs = VIDEO_PREFS.lock();
+    crate::prefs::set_video_volume(0.5);
+    crate::prefs::set_video_muted(false);
+    let (_view, cx, shell) = controls_shown(cx);
+    cx.simulate_keystrokes("m");
+    cx.run_until_parked();
+    assert!(crate::prefs::video_muted());
+    shell.clear_video_commands();
+
+    pointer_onto_card(cx);
+    let at = cx.debug_bounds("ql-stage").expect("the stage").center();
+    cx.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Lines(point(0., 1.)),
+        modifiers: Modifiers::none(),
+        ..ScrollEvent::default()
+    });
+    cx.run_until_parked();
+    assert!(!crate::prefs::video_muted(), "no longer muted");
+    assert!(
+        (crate::prefs::video_volume() - 0.55).abs() < 1e-6,
+        "the notch was applied: {}",
+        crate::prefs::video_volume()
+    );
+    assert_eq!(
+        shell.video_commands(),
+        [VideoCommand::SetVolume(0.55), VideoCommand::SetMuted(false)],
+        "the volume first, then the mute let go"
+    );
+    crate::prefs::set_video_volume(1.0);
+    crate::prefs::set_video_muted(false);
+}
 #[gpui::test]
 fn the_volume_panel_drops_below_a_bar_at_the_stages_top(cx: &mut TestAppContext) {
     let (_view, cx, _shell) = controls_shown(cx);
@@ -2911,6 +3179,91 @@ fn escape_leaves_a_fullscreen_with_no_preview(cx: &mut TestAppContext) {
         !window_fullscreen(cx),
         "Esc leaves a fullscreen no preview owns"
     );
+}
+
+/// The footer is gone in theater and fullscreen: the header's chevrons step items there, and do
+/// nothing at either end. The normal card keeps the footer's own buttons.
+#[gpui::test]
+fn the_header_steps_items_in_immersive_modes(cx: &mut TestAppContext) {
+    let (view, cx, shell) = folder(vec![file("a.mp4", 4096), file("b.mp4", 4096)], cx);
+    view.update(cx, |v, cx| v.select_index(0, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("space");
+    wait_until(cx, &view, "the player", |v| {
+        v.video_player_ready_for_test() && video_state(v).is_some()
+    });
+    shell.send_video(VideoEvent::Ready(meta(90_000)));
+    wait_until(cx, &view, "playing", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    let shown = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.debug_bounds(id)
+    };
+    assert!(
+        shown(cx, "ql-header-next").is_none(),
+        "the normal card keeps the footer's buttons"
+    );
+    assert!(shown(cx, "ql-next-item").is_some());
+
+    cx.simulate_keystrokes("t");
+    cx.run_until_parked();
+    assert!(shown(cx, "ql-footer").is_none(), "no footer in the theater");
+    // The theater grows the stage, which may re-open the same video for more pixels; that is
+    // not a step.
+    settle_video_resize(cx, &view);
+    let baseline = shell.video_opens.lock().len();
+    let current = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| {
+            v.preview
+                .as_ref()
+                .map(|preview| preview.entry.name.to_string())
+        })
+    };
+    assert_eq!(current(cx).as_deref(), Some("a.mp4"));
+
+    let prev = shown(cx, "ql-header-prev").expect("previous in the header");
+    cx.simulate_click(prev.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        shell.video_opens.lock().len(),
+        baseline,
+        "nothing before the first item"
+    );
+    assert_eq!(current(cx).as_deref(), Some("a.mp4"));
+
+    let next = shown(cx, "ql-header-next").expect("next in the header");
+    cx.simulate_click(next.center(), Modifiers::none());
+    wait_until(cx, &view, "the next video's player", |_| {
+        shell.video_opens.lock().len() == baseline + 1
+    });
+    assert_eq!(current(cx).as_deref(), Some("b.mp4"));
+
+    let next = shown(cx, "ql-header-next").expect("next at the last item");
+    cx.simulate_click(next.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        shell.video_opens.lock().len(),
+        baseline + 1,
+        "nothing after the last item"
+    );
+    assert_eq!(current(cx).as_deref(), Some("b.mp4"));
+
+    let prev = shown(cx, "ql-header-prev").expect("previous in the header");
+    cx.simulate_click(prev.center(), Modifiers::none());
+    wait_until(cx, &view, "the previous video's player", |_| {
+        shell.video_opens.lock().len() == baseline + 2
+    });
+    assert_eq!(current(cx).as_deref(), Some("a.mp4"));
+
+    cx.simulate_keystrokes("f");
+    cx.run_until_parked();
+    assert!(
+        shown(cx, "ql-header-next").is_some(),
+        "fullscreen keeps the header's chevrons"
+    );
+    assert!(window_fullscreen(cx));
 }
 
 // ───────────────────────── Subtitles and audio tracks ─────────────────────────

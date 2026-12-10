@@ -495,6 +495,9 @@ pub(crate) struct VideoView {
     /// A subtitle the engine refused, said once over the picture; cleared by the next successful
     /// change or by playing on.
     pub(crate) track_error: Option<String>,
+    /// Where this video opened from, when it resumed at a remembered spot: the pill over the
+    /// picture says so until the user plays on or it times out.
+    pub(crate) resumed_from: Option<u64>,
     /// When the wait for the first frame began (the placeholder stays blank for a moment).
     since: std::time::Instant,
 }
@@ -511,6 +514,7 @@ impl VideoView {
             rate: crate::prefs::video_rate(),
             tracks: VideoTrackList::default(),
             track_error: None,
+            resumed_from: None,
             since,
         }
     }
@@ -574,6 +578,8 @@ pub(crate) struct VideoSession {
     /// A chosen track name still to be resolved on the new host's snapshots.
     restore_audio: Option<String>,
     restore_subtitle: Option<String>,
+    /// Takes the "resumed at …" pill away once it has been up long enough.
+    resume_notice: Option<gpui::Task<()>>,
 }
 
 /// The subtitle choice to carry across a same-media re-open; ids never are.
@@ -656,6 +662,12 @@ pub(crate) struct ControlsState {
     pub(crate) menu: Option<RateMenu>,
     /// The volume panel above the speaker: open, or fading out.
     pub(crate) volume: VolumePanel,
+    /// Wheel notches over the picture not yet a whole step (pixel wheels send fractions).
+    stage_wheel: f32,
+    /// The percentage the wheel put the volume at, while the pill over the picture shows it.
+    volume_osd: Option<f32>,
+    /// Takes that pill away after [`VOLUME_OSD`].
+    volume_osd_task: Option<gpui::Task<()>>,
     #[cfg(test)]
     pub(crate) picker_completions: usize,
 }
@@ -824,6 +836,10 @@ const CONTROLS_IDLE: Duration = Duration::from_millis(2500);
 const VOLUME_OPEN_DELAY: Duration = Duration::from_millis(120);
 /// How long the pointer may be away from the speaker and the panel before it closes.
 const VOLUME_CLOSE_DELAY: Duration = Duration::from_millis(250);
+/// How long the percentage the wheel put the volume at stays over the picture.
+const VOLUME_OSD: Duration = Duration::from_millis(1200);
+/// How long the "resumed at …" pill stays over a video that did not start at 0:00.
+const RESUME_PILL: Duration = Duration::from_millis(8000);
 /// How long a click on the picture waits to see whether a second one makes it a double click
 /// (the theater mode). A slow double click, past this, is compensated when it lands: the first
 /// click's play or pause is taken back before the mode changes.
@@ -2030,11 +2046,14 @@ impl Explorer {
                 Some(SubtitlePick::Track(name)) => Some(name),
                 _ => None,
             },
+            resume_notice: None,
         });
         // Track ids and revisions belong to one host, even when the path stays the same.
         if let Some(view) = self.video_view(&path) {
             view.tracks = VideoTrackList::default();
             view.track_error = None;
+            // A replacement player has not resumed anywhere yet; its `Ready` decides.
+            view.resumed_from = None;
         }
         let options = VideoOpenOptions {
             max_w,
@@ -2146,6 +2165,9 @@ impl Explorer {
         self.video_click = None;
         // The volume panel (and the timers keeping it) belongs to the controls that are going.
         self.video_controls.volume = VolumePanel::default();
+        self.video_controls.volume_osd = None;
+        self.video_controls.volume_osd_task = None;
+        self.video_controls.stage_wheel = 0.;
         // The speed menu is about the player that is going (another item may not be a video).
         self.close_video_rate_menu(cx);
         if let Some(mut session) = self.video_session.take()
@@ -2322,14 +2344,26 @@ impl Explorer {
                 // A re-open of the same media resumes exactly at the picture the user was on,
                 // even close to the end; the historical "not worth resuming" rule only applies
                 // to a fresh item's remembered spot.
-                let resume = explicit.filter(|p| *p < meta.duration_ms).or_else(|| {
+                let remembered = explicit.is_none().then(|| {
                     crate::video_positions::VideoPositions::resume_at(&path, cx)
                         .filter(|p| *p < meta.duration_ms.saturating_sub(RESUME_MIN_MS))
                 });
-                if let Some(p) = resume
-                    && let Some(view) = self.video_view(&path)
-                {
-                    view.position_ms = p;
+                let remembered = remembered.flatten();
+                let resume = explicit.filter(|p| *p < meta.duration_ms).or(remembered);
+                if let Some(view) = self.video_view(&path) {
+                    if let Some(p) = resume {
+                        view.position_ms = p;
+                    }
+                    // Only a spot remembered from an earlier visit is worth saying out loud; a
+                    // re-open for a bigger stage is the same viewing carrying on, and clears a
+                    // pill the replaced session may have left.
+                    view.resumed_from = match (remembered, resume) {
+                        (Some(spot), Some(at)) if spot == at => Some(spot),
+                        _ => None,
+                    };
+                }
+                if let Some(p) = remembered {
+                    self.show_resume_notice(generation, &path, p, cx);
                 }
                 // The speed was changed while the host was still opening the file: send it now,
                 // before playback starts, so the video never runs at the speed it opened at.
@@ -2546,6 +2580,69 @@ impl Explorer {
         }
     }
 
+    /// The pill over a video that opened at a remembered spot. It goes on its own after
+    /// [`RESUME_PILL`]; a play, a seek, a frame step, a click or "Start over" takes it away
+    /// sooner ([`Self::dismiss_video_resume`]).
+    fn show_resume_notice(
+        &mut self,
+        generation: u64,
+        path: &Path,
+        spot: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let path = path.to_path_buf();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RESUME_PILL).await;
+            let _ = this.update(cx, |this, cx| {
+                let same = this.video_session.as_ref().is_some_and(|session| {
+                    session.generation == generation && session.path == path
+                });
+                if !same {
+                    return;
+                }
+                if let Some(view) = this.video_view(&path)
+                    && view.resumed_from == Some(spot)
+                {
+                    view.resumed_from = None;
+                    cx.notify();
+                }
+            });
+        });
+        if let Some(session) = self
+            .video_session
+            .as_mut()
+            .filter(|session| session.generation == generation)
+        {
+            session.resume_notice = Some(task);
+        }
+    }
+
+    /// Playback moved on: the "resumed at …" pill has said its part.
+    fn dismiss_video_resume(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.video_session.as_mut() {
+            session.resume_notice = None;
+        }
+        if let Some(view) = self.current_video_mut()
+            && view.resumed_from.take().is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    /// The pill's "Start over": back to 0:00, still playing.
+    fn start_video_over(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_video_resume(cx);
+        self.seek_video_to(0, cx);
+        if matches!(
+            self.current_video_state(),
+            Some(VideoUiState::Paused | VideoUiState::Ended)
+        ) && let Some(player) = self.video_player()
+        {
+            player.control(VideoCommand::Play);
+        }
+        self.touch_controls(cx);
+    }
+
     /// The video view of the item at `path`, made from the loading body when the player's first
     /// events beat Windows' frame.
     fn video_view(&mut self, path: &Path) -> Option<&mut VideoView> {
@@ -2643,6 +2740,7 @@ impl Explorer {
             VideoUiState::Ended => &[VideoCommand::Seek(0), VideoCommand::Play],
             VideoUiState::Unsupported => return,
         };
+        self.dismiss_video_resume(cx);
         let mut commands = commands.to_vec();
         if let Some(view) = self.current_video_mut() {
             if state == VideoUiState::Ended {
@@ -2684,6 +2782,7 @@ impl Explorer {
         if !matches!(state, VideoUiState::Playing | VideoUiState::Paused) {
             return false;
         }
+        self.dismiss_video_resume(cx);
         let frame_ms = u64::from(frame_ms);
         // Stepping must not ask for a spot past the end: the bar and the seek would disagree with
         // the engine, which stops on its last frame.
@@ -2836,6 +2935,7 @@ impl Explorer {
         if !self.quick_look || self.video_session.is_none() {
             return false;
         }
+        self.dismiss_video_resume(cx);
         let Some(view) = self.current_video_mut() else {
             return false;
         };
@@ -2914,28 +3014,32 @@ impl Explorer {
         cx.notify();
     }
 
-    /// The volume slider: kept for the next video too, and applied to the one playing.
+    /// The volume slider: kept for the next video too, and applied to the one playing. A volume
+    /// the user can hear lifts a mute: turning it up while muted is a request to hear it.
     fn set_video_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
         crate::prefs::set_video_volume(volume);
+        let volume = crate::prefs::video_volume();
+        let unmute = volume > 0. && crate::prefs::video_muted();
+        if unmute {
+            crate::prefs::set_video_muted(false);
+        }
         if let Some(player) = self.video_player() {
-            player.control(VideoCommand::SetVolume(crate::prefs::video_volume()));
+            player.control(VideoCommand::SetVolume(volume));
+            if unmute {
+                player.control(VideoCommand::SetMuted(false));
+            }
         }
         cx.notify();
     }
 
     /// M, or a click on the speaker: silencing remembers the volume to come back to, and from
-    /// silence (a mute, or a volume dragged to 0) the speaker restores that volume and unmutes.
+    /// silence (a mute, or a volume dragged to 0) the speaker restores that volume and unmutes
+    /// (`set_video_volume` lifts the mute, after the volume it restores is heard).
     pub(super) fn toggle_video_mute(&mut self, cx: &mut Context<Self>) {
         let muted = crate::prefs::video_muted();
         let volume = crate::prefs::video_volume();
         if muted || volume == 0. {
             self.set_video_volume(crate::prefs::video_last_nonzero(), cx);
-            if muted {
-                crate::prefs::set_video_muted(false);
-                if let Some(player) = self.video_player() {
-                    player.control(VideoCommand::SetMuted(false));
-                }
-            }
         } else {
             crate::prefs::set_video_last_nonzero(volume);
             crate::prefs::set_video_muted(true);
@@ -3066,6 +3170,96 @@ impl Explorer {
         }
         self.touch_controls(cx);
         cx.stop_propagation();
+    }
+
+    /// The wheel over the picture: the volume, a notch a step, with the percentage over the
+    /// picture for a moment. The most common gesture on a video, and it must never scroll the list
+    /// under the card. A pixel wheel's fractions add up until they make a whole notch.
+    fn video_stage_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let notches = match event.delta {
+            ScrollDelta::Lines(delta) => delta.y,
+            ScrollDelta::Pixels(delta) => f32::from(delta.y) / 48.,
+        };
+        self.video_controls.stage_wheel += notches;
+        let whole = self.video_controls.stage_wheel.trunc();
+        if whole != 0. {
+            self.video_controls.stage_wheel -= whole;
+            let step = whole.clamp(-20., 20.) * crate::prefs::VOLUME_STEP;
+            let volume = (crate::prefs::video_volume() + step).clamp(0., 1.);
+            self.set_video_volume(volume, cx);
+            self.show_volume_osd(cx);
+            self.touch_controls(cx);
+        }
+        cx.stop_propagation();
+    }
+
+    /// The percentage pill over the picture: every notch replaces it, and it goes after
+    /// [`VOLUME_OSD`].
+    fn show_volume_osd(&mut self, cx: &mut Context<Self>) {
+        self.video_controls.volume_osd = Some(crate::prefs::video_volume());
+        self.video_controls.volume_osd_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(VOLUME_OSD).await;
+            let _ = this.update(cx, |this, cx| {
+                this.video_controls.volume_osd_task = None;
+                if this.video_controls.volume_osd.take().is_some() {
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The percentage the wheel put the volume at, over the middle of the picture for a moment.
+    /// It lets the wheel through (another notch must reach the stage) but a click only puts the
+    /// pill away, never plays or pauses.
+    fn volume_osd(volume: f32, cx: &mut Context<Self>) -> AnyElement {
+        let percent = (volume * 100.).round() as i32;
+        let (icon, _) = volume_icon();
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .id("ql-video-volume-osd")
+                    .debug_selector(|| "ql-video-volume-osd".into())
+                    .a11y_text(move || {
+                        t!("preview.video_volume_pct", percent = percent).into_owned()
+                    })
+                    .block_mouse_except_scroll()
+                    .h(theme::h_ctl() + theme::s_4())
+                    .px(theme::s_12())
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_6())
+                    .rounded(theme::R_FULL)
+                    .bg(theme::overlay())
+                    .shadow(theme::elev_float())
+                    .text_size(theme::fs_12())
+                    .text_color(theme::text())
+                    .child(
+                        gpui::svg()
+                            .path(icon.path())
+                            .size(theme::icon())
+                            .text_color(theme::text_muted()),
+                    )
+                    .child(format!("{percent}%"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.hide_volume_osd(cx);
+                        cx.stop_propagation();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// Puts the percentage pill away now (a click on it, or the next notch's timer).
+    fn hide_volume_osd(&mut self, cx: &mut Context<Self>) {
+        self.video_controls.volume_osd_task = None;
+        if self.video_controls.volume_osd.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// The speed menu chose `rate`: kept for the next video and sent to the one playing, which
@@ -6322,6 +6516,84 @@ impl Explorer {
     /// pauses or plays again from the start; the picture itself never zooms. In a portrait card
     /// ([`look_card_for`]) the picture has the stage above a strip the controls sit in, so they never
     /// cover it; in the plain one they float over the stage's bottom.
+    /// "Resumed at 12:34 · Start over": what a video that opened at a remembered spot says. The
+    /// pill occludes, so a press on it never plays or pauses; `Start over` seeks to 0:00.
+    fn resume_pill(spot: u64, cx: &mut Context<Self>) -> AnyElement {
+        let start_over = t!("preview.video_start_over").into_owned();
+        div()
+            .id("ql-video-resume")
+            .debug_selector(|| "ql-video-resume".into())
+            .occlude()
+            .h(theme::h_ctl() + theme::s_4())
+            .pl(theme::s_16())
+            .pr(theme::s_4())
+            .flex()
+            .items_center()
+            .gap(theme::s_8())
+            .rounded(theme::R_FULL)
+            .bg(theme::alpha(theme::overlay(), 0.94))
+            .shadow(theme::elev_2())
+            .text_size(theme::fs_12())
+            .text_color(theme::text())
+            .child(t!("preview.video_resumed", time = format_duration(spot)).into_owned())
+            .child(
+                div()
+                    .id("ql-video-start-over")
+                    .debug_selector(|| "ql-video-start-over".into())
+                    .a11y_button(start_over.clone())
+                    .h(theme::h_ctl())
+                    .px(theme::s_12())
+                    .flex()
+                    .items_center()
+                    .rounded(theme::R_FULL)
+                    .cursor_pointer()
+                    .text_color(theme::signal())
+                    .hover(|s| s.bg(theme::wash_strong()))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.start_video_over(cx);
+                        cx.stop_propagation();
+                    }))
+                    .child(start_over),
+            )
+            .into_any_element()
+    }
+
+    /// The pills over the picture's top edge: a resume said out loud, and a subtitle the engine
+    /// refused; `None` when the video has nothing to say.
+    fn video_notices(view: &VideoView, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if view.resumed_from.is_none() && view.track_error.is_none() {
+            return None;
+        }
+        let mut notices = div()
+            .absolute()
+            .top(theme::s_8())
+            .left_0()
+            .right_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(theme::s_6());
+        if let Some(spot) = view.resumed_from {
+            notices = notices.child(Self::resume_pill(spot, cx));
+        }
+        if view.track_error.is_some() {
+            notices = notices.child(
+                div()
+                    .debug_selector(|| "ql-video-subtitle-notice".into())
+                    .max_w(crate::theme::scaled_px(420.))
+                    .px(theme::s_12())
+                    .py(theme::s_6())
+                    .rounded(theme::r_8())
+                    .bg(theme::alpha(theme::overlay(), 0.94))
+                    .shadow(theme::elev_2())
+                    .text_size(theme::fs_12())
+                    .text_color(theme::text())
+                    .child(t!("preview.video_subtitle_failed").into_owned()),
+            );
+        }
+        Some(notices.into_any_element())
+    }
+
     fn video_look(
         &self,
         preview: &Preview,
@@ -6347,6 +6619,11 @@ impl Explorer {
             .size_full()
             .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
                 this.video_pointer_moved(cx);
+            }))
+            // The wheel over the picture is the volume, not the list's: the veil keeps the list
+            // from scrolling anyway, and this is where a player's hand expects it.
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+                this.video_stage_wheel(e, cx);
             }));
         if view.state == VideoUiState::Unsupported {
             // Over a video that can't be played there's nothing to control: the picture stays
@@ -6400,31 +6677,15 @@ impl Explorer {
             // The bar is dragged on the stage (see `controls_drag_on_stage`).
             stage = self.controls_drag_on_stage(stage, cx);
         }
-        // A subtitle the engine refused: a strip over the picture, above it in draw order, that
-        // takes no pointer (the click that plays or pauses still reaches the picture).
-        if view.track_error.is_some() {
-            stage = stage.child(
-                div()
-                    .debug_selector(|| "ql-video-subtitle-notice".into())
-                    .absolute()
-                    .top(theme::s_8())
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .max_w(crate::theme::scaled_px(420.))
-                            .px(theme::s_12())
-                            .py(theme::s_6())
-                            .rounded(theme::r_8())
-                            .bg(theme::alpha(theme::overlay(), 0.94))
-                            .shadow(theme::elev_2())
-                            .text_size(theme::fs_12())
-                            .text_color(theme::text())
-                            .child(t!("preview.video_subtitle_failed").into_owned()),
-                    ),
-            );
+        // The wheel's answer: the percentage it put the volume at, over the picture's middle.
+        if let Some(volume) = self.video_controls.volume_osd {
+            stage = stage.child(Self::volume_osd(volume, cx));
+        }
+        // Notices over the picture's top edge: a resume said out loud, and a subtitle the engine
+        // refused. Neither takes the press that plays or pauses (the pills occlude, the strips
+        // do not), and they never overlap each other.
+        if let Some(notices) = Self::video_notices(view, cx) {
+            stage = stage.child(notices);
         }
         stage
             .cursor_pointer()
@@ -6453,6 +6714,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_video_resume(cx);
         let double = matches!(event, ClickEvent::Mouse(click) if click.down.click_count >= 2);
         if double {
             if self.video_click.take().is_none() {
@@ -7576,6 +7838,33 @@ impl Explorer {
                     .flex_none()
                     .items_center()
                     .gap(theme::s_4())
+                    // Immersive modes have no footer, so the header carries the way to the
+                    // neighbouring items there; the normal card keeps the footer's.
+                    .when(self.look_mode.immersive(), |d| {
+                        let index = self.current_cursor();
+                        let total = self.list_len();
+                        let up = -std::f32::consts::FRAC_PI_2;
+                        d.child(super::view::ghost_button_turned(
+                            "ql-header-prev",
+                            crate::assets::Icon::ChevronRight,
+                            up,
+                            index.is_some_and(|i| i > 0),
+                            format!("{} (↑)", t!("preview.prev_item")),
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.look_step(false, window, cx);
+                            }),
+                        ))
+                        .child(super::view::ghost_button_turned(
+                            "ql-header-next",
+                            crate::assets::Icon::ChevronRight,
+                            -up,
+                            index.is_some_and(|i| i + 1 < total),
+                            format!("{} (↓)", t!("preview.next_item")),
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.look_step(true, window, cx);
+                            }),
+                        ))
+                    })
                     .child(open_button(
                         "ql-open",
                         false,
