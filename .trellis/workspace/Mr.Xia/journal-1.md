@@ -677,3 +677,42 @@ Filled the Trellis backend specs from the real code for all seven workspace pack
 ### Next Steps
 
 - Triage the 10 remaining in_progress Trellis tasks
+
+
+## Session 25: Quick Look video playback controls
+<!-- trellis-session: v=2 fp=256076d2e6293b06 -->
+
+**Date**: 2026-12-10
+**Task**: Quick Look video playback controls
+**Package**: arke-app
+**Branch**: `main`
+
+### Summary
+
+Gave Quick Look's video preview loop and auto-next, frame stepping, and eight speed presets with keys, and moved the loop and auto-next choices from the global preferences onto each Explorer window.
+
+### Main Changes
+
+- Protocol 4: VideoMeta carries frame_ms from the track frame rate (libVLC fps, then 33 ms) and VideoCommand/Command gain NextFrame
+- L loops (one Seek(0)+Play per ended report), . and , step one frame with the position clamped to the duration, [ and ] walk eight speed presets
+- Auto-next opens the next playable video after the cursor, skipping text, folders and remote placeholders; loop wins over it
+- Loop and auto-next now live on Explorer (video_loop/video_autoplay_next) instead of prefs, so windows and parallel tests stay independent
+- Menu rows, seven-language strings, the media-host spec and a minor changeset cover the new controls
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `fd7df53` | feat(preview): add loop, frame step and auto-next to videos |
+| `cac6a33` | chore(trellis): add the quick-look video playback task |
+| `76803d4` | chore(task): archive 12-10-quick-look-video-playback |
+
+### Testing
+
+- [OK] cargo test -p arke-app --bin arke tests::preview_video: 81 passed
+- [OK] cargo test -p arke-app --bin arke video_host::tests: 20 passed, 1 ignored; rate_tests: 2 passed
+- [OK] cargo check --workspace and cargo fmt --all --check clean; cargo lint still fails on 272 pre-existing lints from the newer toolchain, none from this change
+
+### Status
+
+[OK] **Completed**
