@@ -1,51 +1,26 @@
 # Quality Guidelines
 
-> Code quality standards for backend development.
+## 1. Scope
 
----
+`genicon` renders brand SVGs into committed icon assets. The crate-level `#![allow(clippy::print_stdout, clippy::expect_used, clippy::unwrap_used, reason = "command-line tool: prints progress and stops on errors")]` is the documented exception to the workspace lints.
 
-## Overview
+## 2. Required Patterns
 
-<!--
-Document your project's quality standards here.
+- Inputs are the two SVGs in `crates/app/assets/brand/`; the output list is exactly the one in the `//!` block (ico, 32 px, 96 px, installer bitmaps).
+- Rendering is deterministic: fixed sizes, scale factors and transparency; no fonts or system text.
+- Outputs are committed; a change to an SVG or to this tool must regenerate and commit them together.
 
-Questions to answer:
-- What patterns are forbidden?
-- What linting rules do you enforce?
-- What are your testing requirements?
-- What code review standards apply?
--->
+## 3. Error and Output Conventions
 
-(To be filled by the team)
+- A missing input or a failed render prints the path and exits non-zero; do not write a partial asset.
+- Progress goes to stdout; there is no `log` facade in this tool.
 
----
+## 4. Review Checklist
 
-## Forbidden Patterns
+- `git status` shows the regenerated binaries next to the source change.
+- The 40 px-and-below design comes from `arke-small.svg`, not the detailed SVG.
+- `cargo run -p genicon` from a clean checkout reproduces the same files.
 
-<!-- Patterns that should never be used and why -->
+## Reference Files
 
-(To be filled by the team)
-
----
-
-## Required Patterns
-
-<!-- Patterns that must always be used -->
-
-(To be filled by the team)
-
----
-
-## Testing Requirements
-
-<!-- What level of testing is expected -->
-
-(To be filled by the team)
-
----
-
-## Code Review Checklist
-
-<!-- What reviewers should check -->
-
-(To be filled by the team)
+- `tools/genicon/src/main.rs` — input/output mapping and render parameters.

@@ -1,54 +1,26 @@
 # Directory Structure
 
-> How backend code is organized in this project.
-
----
-
 ## Overview
 
-<!--
-Document your project's backend directory structure here.
+`genfiles` is a single-file developer tool that creates large test folders for manual benchmarks; it is not part of the shipped app.
 
-Questions to answer:
-- How are modules/packages organized?
-- Where does business logic live?
-- Where are API endpoints defined?
-- How are utilities and helpers organized?
--->
+## Layout
 
-(To be filled by the team)
-
----
-
-## Directory Layout
-
+```text
+tools/genfiles/src/main.rs
 ```
-<!-- Replace with your actual structure -->
-src/
-├── ...
-└── ...
-```
-
----
 
 ## Module Organization
 
-<!-- How should new features/modules be organized? -->
+- `main.rs` only: argument parsing, generation, cleanup, and reporting.
 
-(To be filled by the team)
+## Rules
 
----
+- Create and delete only under `std::env::temp_dir()`.
+- Cleanup deletes only directories that contain the `.arke-genfiles-marker` file; never a path without it.
+- CLI tools may print and `expect`. The crate-level `#![allow(..., reason = "...")]` documents that exception; do not add more `allow`s without a reason.
+- Generated folders are disposable test data; nothing here may touch a user's real profile.
 
-## Naming Conventions
+## Reference Files
 
-<!-- File and folder naming rules -->
-
-(To be filled by the team)
-
----
-
-## Examples
-
-<!-- Link to well-organized modules as examples -->
-
-(To be filled by the team)
+- `tools/genfiles/src/main.rs` — usage block, marker constant, generation modes.

@@ -1,54 +1,27 @@
 # Directory Structure
 
-> How backend code is organized in this project.
-
----
-
 ## Overview
 
-<!--
-Document your project's backend directory structure here.
+`genicon` renders the brand SVGs into the icon assets the app and installer use. The outputs are committed; the tool is rerun only when the SVGs change.
 
-Questions to answer:
-- How are modules/packages organized?
-- Where does business logic live?
-- Where are API endpoints defined?
-- How are utilities and helpers organized?
--->
+## Layout
 
-(To be filled by the team)
-
----
-
-## Directory Layout
-
+```text
+tools/genicon/src/main.rs
 ```
-<!-- Replace with your actual structure -->
-src/
-├── ...
-└── ...
-```
-
----
 
 ## Module Organization
 
-<!-- How should new features/modules be organized? -->
+- Inputs: `crates/app/assets/brand/arke.svg` (large, detailed) and `arke-small.svg` (40 px and below, solid, grid-aligned).
+- Outputs: `crates/app/assets/brand/arke.ico`, `arke-32.png`, `arke-96.png`, `installer/wizard-*.bmp`.
 
-(To be filled by the team)
+## Rules
 
----
+- `resvg` runs without text or system fonts; the SVGs contain all geometry.
+- Rendering parameters (sizes, scaling, transparency) stay in `main.rs` next to the output paths they affect.
+- Outputs are committed; a change to the SVG or render code must include the regenerated binary assets.
+- CLI tool: prints progress and stops on errors; the crate-level `#![allow(..., reason = "...")]` documents that.
 
-## Naming Conventions
+## Reference Files
 
-<!-- File and folder naming rules -->
-
-(To be filled by the team)
-
----
-
-## Examples
-
-<!-- Link to well-organized modules as examples -->
-
-(To be filled by the team)
+- `tools/genicon/src/main.rs` — the mapping from SVG to each committed output.

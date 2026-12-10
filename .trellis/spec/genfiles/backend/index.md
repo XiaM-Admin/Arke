@@ -1,38 +1,21 @@
-# Backend Development Guidelines
+# Tool Guidelines
 
-> Best practices for backend development in this project.
-
----
+> Conventions `genfiles` actually follows, written from the current code.
 
 ## Overview
 
-This directory contains guidelines for backend development. Fill in each file with your project's specific conventions.
-
----
+A single-file developer tool that generates large test folders for manual benchmarks. It is not shipped and has no database or logging framework.
 
 ## Guidelines Index
 
 | Guide | Description | Status |
 |-------|-------------|--------|
-| [Directory Structure](./directory-structure.md) | Module organization and file layout | To fill |
-| [Database Guidelines](./database-guidelines.md) | ORM patterns, queries, migrations | To fill |
-| [Error Handling](./error-handling.md) | Error types, handling strategies | To fill |
-| [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | To fill |
-| [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | To fill |
+| [Directory Structure](./directory-structure.md) | The single entry and its inputs/outputs | Filled |
+| [Quality Guidelines](./quality-guidelines.md) | `%TEMP%`-only writes, marker-guarded cleanup, CLI exceptions | Filled |
 
----
+## Maintenance
 
-## How to Fill These Guidelines
+- Update a guide when the code changes the convention it states; do not describe aspirational patterns.
+- Keep the guide list equal to the files in this directory; delete a guide that no longer applies instead of leaving it as a template.
 
-For each guideline file:
-
-1. Document your project's **actual conventions** (not ideals)
-2. Include **code examples** from your codebase
-3. List **forbidden patterns** and why
-4. Add **common mistakes** your team has made
-
-The goal is to help AI assistants and new team members understand how YOUR project works.
-
----
-
-**Language**: All documentation should be written in **English**.
+**Language**: All documentation is written in **English**.

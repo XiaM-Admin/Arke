@@ -1,39 +1,25 @@
 # Backend Development Guidelines
 
-> Best practices for backend development in this project.
-
----
+> Conventions `arke-core` actually follows, written from the current code.
 
 ## Overview
 
-This directory contains guidelines for backend development. Fill in each file with your project's specific conventions.
-
----
+`arke-core` is the platform-independent library: directory model and service, sorting/filtering/search, preview decoding, thumbnails and file operations. Database guidance does not apply: there is no ORM, schema or migration layer in this crate.
 
 ## Guidelines Index
 
 | Guide | Description | Status |
 |-------|-------------|--------|
-| [Directory Structure](./directory-structure.md) | Module organization and file layout | To fill |
-| [Database Guidelines](./database-guidelines.md) | ORM patterns, queries, migrations | To fill |
-| [Error Handling](./error-handling.md) | Directory failure disposition, cache admission/identity and incomplete-enumeration contracts | Filled (directory/cache scope) |
-| [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | To fill |
-| [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | To fill |
+| [Directory Structure](./directory-structure.md) | Module layout, where new code goes, naming | Filled |
+| [Error Handling](./error-handling.md) | Directory failure disposition, cache admission and incomplete-enumeration contracts | Filled (directory/cache scope) |
+| [Quality Guidelines](./quality-guidelines.md) | Workspace lints, UI-thread guard, test isolation | Filled |
+| [Logging Guidelines](./logging-guidelines.md) | `log` facade, levels, privacy | Filled |
 | [Images to PDF Merge](./pdf-merge.md) | Streaming PDF writer, JPEG passthrough, page geometry, atomicity | Filled |
 
----
+## Maintenance
 
-## How to Fill These Guidelines
+- Update a guide when the code changes the convention it states; do not describe aspirational patterns.
+- Keep the guide list equal to the files in this directory; delete a guide that no longer applies instead of leaving it as a template.
+- Keep the **Status** column honest: `Filled` only for text backed by real paths or tests.
 
-For each guideline file:
-
-1. Document your project's **actual conventions** (not ideals)
-2. Include **code examples** from your codebase
-3. List **forbidden patterns** and why
-4. Add **common mistakes** your team has made
-
-The goal is to help AI assistants and new team members understand how YOUR project works.
-
----
-
-**Language**: All documentation should be written in **English**.
+**Language**: All documentation is written in **English**.

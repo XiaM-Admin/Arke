@@ -1,51 +1,25 @@
 # Logging Guidelines
 
-> How logging is done in this project.
+## 1. Scope
 
----
+`arke-indexd` owns its logger (`logger.rs`): the service writes to a file in the install folder (admin-only, so it cannot be swapped for a link); console mode writes to stderr.
 
-## Overview
+## 2. Levels
 
-<!--
-Document your project's logging conventions here.
+- The file logger accepts `<= Info`; `debug`/`trace` are effectively dropped in service mode.
+- `error`: the service cannot index the volume, or the service is about to stop unexpectedly.
+- `warn`: a client request failed, a journal read hit a wrapped region, a reconnect was needed.
+- `info`: install/uninstall, service start/stop, rebuild start/finish with counts and elapsed time.
 
-Questions to answer:
-- What logging library do you use?
-- What are the log levels and when to use each?
-- What should be logged?
-- What should NOT be logged (PII, secrets)?
--->
+## 3. Content
 
-(To be filled by the team)
+- English, one line per event; prefix is the timestamp and level (no JSON).
+- Log counts and durations for rebuilds; do not log every file.
+- Never log file names, paths, user names or contents from the indexed volume; the service exists to avoid exposing user data.
+- No credentials, no pipe security descriptors, no raw MFT records.
 
----
+## 4. Reference Files
 
-## Log Levels
-
-<!-- When to use each level: debug, info, warn, error -->
-
-(To be filled by the team)
-
----
-
-## Structured Logging
-
-<!-- Log format, required fields -->
-
-(To be filled by the team)
-
----
-
-## What to Log
-
-<!-- Important events to log -->
-
-(To be filled by the team)
-
----
-
-## What NOT to Log
-
-<!-- Sensitive data, PII, secrets -->
-
-(To be filled by the team)
+- `crates/indexd/src/logger.rs` — destination, level filter and line format.
+- `crates/indexd/src/service.rs` — service lifecycle logging.
+- `crates/indexd/src/server.rs` — per-request failure logging.

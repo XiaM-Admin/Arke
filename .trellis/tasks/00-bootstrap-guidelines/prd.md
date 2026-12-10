@@ -21,14 +21,14 @@ the rest conversationally.
 
 ## Status (update the checkboxes as you complete each item)
 
-- [ ] Fill guidelines for arke-core
-- [ ] Fill guidelines for arke-app
-- [ ] Fill guidelines for arke-indexd
-- [ ] Fill guidelines for arke-remote
-- [ ] Fill guidelines for genfiles
-- [ ] Fill guidelines for genicon
-- [ ] Fill guidelines for xtask
-- [ ] Add code examples
+- [x] Fill guidelines for arke-core
+- [x] Fill guidelines for arke-app
+- [x] Fill guidelines for arke-indexd
+- [x] Fill guidelines for arke-remote
+- [x] Fill guidelines for genfiles
+- [x] Fill guidelines for genicon
+- [x] Fill guidelines for xtask
+- [x] Add code examples
 
 ---
 
