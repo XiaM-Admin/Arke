@@ -172,8 +172,12 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   media carries `:start-paused`, so the engine opens the input, decodes the first picture (which is
   what tells `Ready` the picture size) and holds it; the UI answers `Ready` with `Seek(p)` + `Play`
   when the video has a remembered spot `p`, else `Play`. Opening still is what lets a resumed video
-  never show its first frames first. Tests of keys and the bar use
-  `FakeShell::video_commands_after_start`, which skips that answer.
+  never show its first frames first. A spot remembered from an earlier visit also shows the
+  **resume pill** (`ql-video-resume`: "Resumed at 12:34" plus `ql-video-start-over`), which seeks
+  to 0:00; it goes on `P`/`K`, a seek, a frame step, a click on the picture, its `Start over`, or
+  after `RESUME_PILL` (8 s), and a same-media re-open (`resume_ms`, the stage grew) never sets
+  one. Tests of keys and the bar use `FakeShell::video_commands_after_start`, which skips that
+  answer.
 - **Metadata before a frame**: `media_parse_with_options(PARSE_LOCAL)` gives the duration, the
   picture size and whether there is sound from the file's own headers; `parsed_geometry` reads
   `libvlc_media_tracks_get`. `Ready` uses the parser's answer when it came, else the vout's
@@ -192,8 +196,10 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   (bounded, 1.5 s) for it to grow; only then is the user's choice recorded, otherwise
   `Event::TrackError` is emitted. Do not treat the return code as confirmation.
 - **Subtitles the user chose outrank discovery**: `vlc.rs` attaches the adjacent sidecars itself at
-  `start()` (`video_host::sidecar_subtitles`: the video's exact stem plus `.ass`/`.srt`, either
-  case, ASS first, no recursion, no download) and stops once a choice exists, so an explicit
+  `start()` (`video_host::sidecar_subtitles`: the video's exact stem with `.ass`/`.ssa`/`.srt`/
+  `.vtt`, either case, then language-tagged files `<stem>.<tag>.srt` and the like — `movie.en.srt`,
+  `movie.zh-CN.srt`, `movie.forced.ass`; ranked by `(exact, ASS/SSA→SRT→VTT, tag, name)`, capped
+  at 8, no recursion, no download) and stops once a choice exists, so an explicit
   select/off/attach made later is never overwritten. A new media session starts from the
   deterministic default again; no per-file track preference is persisted.
 - **Remembered spots (`video_positions.rs`)**: `stop_video_session` is where playback ends, but
@@ -218,8 +224,11 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   `VideoCommand::{SetVolume,SetMuted,SetRate}`. `set_video_volume` snaps below 0.1% to 0 and above
   99.9% to 1, and every volume at or above `VOLUME_STEP` (5%, one wheel notch) is remembered as
   `video_last_nonzero`: unmuting (`toggle_video_mute`, the M key and the speaker) restores it,
-  whether the silence came from a mute or from a drag to 0. A volume of 0 without a mute is not
-  the mute icon: it shows the speaker with no waves and restores the same way.
+  whether the silence came from a mute or from a drag to 0. **A volume above 0 set while muted
+  lifts the mute**: `set_video_volume` sends `SetVolume`, then clears `video_muted` and sends
+  `SetMuted(false)` — turning the wheel or the slider up is a request to hear it. A volume of 0
+  never lifts a mute. A volume of 0 without a mute is not the mute icon: it shows the speaker with
+  no waves and restores the same way.
 - **Playback speed**: the host applies `Command::Open.rate` right after `Load` (a speed set
   before the load is reset to 1× by it; opened still, it still lands before the first `Play`; a
   speed the engine refuses logs and leaves the engine's own — never fatal). Media Foundation
@@ -314,10 +323,16 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   is `motion::appear`, both nudged toward or away from the speaker. Reopening during the ghost,
   `begin_hiding_controls` and `stop_video_session` reset the state (dropping the tasks cancels
   them). The wheel over either part is `VOLUME_STEP` per notch (pixel wheels accumulate in
-  `VolumePanel.wheel`) and stops propagation. The icon's waves follow the volume (`Volume` at
+  `VolumePanel.wheel`) and stops propagation. **The wheel over the picture is the volume too**
+  (`video_stage_wheel`): one notch is `VOLUME_STEP`, pixel wheels accumulate in
+  `ControlsState.stage_wheel`, the change is `VOLUME_STEP`-quantized, stops propagation (the list
+  under the veil never scrolls) and shows a percentage pill over the picture's middle
+  (`ql-video-volume-osd`, speaker icon and `55%`) for `VOLUME_OSD` (1.2 s); each notch replaces the
+  pill and its timer. The icon's waves follow the volume (`Volume` at
   ≥50%, `VolumeLow` below it, `VolumeOff` at 0, `VolumeMute` while muted); a click follows
   `toggle_video_mute`: audible → remember the volume and `SetMuted(true)`; muted or 0 →
-  `SetVolume(video_last_nonzero)`, then `SetMuted(false)` only if it was muted. No keyboard
+  `SetVolume(video_last_nonzero)`, then `SetMuted(false)` only if it was muted (now sent by
+  `set_video_volume` itself). No keyboard
   volume keys: Up/Down stay with the list, and M keeps its global meaning.
 - **Theater and fullscreen (`LookMode`)**: Quick Look's card is `Normal`, `Theater` or
   `Fullscreen { from_theater }`, a mode of the whole preview (it outlives the item and ends with
@@ -341,7 +356,10 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   `after_quick_look` sets `look_exit_pending` and `before_render` toggles the window back (the
   close paths may have no window); reopening during the ghost keeps the mode. Tests read
   `Explorer::look_mode` and `Window::is_fullscreen` (the test platform's `window_bounds()` stays
-  Windowed).
+  Windowed). Immersive modes draw no footer, so the header's action row carries
+  `ql-header-prev`/`ql-header-next` only there (ChevronRight turned ∓90°, the footer's tooltips):
+  the same `look_step` as ↑/↓, disabled at the first and last item; the normal card leaves
+  stepping to the footer.
 - **The footer's key hints are buttons** (`quick_look_footer`): one button per direction rather
   than one per pair — `↑` previous, `↓` next, `P`/`K` play-pause, `←`/`→` seek 5 s (video) or turn
   pages, `Enter` open, `Esc` close — with `ql-hint-<slug>` ids (`ql-hint-prev`, `ql-hint-next`,
@@ -416,6 +434,7 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | ---- | --------------- |
 | `tests_preview_video::quick_look_starts_a_player_for_the_video` | one open recorded, `autoplay == false` (opened still), prefs carried, FakeShell on background thread |
 | `tests_preview_video::a_video_resumes_where_it_stopped` / `a_finished_video_starts_over` / `a_barely_started_video_starts_over` / `stepping_away_records_the_position` / `a_spot_past_the_end_of_a_shorter_file_is_ignored` | `Ready` answered `[Seek(60_000), Play]` vs `[Play]`; 95%/3 s rules; a step away records; the real duration clamps the spot |
+| `tests_preview_video::a_resumed_video_says_so_and_can_start_over` / `the_resume_pill_goes_when_playback_moves` / `the_resume_pill_times_out` / `a_video_from_the_start_has_no_resume_pill` / `a_resize_reopen_drops_the_resume_pill` | the pill over a remembered spot, its `Start over` sending `Seek(0)`, dismissal on play/pause and on a click, the 8 s timeout, none from the start and none after a same-media re-open |
 | `video_positions::tests::*` | key folding + remote refusal; 3 s / 95% / `ended` forget (and drop a stale entry); 500-item LRU; round-trip, BOM, bad JSON, foreign `version`, save→load |
 | `p_and_k_play_and_pause_the_video` / `m_toggles_the_mute...` | `VideoCommand::Play/Pause` order; M mutes with `SetMuted(true)` and restores with `SetVolume(last)`, then `SetMuted(false)`; case-insensitive keys |
 | `arrow_keys_seek_within_the_video` | distinct taps (each past `KEY_SEEK_INTERVAL`) each send a `Seek` clamped to `[0, duration]`; cursor unchanged |
@@ -432,7 +451,7 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | `tests_preview_video::a_resize_burst_reopens_once_when_it_settles` / `closing_quick_look_cancels_a_pending_resize` | a burst of viewport changes opens nothing until 320 ms after the last; then exactly one re-open for the settled box; closing cancels the timer |
 | `tests_preview_video::the_controls_fade_when_the_pointer_leaves` / `controls_hide_while_the_pointer_rests_on_the_picture` / `the_bar_keeps_the_controls_visible` / `a_paused_video_keeps_the_controls_when_idle` / `dragging_the_seek_bar_keeps_the_controls` / `a_key_brings_the_controls_back` | linger then gone off the card; idle then gone on the picture; a hovered bar or pause holds them; a real hold on the seek bar / a key keeps or brings them back |
 | `video_host::tests::track_messages_round_trip` | track snapshots, `SelectSubtitle { id: -1 }` (off) and a CJK UNC subtitle path survive the pipe |
-| `video_host::tests::sidecars_are_the_videos_own_stem` | the exact stem only, ASS before SRT, either case, nothing from another folder |
+| `video_host::tests::sidecars_are_the_videos_own_stem` / `language_tagged_sidecars_follow_the_exact_stem` / `sidecar_lists_are_capped` | exact stem first (`ASS`/`SSA` before `SRT` before `VTT`), then `<stem>.<tag>` ones ranked by extension and tag, empty tags and other stems left out, at most 8, nothing from another folder |
 | `vlc_runtime::tests::a_payload_cannot_write_outside_its_directory` | traversal, absolute/UNC, backslash, alternate-stream and root-escaping names are refused |
 | `vlc_runtime::tests::a_damaged_runtime_fails_verification_and_is_rebuilt` | one changed byte or a missing file fails verification |
 | `vlc_runtime::tests::two_processes_publish_one_runtime` | four processes: exactly one `prepared=true`, one identity directory, no staging left, one lease each |
@@ -443,7 +462,8 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
 | `tests_preview_video::the_controls_can_be_dragged_out_of_the_way` / `a_dragged_bar_stays_inside_the_stage` / `a_dragged_bar_stays_where_it_was_put` / `a_double_click_puts_the_bar_back` / `a_portrait_video_keeps_its_controls` | the fixed size is the drawn size; the handle drags, clamps to the room, is remembered across close/open, resets on a double click; portrait never fades |
 | `tests_preview_video::hovering_the_speaker_opens_the_volume_panel_above_it` / `dragging_the_volume_slider_keeps_the_panel_open` / `the_volume_panel_drops_below_a_bar_at_the_stages_top` | 120 ms hover opens a 28 px panel 6 px from the speaker (centered, above it), leaving closes after 250 ms + fade, a held slider survives the linger, a bar at the stage's top makes the panel drop below |
 | `tests_preview_video::clicking_the_speaker_mutes_and_restores_the_volume` / `dragging_to_zero_and_clicking_brings_the_volume_back` / `wheel_on_the_speaker_turns_the_volume_by_five_percent` | `SetMuted(true)` then `SetVolume(last)` + `SetMuted(false)`; 0 is silence without a mute and the speaker restores the last audible volume; one wheel notch is 5% |
-| `tests_preview_video::t_fills_the_window_and_gives_the_card_back` / `f_and_f11_toggle_the_system_fullscreen` / `the_mode_buttons_toggle_theater_and_fullscreen` / `escape_unwinds_fullscreen_then_theater` / `double_click_switches_theater_without_playing_or_pausing` / `closing_quick_look_in_fullscreen_leaves_it` / `theater_header_drags_the_window` | the card becomes the viewport with no `ql-footer`; `is_fullscreen` follows F/F11/buttons and returns to the entry mode; Esc unwinds fullscreen, theater, close; a double click switches theater with no net play/pause, a single click acts after 300 ms; closing while fullscreen leaves it after the ghost; the header's drag area replaces the static one in theater only, spans the bar's height up to Open, and fullscreen has none |
+| `tests_preview_video::wheel_over_the_picture_turns_the_volume` / `raising_the_volume_lifts_the_mute` | 5% a notch, pixel fractions accumulate, `ql-video-volume-osd` drawn then gone, the list does not move; a notch up while muted sends `[SetVolume, SetMuted(false)]` and clears the pref |
+| `tests_preview_video::t_fills_the_window_and_gives_the_card_back` / `f_and_f11_toggle_the_system_fullscreen` / `the_mode_buttons_toggle_theater_and_fullscreen` / `escape_unwinds_fullscreen_then_theater` / `double_click_switches_theater_without_playing_or_pausing` / `closing_quick_look_in_fullscreen_leaves_it` / `theater_header_drags_the_window` / `the_header_steps_items_in_immersive_modes` | the card becomes the viewport with no `ql-footer`; `is_fullscreen` follows F/F11/buttons and returns to the entry mode; Esc unwinds fullscreen, theater, close; a double click switches theater with no net play/pause, a single click acts after 300 ms; closing while fullscreen leaves it after the ghost; the header's drag area replaces the static one in theater only, spans the bar's height up to Open, and fullscreen has none; theater and fullscreen carry `ql-header-prev`/`next` (dead at the ends), the normal card has none |
 | `settings::tests::video_controls_pos_round_trips` | `Some([500, 1000])` through save/load and export; a file from before has `None` |
 | `video_host::tests::set_rate_round_trips` | `Command::SetRate` / `Event::Rate` / `Open.rate` serde round-trip |
 | `tests_preview_video::right_click_shows_the_speed_menu` | eight speed presets, current speed checked, right-click on the picture opens a popup window of its own |
