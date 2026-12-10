@@ -613,3 +613,27 @@ Right-click on a picture in Quick Look opens a one-row menu; Copy puts the shown
 ### Status
 
 [OK] **Completed**
+
+
+## Session 23: Quick Look video seek key repeat
+<!-- trellis-session: v=2 fp=76e86509112398ad -->
+
+**Date**: 2026-12-10
+**Task**: Quick Look video seek key repeat
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+Coalesced held arrow-key seeks at 150 ms with a 200 ms trailing send, held the bar on the asked spot until a frame landed, and verified the backward seek on a 10-minute long-GOP clip and the user's 2-hour 720p file.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `41fb5b4` | fix(preview): pace repeated Quick Look video seeks |
+| `6571cad` | docs(trellis): record the Quick Look seek-repeat task |
+
+### Status
+
+[OK] **Completed**
