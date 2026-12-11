@@ -23,6 +23,23 @@
 - The find bar state (`TextFind`) holds the input entity, the hits, the current hit and the scan id
   its results must carry.
 
+## Coordinates
+
+Three coordinate rules keep selection, caret, clicks and scrolling in agreement:
+
+- `ScrollHandle::offset()` is **negative** when scrolled down. `text_pos_at` maps a window position
+  to content coordinates with `pos - view.origin - scroll.offset()`; adding the offset lands about
+  `offset / line_height` lines too high.
+- `window.paint_quad` takes **window** coordinates. `decor_canvas` starts from the text view's
+  `bounds.origin` and adds row/column offsets; a bare `(x, row * line_height)` paints every
+  selection and caret at the window origin, which looks like "selection invisible" in any theme.
+- Revealing the caret uses `look_scroll.max_offset()`, not the Quick Look stage height. The stage
+  height is the viewport, so `stage_height - content_height` clamps the maximum to zero and every
+  reveal jumps back to the top.
+
+In tests, `cx.debug_bounds("preview-line-N")` reports content coordinates and does not move with
+the scroll offset; simulate mouse events at those bounds minus the scroll offset.
+
 ## Keys
 
 | Key | Reading | Editing |
@@ -70,4 +87,6 @@ its own handler, so `text_can_type` turns the editor's registration off while th
 `crates/app/src/tests_quick_look_text.rs` covers Ctrl+A + Ctrl+C, dragging a selection, find with
 Enter stepping, Ctrl+E typing + Ctrl+S bytes on disk, Delete + undo/redo, the close guard, an IME
 composition (marked text replaces the selection, commits, saves), and the find bar taking the input
-while it is open.
+while it is open. Two regressions cover the coordinate rules: the selection decor lands inside the
+text view's window bounds, and clicking a line while scrolled selects that line without moving the
+scroll back to the top.
