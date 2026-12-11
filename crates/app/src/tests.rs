@@ -40,6 +40,8 @@ mod click_parity;
 mod column_view;
 #[path = "tests_compress.rs"]
 mod compress;
+#[path = "tests_compress_excel.rs"]
+mod compress_excel;
 #[path = "tests_computer_search_tab.rs"]
 mod computer_search;
 #[path = "tests_dividers.rs"]

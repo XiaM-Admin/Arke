@@ -28,6 +28,9 @@ use std::time::{Duration, Instant};
 use arke_core::archive::{
     self, ExtractOptions, ExtractProgress, ExtractSummary, archive_kind, folder_name_for,
 };
+use arke_core::excel_compress::{
+    self, ExcelCompressError, ExcelCompressSummary, ExcelOptions, ExcelProgress,
+};
 use arke_core::pdf_merge;
 use gpui::{
     AnimationExt, AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, ElementId,
@@ -43,6 +46,7 @@ use super::ops::{
 use super::{AppEvent, Explorer, ExplorerEvent, Refresh, ViewDetails, ViewMode, spawn_thread};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
+use crate::compress_excel::ExcelChoice;
 use crate::media::MenuIcon;
 use crate::settings::SettingsStore;
 use crate::shell::{OpProgress, ShellMenu, ShellMenuEntry};
@@ -131,6 +135,8 @@ pub(crate) enum MenuCommand {
     OpenTerminal,
     /// Compress the selection into one zip.
     Compress,
+    /// Compress this Excel workbook in place (its options come first, then the background job).
+    CompressExcel,
     /// Merge several images into one PDF, a page each.
     MergePdf,
     /// Move the selection into a new folder.
@@ -250,7 +256,7 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::Undo => Icon::Undo,
         C::Redo => Icon::Redo,
         C::OpenTerminal => Icon::Terminal,
-        C::Compress => Icon::Zip,
+        C::Compress | C::CompressExcel => Icon::Zip,
         C::MergePdf => Icon::MergePdf,
         C::Refresh => Icon::Refresh,
         C::ViewDetails => Icon::ViewList,
@@ -1421,6 +1427,9 @@ pub(crate) struct ExtractJob {
     /// The folder it makes its new folder or zip in, and that name (lowercase): taken for the jobs
     /// queued after it, before it exists.
     claim: Option<(PathBuf, String)>,
+    /// The file an in-place job rewrites (Excel compression). Refuses a second run on the same
+    /// file while this one is in flight; the jobs that make a new file leave it `None`.
+    source: Option<PathBuf>,
 }
 
 /// What an archive job does, for its progress center entry and its toast.
@@ -1429,6 +1438,8 @@ pub(crate) enum ArchiveKind {
     Extract,
     Compress,
     MergePdf,
+    /// An in-place workbook compression (`.xlsx`): the panel's options, no new file.
+    CompressExcel,
 }
 
 impl ArchiveKind {
@@ -1438,6 +1449,7 @@ impl ArchiveKind {
             Self::Extract => "op.extract",
             Self::Compress => "op.compress",
             Self::MergePdf => "op.merge_pdf",
+            Self::CompressExcel => "op.compress_excel",
         }
     }
 }
@@ -2158,6 +2170,21 @@ impl Explorer {
                 None,
                 C::Compress,
             ));
+            // A single workbook is compressed in place: its label names no file, the row keeps
+            // the one that was right-clicked (the options panel asks for the rest).
+            let xlsx = single
+                && !*is_dir
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"));
+            if xlsx {
+                entries.push(item(
+                    lab("compress_excel", t!("menu.compress_excel")),
+                    None,
+                    C::CompressExcel,
+                ));
+            }
             // Every selected item an image Arke can read: one PDF, a page each.
             let images = !single
                 && targets.iter().all(|(path, dir)| {
@@ -2720,6 +2747,13 @@ impl Explorer {
             }
             C::OpenTerminal => self.open_terminal(&targets, cx),
             C::Compress => self.start_compress(&targets, cx),
+            C::CompressExcel => {
+                // The panel is the workspace's (like the batch rename dialog): the file is here,
+                // `targets.first()`, and the options come back to this pane from there.
+                if let Some((path, false)) = targets.first() {
+                    cx.emit(ExplorerEvent::CompressExcel { path: path.clone() });
+                }
+            }
             C::MergePdf => self.start_merge_pdf(&targets, cx),
             C::MoveToNewFolder => self.move_into_new_folder(cx),
             C::BatchRename => {
@@ -3545,6 +3579,7 @@ impl Explorer {
                 ops,
                 progress: ExtractProgress::default(),
                 claim,
+                source: None,
             },
             "extract",
             move |shell, progress, ops| {
@@ -3606,6 +3641,7 @@ impl Explorer {
                 ops,
                 progress: ExtractProgress::default(),
                 claim,
+                source: None,
             },
             "compress",
             move |shell, progress, ops| {
@@ -3665,6 +3701,7 @@ impl Explorer {
                 ops,
                 progress: ExtractProgress::default(),
                 claim,
+                source: None,
             },
             "merge-pdf",
             move |_shell, progress, ops| {
@@ -3689,6 +3726,66 @@ impl Explorer {
                     name,
                     dest,
                 }
+            },
+            cx,
+        );
+    }
+
+    /// Compresses the workbook at `path` in place, with the options the panel handed back: the
+    /// original is kept as a numbered `.bak` and stays untouched when the rewrite would not be
+    /// smaller. Background, cancellable, queued with this tab's other archive jobs; a second run
+    /// of the same file is refused while the first one is in flight.
+    pub(crate) fn start_compress_excel(
+        &mut self,
+        path: PathBuf,
+        choice: ExcelChoice,
+        cx: &mut Context<Self>,
+    ) {
+        let name = path.file_name().map_or_else(
+            || "workbook.xlsx".to_owned(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        if self.extract_jobs.iter().any(|j| {
+            j.kind == ArchiveKind::CompressExcel && j.source.as_deref() == Some(path.as_path())
+        }) {
+            self.notice = Some(t!("excel.busy", name = name).into_owned());
+            cx.notify();
+            return;
+        }
+        let (job, ops) =
+            crate::op_center::OpCenter::begin(cx, "op.compress_excel", Some((name.clone(), 1)));
+        self.queue_archive_job(
+            ExtractJob {
+                name: name.clone(),
+                archive: None,
+                kind: ArchiveKind::CompressExcel,
+                job,
+                ops,
+                progress: ExtractProgress::default(),
+                claim: None,
+                source: Some(path.clone()),
+            },
+            "compress-excel",
+            move |_shell, progress, ops| {
+                let core_progress = |p: ExcelProgress| {
+                    progress(ExtractProgress {
+                        done: p.done,
+                        total: p.total,
+                        files: p.files,
+                    });
+                };
+                let result = excel_compress::compress_in_place(
+                    &path,
+                    &ExcelOptions {
+                        cancel: &ops.cancel,
+                        progress: &core_progress,
+                        trim: choice.trim,
+                        optimize_types: choice.optimize_types,
+                        keep_hidden: choice.keep_hidden,
+                        image: choice.image,
+                    },
+                );
+                AppEvent::CompressExcelDone { job, result, name }
             },
             cx,
         );
@@ -3865,6 +3962,55 @@ impl Explorer {
         cx.notify();
     }
 
+    /// An in-place workbook compression ended: the progress center entry closes and the summary
+    /// is shown. The file was replaced where it was, so nothing is selected, nothing goes into
+    /// the undo history, and the folder showing it is relisted to show the new size.
+    pub(super) fn handle_compress_excel_done(
+        &mut self,
+        id: u64,
+        result: Result<ExcelCompressSummary, ExcelCompressError>,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let source = self.take_extract_job(id).and_then(|job| {
+            let state = outcome(result.as_ref().map(|s| s.cancelled));
+            crate::op_center::OpCenter::finish(cx, job.job, "op.compress_excel", &state);
+            job.source
+        });
+        match result {
+            Err(e) => {
+                self.error = Some(t!("excel.failed", name = name, error = e).into_owned());
+            }
+            Ok(s) if s.cancelled => {
+                self.notice = Some(t!("excel.cancelled").into_owned());
+            }
+            Ok(s) if s.kept_original => {
+                self.notice = Some(t!("excel.kept_original", name = name).into_owned());
+            }
+            Ok(s) => {
+                let saved_pct = if s.before > 0 {
+                    (s.before.saturating_sub(s.after) as f64 / s.before as f64) * 100.0
+                } else {
+                    0.0
+                };
+                self.notice = Some(
+                    t!(
+                        "excel.done",
+                        name = name,
+                        before = arke_core::format::format_size(s.before),
+                        after = arke_core::format::format_size(s.after),
+                        percent = format!("{saved_pct:.1}")
+                    )
+                    .into_owned(),
+                );
+                if let Some(parent) = source.as_deref().and_then(Path::parent) {
+                    self.reload_if_showing(parent, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
     /// A new file (zip or PDF) was written: Ctrl+Z removes it, it is selected, and it is named
     /// once the list shows it (#409).
     fn finish_new_file(
@@ -4005,6 +4151,21 @@ impl Explorer {
         if let Some(job) = self.extract_jobs.first() {
             job.ops.cancel.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// A compress-Excel result without its job: only the end is delivered.
+    #[cfg(test)]
+    #[allow(
+        dead_code,
+        reason = "the Excel compress tests inject results through it"
+    )]
+    pub(crate) fn compress_excel_done_for_test(
+        &mut self,
+        result: Result<ExcelCompressSummary, ExcelCompressError>,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_compress_excel_done(0, result, name.to_owned(), cx);
     }
 
     // ───────────────────────── Rendering ─────────────────────────
@@ -4755,6 +4916,7 @@ fn pref_key(entry: &MenuEntry) -> Option<&'static str> {
             C::TogglePin => Some("pin"),
             C::OpenTerminal => Some("terminal"),
             C::Compress | C::ExtractToFolder | C::ExtractHere => Some("archive"),
+            C::CompressExcel => Some("compress_excel"),
             C::MergePdf => Some("merge_pdf"),
             C::OpenWith(_) | C::ChooseApp => Some("open_with"),
             C::CopyPath => Some("copy_path"),
@@ -4804,6 +4966,7 @@ const fn local_only(command: &MenuCommand) -> bool {
         command,
         C::OpenTerminal
             | C::Compress
+            | C::CompressExcel
             | C::MergePdf
             | C::ExtractToFolder
             | C::ExtractHere
@@ -5258,6 +5421,11 @@ mod access_tests {
          delete file_location copy_rel link keep free",
         ),
         (
+            "file_xlsx",
+            "open compress compress_excel move_new choose_app shelf copy_path reveal props more \
+         cut copy rename delete copy_rel link keep free",
+        ),
+        (
             "background",
             "new paste redo_op view sort_by refresh copy_path open_explorer terminal fav_add \
          props more undo",
@@ -5296,7 +5464,8 @@ mod access_tests {
          fav_add=sidebar.add_favorite fav_remove=sidebar.remove_favorite \
          terminal=menu.open_terminal extract_to=menu.extract_to extract_each=menu.extract_each \
          extract_here=menu.extract_here set_bg=menu.set_background \
-         import=menu.import_settings compress=menu.compress move_new=menu.move_to_new_folder \
+         import=menu.import_settings compress=menu.compress \
+         compress_excel=menu.compress_excel move_new=menu.move_to_new_folder \
          batch_rename=menu.batch_rename \
          new_window=menu.open_new_window link=menu.go_to_link_target \
          file_location=menu.open_file_location choose_app=menu.choose_app \
@@ -5316,7 +5485,7 @@ mod access_tests {
     /// The pane row's "⋯" adds to a menu (#474): "Sort by" to the selection's, and in a split
     /// tab synchronized browsing and compare to it or to the folder's.
     fn more_menus() -> Vec<(String, String)> {
-        const SELECTION: [&str; 7] = [
+        const SELECTION: [&str; 8] = [
             "folder",
             "folder_rm",
             "file_archive",
@@ -5324,6 +5493,7 @@ mod access_tests {
             "file_image",
             "file_json",
             "file_lnk",
+            "file_xlsx",
         ];
         MENUS
             .iter()

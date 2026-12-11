@@ -15,6 +15,7 @@
 | [Quality Guidelines](./quality-guidelines.md) | Workspace lints, UI-thread guard, test isolation | Filled |
 | [Logging Guidelines](./logging-guidelines.md) | `log` facade, levels, privacy | Filled |
 | [Images to PDF Merge](./pdf-merge.md) | Streaming PDF writer, JPEG passthrough, page geometry, atomicity | Filled |
+| [Excel Workbook Compression](./excel-compress.md) | In-place xlsx rewrite, unique `.bak`, negative optimisation, app wiring | Filled |
 
 ## Maintenance
 

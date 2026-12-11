@@ -6854,7 +6854,23 @@ menu.compress:
   es: Comprimir en “%{name}”
   pt-BR: Compactar em “%{name}”
   ja: "「%{name}」に圧縮"
+menu.compress_excel:
+  en: Compress Excel
+  zh-TW: 壓縮 Excel
+  zh-CN: 压缩 Excel
+  de: Excel komprimieren
+  es: Comprimir Excel
+  pt-BR: Compactar Excel
+  ja: Excel を圧縮
 toast.compressing:
+  en: "Compressing %{name}"
+  zh-TW: "正在壓縮 %{name}"
+  zh-CN: "正在压缩 %{name}"
+  de: "%{name} wird komprimiert"
+  es: Comprimiendo %{name}
+  pt-BR: Compactando %{name}
+  ja: "%{name} を圧縮中"
+toast.compress_excel:
   en: "Compressing %{name}"
   zh-TW: "正在壓縮 %{name}"
   zh-CN: "正在压缩 %{name}"
@@ -6926,6 +6942,22 @@ menupref.multi_images:
   es: Varias imágenes
   pt-BR: Várias imagens
   ja: 複数画像
+menupref.compress_excel:
+  en: Compress Excel
+  zh-TW: 壓縮 Excel
+  zh-CN: 压缩 Excel
+  de: Excel komprimieren
+  es: Comprimir Excel
+  pt-BR: Compactar Excel
+  ja: Excel を圧縮
+menupref.compress_excel_note:
+  en: A single .xlsx file
+  zh-TW: 單個 .xlsx 檔案
+  zh-CN: 单个 .xlsx 文件
+  de: Eine einzelne .xlsx-Datei
+  es: Un solo archivo .xlsx
+  pt-BR: Um único arquivo .xlsx
+  ja: 単一の .xlsx ファイル
 toast.merging:
   en: "Merging %{name}"
   zh-TW: "正在合併 %{name}"
@@ -6998,6 +7030,150 @@ op.compress:
   es: Comprimir
   pt-BR: Compactar
   ja: 圧縮
+op.compress_excel:
+  en: "Compress Excel"
+  zh-TW: "壓縮 Excel"
+  zh-CN: "压缩 Excel"
+  de: Excel komprimieren
+  es: Comprimir Excel
+  pt-BR: Compactar Excel
+  ja: Excel を圧縮
+excel.title:
+  en: "Compress Excel"
+  zh-TW: "壓縮 Excel"
+  zh-CN: "压缩 Excel"
+  de: Excel komprimieren
+  es: Comprimir Excel
+  pt-BR: Compactar Excel
+  ja: Excel を圧縮
+excel.tier:
+  en: Level
+  zh-TW: 壓縮檔位
+  zh-CN: 压缩档位
+  de: Stufe
+  es: Nivel
+  pt-BR: Nível
+  ja: 圧縮レベル
+excel.tier_lossless:
+  en: Lossless
+  zh-TW: 無損
+  zh-CN: 无损
+  de: Verlustfrei
+  es: Sin pérdida
+  pt-BR: Sem perdas
+  ja: 可逆
+excel.tier_balanced:
+  en: Balanced
+  zh-TW: 均衡
+  zh-CN: 均衡
+  de: Ausgewogen
+  es: Equilibrado
+  pt-BR: Equilibrado
+  ja: バランス
+excel.tier_extreme:
+  en: Extreme
+  zh-TW: 極限
+  zh-CN: 极限
+  de: Maximal
+  es: Máximo
+  pt-BR: Máximo
+  ja: 最大
+excel.tier_custom:
+  en: Custom
+  zh-TW: 自訂
+  zh-CN: 自定义
+  de: Benutzerdefiniert
+  es: Personalizado
+  pt-BR: Personalizado
+  ja: カスタム
+excel.max_width:
+  en: Max image width
+  zh-TW: 圖片最大寬度
+  zh-CN: 图片最大宽度
+  de: Maximale Bildbreite
+  es: Ancho máximo de imagen
+  pt-BR: Largura máxima da imagem
+  ja: 画像の最大幅
+excel.quality:
+  en: JPEG quality
+  zh-TW: JPEG 品質
+  zh-CN: JPEG 质量
+  de: JPEG-Qualität
+  es: Calidad JPEG
+  pt-BR: Qualidade JPEG
+  ja: JPEG 品質
+excel.png_to_jpeg:
+  en: Convert opaque PNG to JPEG
+  zh-TW: 不透明 PNG 轉為 JPEG
+  zh-CN: 不透明 PNG 转为 JPEG
+  de: Deckende PNGs in JPEG umwandeln
+  es: Convertir PNG opacos en JPEG
+  pt-BR: Converter PNG opacos em JPEG
+  ja: 不透明な PNG を JPEG に変換
+excel.keep_hidden:
+  en: Keep hidden sheets
+  zh-TW: 保留隱藏工作表
+  zh-CN: 保留隐藏工作表
+  de: Ausgeblendete Blätter behalten
+  es: Conservar hojas ocultas
+  pt-BR: Manter planilhas ocultas
+  ja: 非表示シートを保持
+excel.start:
+  en: Compress
+  zh-TW: 開始壓縮
+  zh-CN: 开始压缩
+  de: Komprimieren
+  es: Comprimir
+  pt-BR: Compactar
+  ja: 圧縮
+excel.close:
+  en: Cancel
+  zh-TW: 取消
+  zh-CN: 取消
+  de: Abbrechen
+  es: Cancelar
+  pt-BR: Cancelar
+  ja: キャンセル
+excel.done:
+  en: "Compressed “%{name}”: %{before} → %{after} (%{percent}% smaller)"
+  zh-TW: "已壓縮「%{name}」：%{before} → %{after}（節省 %{percent}%）"
+  zh-CN: "已压缩“%{name}”：%{before} → %{after}（节省 %{percent}%）"
+  de: "„%{name}“ komprimiert: %{before} → %{after} (%{percent} % kleiner)"
+  es: "“%{name}” comprimido: %{before} → %{after} (%{percent} % menos)"
+  pt-BR: "“%{name}” compactado: %{before} → %{after} (%{percent}% menor)"
+  ja: "「%{name}」を圧縮しました: %{before} → %{after}（%{percent}% 削減）"
+excel.kept_original:
+  en: "“%{name}” would not get smaller; the original was kept"
+  zh-TW: "「%{name}」壓縮後未變小，已保留原檔"
+  zh-CN: "“%{name}”压缩后未变小，已保留原文件"
+  de: "„%{name}“ würde nicht kleiner; die Originaldatei wurde behalten"
+  es: "“%{name}” no se reduciría; se conservó el original"
+  pt-BR: "“%{name}” não ficaria menor; o original foi mantido"
+  ja: "「%{name}」は小さくならないため、元のファイルを保持しました"
+excel.cancelled:
+  en: Compression cancelled; the original was not changed
+  zh-TW: 已取消壓縮，原檔案未改動
+  zh-CN: 已取消压缩，原文件未改动
+  de: Komprimierung abgebrochen; die Originaldatei wurde nicht geändert
+  es: Compresión cancelada; el original no se modificó
+  pt-BR: Compactação cancelada; o original não foi alterado
+  ja: 圧縮をキャンセルしました。元のファイルは変更されていません
+excel.busy:
+  en: "“%{name}” is already being compressed"
+  zh-TW: "「%{name}」正在壓縮中"
+  zh-CN: "“%{name}”正在压缩中"
+  de: "„%{name}“ wird bereits komprimiert"
+  es: "“%{name}” ya se está comprimiendo"
+  pt-BR: "“%{name}” já está sendo compactado"
+  ja: "「%{name}」はすでに圧縮中です"
+excel.failed:
+  en: "Couldn't compress “%{name}”: %{error}"
+  zh-TW: "無法壓縮「%{name}」：%{error}"
+  zh-CN: "无法压缩“%{name}”：%{error}"
+  de: "„%{name}“ konnte nicht komprimiert werden: %{error}"
+  es: "No se pudo comprimir “%{name}”: %{error}"
+  pt-BR: "Não foi possível compactar “%{name}”: %{error}"
+  ja: "「%{name}」を圧縮できませんでした: %{error}"
 op.copy:
   en: Copy
   zh-TW: 複製
@@ -11351,6 +11527,14 @@ access.compress:
   es: "P"
   pt-BR: "E"
   ja: "P"
+access.compress_excel:
+  en: "E"
+  zh-TW: "E"
+  zh-CN: "E"
+  de: "C"
+  es: "E"
+  pt-BR: "T"
+  ja: "E"
 access.move_new:
   en: "F"
   zh-TW: "F"

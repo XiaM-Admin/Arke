@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/arke-core/backend/quality-guidelines.md", "reason": "core 质量门禁（typed error、禁 unwrap、测试）"}
+{"file": ".trellis/spec/arke-core/backend/pdf-merge.md", "reason": "取消/进度/原子写契约核对"}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "app 测试隔离/串行/基线"}
+{"file": ".trellis/spec/arke-app/backend/error-handling.md", "reason": "错误呈现契约核对"}
+{"file": ".trellis/spec/arke-app/backend/modal-dialogs.md", "reason": "模态生命周期核对"}
+{"file": ".trellis/tasks/12-11-excel-compress-menu/research/arke-app-wiring.md", "reason": "接线完整性核对（两处穷尽 match、local_only、pref 表）"}
+{"file": ".trellis/tasks/12-11-excel-compress-menu/research/excel-compressor-source.md", "reason": "引擎移植正确性核对（安全规则与失败语义）"}

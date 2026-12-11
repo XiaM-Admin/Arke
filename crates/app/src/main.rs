@@ -58,6 +58,7 @@ mod build_info;
 mod caption;
 mod cloud_places;
 mod commands;
+mod compress_excel;
 mod crashlog;
 mod elevation;
 mod everything;

@@ -404,6 +404,16 @@ pub(crate) enum AppEvent {
         name: String,
         dest: PathBuf,
     },
+    /// An in-place workbook compression ended (`compress_excel`): the file was replaced where it
+    /// was, or kept as it was.
+    CompressExcelDone {
+        job: u64,
+        result: Result<
+            arke_core::excel_compress::ExcelCompressSummary,
+            arke_core::excel_compress::ExcelCompressError,
+        >,
+        name: String,
+    },
     ExtractDone {
         job: u64,
         result: Result<arke_core::archive::ExtractSummary, arke_core::archive::ArchiveError>,
@@ -613,6 +623,11 @@ pub(crate) enum ExplorerEvent {
     LeaveComputerSearch {
         scope: scope::Scope,
         text: String,
+    },
+    /// "Compress Excel" on one workbook: the workspace opens the options panel over this pane,
+    /// then this pane compresses `path` in place.
+    CompressExcel {
+        path: PathBuf,
     },
     /// The batch rename dialog was asked for: these rows, in the order the list shows them. The
     /// workspace opens the dialog (it holds the file system and shell it needs).
@@ -2606,6 +2621,9 @@ impl Explorer {
                 dest,
             } => {
                 self.handle_merge_done(job, result, name, dest, cx);
+            }
+            AppEvent::CompressExcelDone { job, result, name } => {
+                self.handle_compress_excel_done(job, result, name, cx);
             }
             AppEvent::ExtractDone {
                 job,

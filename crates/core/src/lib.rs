@@ -98,6 +98,7 @@ pub mod compare;
 pub mod content;
 pub mod dirsize;
 pub mod entry;
+pub mod excel_compress;
 pub mod exif;
 pub mod failure;
 #[cfg(any(test, feature = "test-support"))]

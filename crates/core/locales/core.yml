@@ -634,6 +634,80 @@ pdf.nothing_readable:
   pt-BR: Nenhuma imagem da seleção pôde ser lida
   ja: 選択した画像を読み取れませんでした
 
+# ─── Excel workbook compression
+excel.not_xlsx:
+  en: "%{path} is not an Excel workbook (.xlsx)"
+  zh-TW: "%{path} 不是 Excel 活頁簿（.xlsx）"
+  zh-CN: "%{path} 不是 Excel 工作簿（.xlsx）"
+  de: "%{path} ist keine Excel-Arbeitsmappe (.xlsx)"
+  es: "%{path} no es un libro de Excel (.xlsx)"
+  pt-BR: "%{path} não é uma pasta de trabalho do Excel (.xlsx)"
+  ja: "%{path} は Excel ブック（.xlsx）ではありません"
+excel.too_large:
+  en: "The workbook is too large to compress (%{size})"
+  zh-TW: "活頁簿太大，無法壓縮（%{size}）"
+  zh-CN: "工作簿太大，无法压缩（%{size}）"
+  de: "Die Arbeitsmappe ist zu groß zum Komprimieren (%{size})"
+  es: "El libro es demasiado grande para comprimirlo (%{size})"
+  pt-BR: "A pasta de trabalho é grande demais para compactar (%{size})"
+  ja: "ブックが大きすぎるため圧縮できません（%{size}）"
+excel.encrypted:
+  en: "The workbook is password protected; remove the password first"
+  zh-TW: "活頁簿受密碼保護，請先解除密碼"
+  zh-CN: "工作簿受密码保护，请先解除密码"
+  de: "Die Arbeitsmappe ist kennwortgeschützt; entfernen Sie zuerst das Kennwort"
+  es: "El libro está protegido con contraseña; quite primero la contraseña"
+  pt-BR: "A pasta de trabalho está protegida por senha; remova a senha primeiro"
+  ja: "ブックはパスワードで保護されています。先にパスワードを解除してください"
+excel.not_zip:
+  en: "This file is not a readable Excel workbook; it may be damaged"
+  zh-TW: "這個檔案不是可讀取的 Excel 活頁簿，可能已損壞"
+  zh-CN: "此文件不是可读取的 Excel 工作簿，可能已损坏"
+  de: "Diese Datei ist keine lesbare Excel-Arbeitsmappe; sie ist möglicherweise beschädigt"
+  es: "Este archivo no es un libro de Excel legible; puede estar dañado"
+  pt-BR: "Este arquivo não é uma pasta de trabalho do Excel legível; ele pode estar danificado"
+  ja: "このファイルは読み取れる Excel ブックではありません。破損している可能性があります"
+excel.read_failed:
+  en: "Couldn't read %{path}: %{error}"
+  zh-TW: "無法讀取 %{path}：%{error}"
+  zh-CN: "无法读取 %{path}：%{error}"
+  de: "%{path} konnte nicht gelesen werden: %{error}"
+  es: "No se pudo leer %{path}: %{error}"
+  pt-BR: "Não foi possível ler %{path}: %{error}"
+  ja: "%{path} を読み取れませんでした: %{error}"
+excel.write_failed:
+  en: "Couldn't write the compressed workbook: %{error}"
+  zh-TW: "無法寫入壓縮後的活頁簿：%{error}"
+  zh-CN: "无法写入压缩后的工作簿：%{error}"
+  de: "Die komprimierte Arbeitsmappe konnte nicht geschrieben werden: %{error}"
+  es: "No se pudo escribir el libro comprimido: %{error}"
+  pt-BR: "Não foi possível gravar a pasta de trabalho compactada: %{error}"
+  ja: "圧縮したブックを書き込めませんでした: %{error}"
+excel.xml_failed:
+  en: "The workbook has a part that could not be rewritten: %{error}"
+  zh-TW: "活頁簿中有無法改寫的組件：%{error}"
+  zh-CN: "工作簿中有无法改写的内容：%{error}"
+  de: "Die Arbeitsmappe enthält einen Teil, der nicht umgeschrieben werden konnte: %{error}"
+  es: "El libro tiene una parte que no se pudo reescribir: %{error}"
+  pt-BR: "A pasta de trabalho tem uma parte que não pôde ser reescrita: %{error}"
+  ja: "ブックに書き換えられない部分があります: %{error}"
+excel.backup_failed:
+  en: "Couldn't back up the original workbook: %{error}"
+  zh-TW: "無法備份原始活頁簿：%{error}"
+  zh-CN: "无法备份原始工作簿：%{error}"
+  de: "Die ursprüngliche Arbeitsmappe konnte nicht gesichert werden: %{error}"
+  es: "No se pudo hacer una copia del libro original: %{error}"
+  pt-BR: "Não foi possível fazer backup da pasta de trabalho original: %{error}"
+  ja: "元のブックをバックアップできませんでした: %{error}"
+excel.replace_failed:
+  en: "Couldn't replace the workbook: %{error}"
+  zh-TW: "無法取代活頁簿：%{error}"
+  zh-CN: "无法替换工作簿：%{error}"
+  de: "Die Arbeitsmappe konnte nicht ersetzt werden: %{error}"
+  es: "No se pudo reemplazar el libro: %{error}"
+  pt-BR: "Não foi possível substituir a pasta de trabalho: %{error}"
+  ja: "ブックを置き換えられませんでした: %{error}"
+
 # ─── Date keywords for dm:… (English always works; these are the localized forms, comma-separated)
 query.dm.today:
   en: today

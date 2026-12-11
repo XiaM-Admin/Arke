@@ -1,0 +1,13 @@
+{"file": ".trellis/spec/arke-core/backend/index.md", "reason": "core 层规范索引与模块清单"}
+{"file": ".trellis/spec/arke-core/backend/quality-guidelines.md", "reason": "core API/错误/测试/并发规范（typed Result、parking_lot、tempfile）"}
+{"file": ".trellis/spec/arke-core/backend/directory-structure.md", "reason": "新 core 模块的文件与 //! 注释约定"}
+{"file": ".trellis/spec/arke-core/backend/pdf-merge.md", "reason": "最接近的 Options/Summary/cancel/progress/.partial 模板"}
+{"file": ".trellis/spec/arke-core/backend/logging-guidelines.md", "reason": "日志规范"}
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "app 层规范索引"}
+{"file": ".trellis/spec/arke-app/backend/modal-dialogs.md", "reason": "选项面板必须遵循的模态契约（slot/observe_release/提交门控）"}
+{"file": ".trellis/spec/arke-app/backend/directory-structure.md", "reason": "explorer_<topic>.rs / tests_<feature>.rs 与本地化约定"}
+{"file": ".trellis/spec/arke-app/backend/error-handling.md", "reason": "用户可见错误 vs 日志错误、后台事件回传"}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "app 测试隔离与 --test-threads=1 约定"}
+{"file": ".trellis/tasks/12-11-excel-compress-menu/research/excel-compressor-source.md", "reason": "移植源引擎的 API/算法/不变量与已知瑕疵"}
+{"file": ".trellis/tasks/12-11-excel-compress-menu/research/arke-core-integration.md", "reason": "core 接入点、依赖版本、夹具与本地化门禁"}
+{"file": ".trellis/tasks/12-11-excel-compress-menu/research/arke-app-wiring.md", "reason": "菜单/对话框/任务中心逐行接线清单与易漏点"}
