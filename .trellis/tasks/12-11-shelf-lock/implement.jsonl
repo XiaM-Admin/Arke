@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/arke-app/backend/modal-dialogs.md", "reason": "模态槽位/订阅/焦点恢复契约，archive_password 同类实现"}
+{"file": ".trellis/spec/arke-app/backend/key-bindings.md", "reason": "新对话框 Esc 的 actions!/bind_keys 绑定方式"}
+{"file": ".trellis/spec/arke-app/backend/error-handling.md", "reason": "密码错误内联提示 vs 仅日志（保存失败）的呈现规则"}
+{"file": ".trellis/spec/arke-app/backend/settings-json.md", "reason": "存储文件 serde 演进与旧文件兼容（shelf.json 类比）"}
+{"file": ".trellis/spec/arke-app/backend/directory-structure.md", "reason": "新模块 shelf_lock.rs 的命名与放置"}

@@ -123,6 +123,8 @@ mod scale;
 mod search_select;
 #[path = "tests_settings_search.rs"]
 mod settings_search;
+#[path = "tests_shelf_lock.rs"]
+mod shelf_lock;
 #[path = "tests_sidebar_keys.rs"]
 mod sidebar_keys;
 #[path = "tests_sidebar_sections.rs"]

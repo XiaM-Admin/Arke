@@ -106,6 +106,7 @@ mod search_history;
 mod session;
 mod settings;
 mod shelf;
+mod shelf_lock;
 mod shell;
 mod shell_host;
 mod slider;

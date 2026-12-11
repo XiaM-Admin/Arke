@@ -49,6 +49,25 @@ fn folder_name(path: &Path) -> String {
     path.parent().map_or_default(file_name)
 }
 
+/// A small text button under the shelf's row (its actions, and the locked shelf's way in).
+fn shelf_text_button(id: &'static str, label: String) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .a11y_button(label.clone())
+        .h(theme::s_24())
+        .px(theme::s_8())
+        .flex()
+        .flex_none()
+        .items_center()
+        .rounded(theme::r_4())
+        .text_size(theme::fs_12())
+        .cursor_pointer()
+        .text_color(theme::text_muted())
+        .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
+        .child(label)
+}
+
 impl Workspace {
     /// Where "Copy here" and "Move here" go: the active tab's folder, unless a page (Settings,
     /// Recycle Bin, Home) covers it.
@@ -67,9 +86,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        use crate::shelf_lock::ShelfLockMode;
+        // Sealed: nothing of the shelf is reachable, however the action came in.
+        let locked = ShelfStore::global(cx).read(cx).locked();
         match action {
             SidebarAction::ShelfToHere { is_move } => {
-                if self.shelf_destination(cx).is_none() {
+                if locked || self.shelf_destination(cx).is_none() {
                     return;
                 }
                 let is_move = *is_move;
@@ -77,12 +99,41 @@ impl Workspace {
                     .update(cx, |e, cx| e.shelf_to_here(is_move, cx));
             }
             SidebarAction::ShelfClear => {
-                ShelfStore::global(cx).update(cx, ShelfStore::clear);
+                if !locked {
+                    ShelfStore::global(cx).update(cx, ShelfStore::clear);
+                }
             }
             SidebarAction::ShelfRemove(path) => {
-                ShelfStore::global(cx).update(cx, |s, cx| s.remove(path, cx));
+                if !locked {
+                    ShelfStore::global(cx).update(cx, |s, cx| s.remove(path, cx));
+                }
             }
-            SidebarAction::ShelfReveal(path) => self.reveal_from_shelf(path.clone(), window, cx),
+            SidebarAction::ShelfReveal(path) => {
+                if !locked {
+                    self.reveal_from_shelf(path.clone(), window, cx);
+                }
+            }
+            SidebarAction::ShelfUnlock => self.open_shelf_lock(
+                ShelfLockMode::Unlock {
+                    wrong: false,
+                    busy: false,
+                },
+                window,
+                cx,
+            ),
+            SidebarAction::ShelfLock => ShelfStore::global(cx).update(cx, ShelfStore::lock),
+            SidebarAction::ShelfSetPassword => {
+                self.open_shelf_lock(ShelfLockMode::Set, window, cx);
+            }
+            SidebarAction::ShelfChangePassword => {
+                self.open_shelf_lock(ShelfLockMode::Change, window, cx);
+            }
+            SidebarAction::ShelfRemovePassword => {
+                self.open_shelf_lock(ShelfLockMode::Remove, window, cx);
+            }
+            SidebarAction::ShelfResetPassword => {
+                self.open_shelf_lock(ShelfLockMode::Reset, window, cx);
+            }
             _ => {}
         }
     }
@@ -110,9 +161,17 @@ impl Workspace {
         cx.notify();
     }
 
-    fn shelf_menu(&self, cx: &gpui::App) -> Vec<(SharedString, SidebarAction)> {
+    /// The shelf's menu: sealed, the way in; open, its actions and the password's.
+    pub(super) fn shelf_menu(&self, cx: &gpui::App) -> Vec<(SharedString, SidebarAction)> {
         let store = ShelfStore::global_ref(cx);
+        if store.is_some_and(ShelfStore::locked) {
+            return vec![(
+                t!("shelf.unlock").into_owned().into(),
+                SidebarAction::ShelfUnlock,
+            )];
+        }
         let any = store.is_some_and(|s| !s.shelf().present().is_empty());
+        let has_password = store.is_some_and(|s| s.lock_config().is_some());
         let mut items = Vec::new();
         if any && self.shelf_destination(cx).is_some() {
             items.push((
@@ -130,7 +189,35 @@ impl Workspace {
                 SidebarAction::ShelfClear,
             ));
         }
+        if has_password {
+            items.push((
+                t!("shelf.lock").into_owned().into(),
+                SidebarAction::ShelfLock,
+            ));
+            items.push((
+                t!("shelf.change_password").into_owned().into(),
+                SidebarAction::ShelfChangePassword,
+            ));
+            items.push((
+                t!("shelf.remove_password").into_owned().into(),
+                SidebarAction::ShelfRemovePassword,
+            ));
+        } else {
+            items.push((
+                t!("shelf.lock_setup").into_owned().into(),
+                SidebarAction::ShelfSetPassword,
+            ));
+        }
         items
+    }
+
+    /// The labels of the shelf's menu, as its row's right click would show them.
+    #[cfg(test)]
+    pub(crate) fn shelf_menu_labels_for_test(&self, cx: &gpui::App) -> Vec<String> {
+        self.shelf_menu(cx)
+            .into_iter()
+            .map(|(label, _)| label.to_string())
+            .collect()
     }
 
     /// The Shelf row and, when open, its items and actions.
@@ -139,8 +226,13 @@ impl Workspace {
         reason = "The row is one element chain (look, drop target, drag source, menu); split up it reads worse"
     )]
     pub(super) fn render_shelf(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let held = ShelfStore::global(cx).read(cx).shelf().clone();
-        let present: Vec<PathBuf> = held.present();
+        let store = ShelfStore::global(cx);
+        let (held, locked) = {
+            let store = store.read(cx);
+            (store.shelf().clone(), store.locked())
+        };
+        // Sealed: no item is handed out at all, not even to the header's drag.
+        let present: Vec<PathBuf> = if locked { Vec::new() } else { held.present() };
         let open = self.shelf_open;
         let menu = self.shelf_menu(cx);
         let source = self.active_view().downgrade();
@@ -209,7 +301,7 @@ impl Workspace {
                     .pl(theme::s_4())
                     .child(t!("shelf.title").into_owned()),
             )
-            .when(!held.is_empty(), |d| {
+            .when(!locked && !held.is_empty(), |d| {
                 d.child(
                     div()
                         .flex_none()
@@ -218,8 +310,11 @@ impl Workspace {
                         .child(arke_core::format::format_count(held.len())),
                 )
             })
-            // Explains itself until it's in use.
-            .when(held.is_empty(), |d| {
+            // Explains itself until it's in use, or why it can't be opened.
+            .when(locked, |d| {
+                d.tooltip(tooltip_text(t!("shelf.locked_tip").into_owned()))
+            })
+            .when(!locked && held.is_empty(), |d| {
                 d.tooltip(tooltip_text(t!("shelf.tip").into_owned()))
             })
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_shelf(cx)))
@@ -231,11 +326,13 @@ impl Workspace {
                     }
                 }),
             )
-            // Files dropped here join the shelf; nothing is copied or moved.
-            .can_drop(|value, _, _| {
-                value
-                    .downcast_ref::<DraggedFiles>()
-                    .is_none_or(|d| d.shelf.is_none())
+            // Files dropped here join the shelf; nothing is copied or moved. While locked they
+            // are refused (the drag shows no place to drop them).
+            .can_drop(move |value, _, _| {
+                !locked
+                    && value
+                        .downcast_ref::<DraggedFiles>()
+                        .is_none_or(|d| d.shelf.is_none())
             })
             .drag_over::<DraggedFiles>(|s, _, _, _| {
                 s.bg(theme::signal_wash())
@@ -260,8 +357,8 @@ impl Workspace {
                 let items = paths.into_iter().map(|p| (p, false)).collect();
                 this.add_to_shelf_from_drop(items, cx);
             }));
-        // The whole shelf drags out from its row.
-        if !present.is_empty() {
+        // The whole shelf drags out from its row, unless it is sealed.
+        if !locked && !present.is_empty() {
             let dragged = DraggedFiles {
                 source: source.clone(),
                 ix: 0,
@@ -283,7 +380,9 @@ impl Workspace {
             return out;
         }
         let mut rows = Vec::new();
-        if held.is_empty() {
+        if locked {
+            rows.push(Self::shelf_locked(cx));
+        } else if held.is_empty() {
             rows.push(
                 div()
                     .h(theme::h_row_side())
@@ -308,6 +407,75 @@ impl Workspace {
             None => out.extend(rows),
         }
         out
+    }
+
+    /// What a locked shelf shows in place of its items: the padlock, how to open it, and the way
+    /// out when the password is forgotten. No item name or count is drawn anywhere.
+    fn shelf_locked(cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("shelf-locked")
+            .debug_selector(|| "shelf-locked".to_owned())
+            .a11y_lazy(gpui::Role::ListItem, || t!("shelf.locked").into_owned())
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(theme::s_2())
+            .pl(theme::s_4() + theme::s_20() + theme::s_4())
+            .pr(theme::s_4())
+            .pb(theme::s_4())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_6())
+                    .py(theme::s_4())
+                    .text_size(theme::fs_12())
+                    .text_color(theme::text_muted())
+                    .child(
+                        svg()
+                            .path(Icon::Lock.path())
+                            .size(theme::icon_sm())
+                            .flex_none()
+                            .text_color(theme::text_muted()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(t!("shelf.locked").into_owned()),
+                    ),
+            )
+            .tooltip(tooltip_text(t!("shelf.locked_tip").into_owned()))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(theme::s_2())
+                    .child(
+                        shelf_text_button("shelf-unlock", t!("shelf.unlock").into_owned())
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.run_shelf_action(&SidebarAction::ShelfUnlock, window, cx);
+                            })),
+                    )
+                    .child(
+                        shelf_text_button(
+                            "shelf-forgot-password",
+                            t!("shelf.forgot_password").into_owned(),
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                this.run_shelf_action(
+                                    &SidebarAction::ShelfResetPassword,
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// Files dropped on the Shelf row: add them and say so on the active tab.
@@ -361,6 +529,7 @@ impl Workspace {
         let spoken = (name.clone(), folder.clone(), missing);
         let row = div()
             .id(("shelf-item", ix))
+            .debug_selector(move || format!("shelf-item-{ix}"))
             .a11y_lazy(gpui::Role::ListItem, move || {
                 let (name, folder, missing) = &spoken;
                 let state = if *missing {
@@ -474,25 +643,24 @@ impl Workspace {
         let can = target.is_some() && !held.present().is_empty();
         let here = target.as_deref().map(file_name);
         let button = |id: &'static str, label: String, tip: Option<String>, enabled: bool| {
-            div()
-                .id(id)
-                .a11y_button(label.clone())
-                .a11y_disabled(!enabled)
-                .h(theme::s_24())
-                .px(theme::s_8())
-                .flex()
-                .flex_none()
-                .items_center()
-                .rounded(theme::r_4())
-                .text_size(theme::fs_12())
-                .when(enabled, |d| {
-                    d.cursor_pointer()
-                        .text_color(theme::text_muted())
-                        .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
-                })
-                .when(!enabled, |d| d.text_color(theme::text_disabled()))
-                .when_some(tip, |d, tip| d.tooltip(tooltip_text(tip)))
-                .child(label)
+            let button = if enabled {
+                shelf_text_button(id, label)
+            } else {
+                div()
+                    .id(id)
+                    .a11y_button(label.clone())
+                    .a11y_disabled(true)
+                    .h(theme::s_24())
+                    .px(theme::s_8())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .rounded(theme::r_4())
+                    .text_size(theme::fs_12())
+                    .text_color(theme::text_disabled())
+                    .child(label)
+            };
+            button.when_some(tip, |d, tip| d.tooltip(tooltip_text(tip)))
         };
         let to_here = |is_move: bool| match &here {
             Some(name) if is_move => t!("shelf.move_to", name = name).into_owned(),

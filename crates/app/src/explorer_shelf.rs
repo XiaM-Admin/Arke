@@ -44,6 +44,13 @@ impl Explorer {
         if targets.is_empty() {
             return;
         }
+        // Sealed: every way of adding (Ctrl+Shift+A, the row's menu, a drop that got through)
+        // ends here, and none of them may change the shelf.
+        if ShelfStore::global(cx).read(cx).locked() {
+            self.notice = Some(t!("shelf.locked_notice").into_owned());
+            cx.notify();
+            return;
+        }
         let count = targets.len();
         let added = ShelfStore::global(cx).update(cx, |s, cx| s.add(targets, cx));
         self.notice = Some(if added == 0 {
@@ -61,6 +68,13 @@ impl Explorer {
             return;
         };
         let store = ShelfStore::global(cx);
+        // Sealed: the menu and buttons are hidden, and a stale one (an open menu from before the
+        // lock) must not copy out what nobody may see.
+        if store.read(cx).locked() {
+            self.notice = Some(t!("shelf.locked_notice").into_owned());
+            cx.notify();
+            return;
+        }
         let paths = store.read(cx).shelf().present();
         // Items already in this folder stay put; the rest go.
         let paths: Vec<PathBuf> = paths

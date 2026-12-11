@@ -1,0 +1,100 @@
+# Shelf Password Lock
+
+> Executable contracts for the shelf's password (`crates/app/src/shelf.rs`,
+> `crates/app/src/shelf_lock.rs`, `workspace_shelf.rs`). Learned from
+> `.trellis/tasks/12-11-shelf-lock/`.
+
+## 1. Scope / Trigger
+
+- Trigger: any change to how the shelf is locked, unlocked, stored, or how its
+  sealed state gates UI. Applies to `shelf.rs` (`LockConfig`, `ShelfStore`),
+  `shelf_lock.rs` (dialog), and the gating sites in `workspace_shelf.rs`,
+  `workspace_rail.rs`, `explorer_shelf.rs`, `workspace.rs`.
+
+## 2. Signatures
+
+```rust
+// shelf.rs
+struct LockConfig { salt: String /*b64 16B*/, hash: String /*b64 32B*/, iterations: u32 }
+fn make_lock_config(password: &str) -> LockConfig;   // random salt, SHA256^N(salt‖password)
+fn verify_lock(config: &LockConfig, password: &str) -> bool; // constant-time compare
+
+// ShelfStore (global, observed by every Workspace)
+fn locked(&self) -> bool;                            // session state, never saved
+fn lock_config(&self) -> Option<&LockConfig>;
+fn set_lock(&mut self, config: LockConfig, lock_now: bool, cx: &mut Context<Self>);
+fn remove_lock(&mut self, cx: &mut Context<Self>);
+fn lock(&mut self, cx: &mut Context<Self>);
+fn unlock(&mut self, cx: &mut Context<Self>);
+fn reset(&mut self, cx: &mut Context<Self>);         // clears items AND lock; files untouched
+
+// shelf_lock.rs
+enum ShelfLockMode { Unlock { wrong: bool, busy: bool }, Set, Change, Remove, Reset }
+enum ShelfLockEvent { Unlock(String), Set(String), Change(String), Remove, Reset, Closed }
+```
+
+## 3. Contracts
+
+- **UI gate only**: item paths stay plaintext in `%APPDATA%\Arke\shelf.json`
+  (version 2, optional `lock`). Never describe or implement it as encryption;
+  the dialog's intro text says the paths remain readable.
+- **Startup sealed**: `locked` is session-only. `finish_loading` sets
+  `locked = lock.is_some()`, so every start with a saved password begins
+  sealed; unlocking in one window unlocks every window (store is global and
+  observed).
+- **`edited` vs `lock_edited`**: pre-load item changes (`edited`) drop the
+  file's items; a pre-load password change (`lock_edited`) keeps the file's
+  items and wins over the file's lock. `reset` sets both. Do not reuse one
+  flag for the other.
+- **Saves wait for the read**: `schedule_save` is a no-op until `loaded`;
+  `finish_loading` saves once if `edited || lock_edited`. A pre-load save must
+  never overwrite the file with the in-memory (empty) shelf.
+- **Threaded verification**: password hashing/verification run on
+  `spawn_thread` + flume. The result applies only if the workspace's
+  `shelf_lock` slot still holds the same dialog entity id
+  (`workspace.rs::on_shelf_lock`); Esc/veil cancel the dialog, so a late
+  correct answer unlocks nothing.
+- **Sealed gates (all required)**: `render_shelf` draws the placeholder only
+  (no item rows, count, action buttons, or header drag-out); `can_drop` on the
+  sidebar row and the rail refuses while locked; `add_paths_to_shelf` and
+  `shelf_to_here` early-return with `shelf.locked_notice`; the shelf menu
+  offers only Unlock; the rail badge is hidden; `ShelfStore::{add, remove,
+  clear}` refuse while locked as a store-level backstop.
+- **Broken lock entry**: a `lock` value that fails to parse seals the shelf
+  with a config nothing verifies against (broken ≠ absent) — a hand-edited
+  file must not silently open.
+- **Reset**: Forgot password clears items + password (saved immediately) and
+  leaves the target files untouched; it is the only in-app recovery.
+
+## 4. Validation & Error Matrix
+
+| Condition | Result |
+| --- | --- |
+| Password set before the file read lands | File items merge; lock and sealed state kept; one save after load |
+| Wrong password | Dialog stays, inline error, input cleared, store still locked |
+| Verify result after Esc | Dropped by entity-id check; shelf stays sealed |
+| Set/Change with mismatched entries | Inline mismatch error, nothing emitted |
+| Old `shelf.json` without `lock` | Loads unlocked with no password |
+| Drops/Ctrl+Shift+A/Copy here while locked | Refused (`can_drop`), or notice `shelf.locked_notice` |
+| Remove password / Reset | Saved promptly; next start follows the new state |
+| Several Enter presses during a check | First result applies; after close, later results find no slot |
+
+## 5. Tests
+
+- `shelf.rs` unit tests: hash round-trip/wrong password, file round-trip with
+  `iterations` in JSON and no plaintext password, broken-lock sealing, old
+  file without lock, change/remove keeping items.
+- `tests_shelf_lock.rs` (GPUI): sealed start from a stored password; sealed
+  UI (no rows/count/actions, unlock + forgot links only); add/copy refused
+  with the notice; wrong-then-right unlock; late result after Escape unlocks
+  nothing; lock now; change (old rejected after reload); remove; forgot
+  reset keeps disk files; password set before the file arrives keeps items.
+
+## 6. Wrong vs Correct
+
+Wrong: storing the lock state or relying on a single `edited` flag for both
+item and lock changes; applying a threaded verify result without checking the
+dialog is still open; writing the shelf file before the background read lands.
+
+Correct: session-only `locked`, separate `lock_edited`, entity-id-guarded
+results, saves deferred until `finish_loading`.

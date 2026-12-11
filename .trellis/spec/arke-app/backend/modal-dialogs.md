@@ -127,6 +127,10 @@ if hooked {
 
 - **Gated close ⇒ release observer**: any modal that refuses to close while work runs must also
   observe its source entity's release. The two arrive as a pair; review them together.
+- **Threaded results ⇒ slot identity check**: when a dialog's submit starts background work, the
+  answer may land after Esc closed the dialog. Apply it only if the slot still holds the same
+  dialog entity id (see `workspace.rs::on_shelf_lock`, the `shelf_lock` slot, and
+  `shelf-lock.md`); otherwise a cancelled unlock would still fire.
 - **One slot, one batch**: single-flight guards live in the open path (`is_some()` early return)
   and in the dialog's `gate()`; do not add a second queue.
 - **Test hooks** are `#[cfg(test)] pub(crate)` methods on the dialog (e.g. `submit_action`,

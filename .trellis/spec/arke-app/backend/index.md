@@ -15,6 +15,7 @@
 | [Media Hosts & Player Contracts](./media-hosts.md) | Out-of-process media hosts (thumb/video), Shell traits, frame ring, timeouts | Filled |
 | [Image Clipboard Formats](./image-clipboard.md) | GPUI PNG/GIF formats vs Office's required CF_DIB, DIB shape, copying Quick Look pictures | Filled |
 | [Settings JSON & Migrations](./settings-json.md) | Evolving settings.json: `serde(other)` enums, legacy-key migrations in both parse paths | Filled |
+| [Shelf Password Lock](./shelf-lock.md) | Shelf lock contracts: UI-gate scope, startup-sealed session, edited vs lock_edited, deferred saves, threaded-verify late-result guard, sealed gates | Filled |
 | [Everything as the Whole-PC Search Backend](./everything-search.md) | Everything IPC2 client, GlobalSearch state machine/fallback, computer search tab contract | Filled |
 | [Workspace Modals Tied to a Tab](./modal-dialogs.md) | Tab-scoped dialog lifetime, submitting close gate, paste hook | Filled |
 | [File-Op Results & Batch Undo](./file-ops-results.md) | RenameMany phases, failure surfacing, row accounting, split order, undo and search refresh | Filled |

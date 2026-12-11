@@ -556,14 +556,19 @@ impl Workspace {
     /// The Shelf: files dropped on it join the shelf; a click opens the full sidebar with the
     /// shelf's items, which need its width.
     fn rail_shelf(cx: &mut Context<Self>) -> AnyElement {
-        let held = crate::shelf::ShelfStore::global(cx).read(cx).shelf().len();
+        let store = crate::shelf::ShelfStore::global(cx);
+        let (held, locked) = {
+            let store = store.read(cx);
+            (store.shelf().len(), store.locked())
+        };
         rail_button(
             "rail-shelf",
             icon(Icon::Shelf, false),
             &t!("shelf.title"),
             false,
         )
-        .when(held > 0, |d| {
+        // A count of items nobody may see stays hidden.
+        .when(held > 0 && !locked, |d| {
             d.child(
                 div()
                     .absolute()
@@ -582,10 +587,11 @@ impl Workspace {
                     .child(arke_core::format::format_count(held)),
             )
         })
-        .can_drop(|value, _, _| {
-            value
-                .downcast_ref::<DraggedFiles>()
-                .is_none_or(|d| d.shelf.is_none())
+        .can_drop(move |value, _, _| {
+            !locked
+                && value
+                    .downcast_ref::<DraggedFiles>()
+                    .is_none_or(|d| d.shelf.is_none())
         })
         .drag_over::<DraggedFiles>(|s, _, _, _| s.bg(theme::signal_wash()))
         .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(theme::signal_wash()))

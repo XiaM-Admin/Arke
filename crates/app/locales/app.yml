@@ -9341,6 +9341,222 @@ shelf.nothing_to_do:
   es: Los elementos de la bandeja ya están en esta carpeta
   pt-BR: Os itens da prateleira já estão nesta pasta
   ja: シェルフの項目は既にこのフォルダーにあります
+shelf.locked:
+  en: Shelf is locked
+  zh-TW: 暫存架已鎖定
+  zh-CN: 暂存架已锁定
+  de: Ablage ist gesperrt
+  es: La bandeja está bloqueada
+  pt-BR: A prateleira está bloqueada
+  ja: シェルフはロックされています
+shelf.locked_tip:
+  en: "Enter the password to see and use the shelf's items."
+  zh-TW: "輸入密碼即可查看並使用暫存架上的項目。"
+  zh-CN: "输入密码即可查看并使用暂存架上的项目。"
+  de: Geben Sie das Kennwort ein, um die Elemente der Ablage zu sehen und zu verwenden.
+  es: Escriba la contraseña para ver y usar los elementos de la bandeja.
+  pt-BR: Digite a senha para ver e usar os itens da prateleira.
+  ja: パスワードを入力すると、シェルフの項目を表示して使用できます。
+shelf.locked_notice:
+  en: "The shelf is locked: enter its password first."
+  zh-TW: "暫存架已鎖定，請先輸入密碼。"
+  zh-CN: "暂存架已锁定，请先输入密码。"
+  de: "Die Ablage ist gesperrt: Geben Sie zuerst das Kennwort ein."
+  es: "La bandeja está bloqueada: escriba primero su contraseña."
+  pt-BR: "A prateleira está bloqueada: digite a senha primeiro."
+  ja: シェルフはロックされています。先にパスワードを入力してください。
+shelf.lock:
+  en: Lock now
+  zh-TW: 立即鎖定
+  zh-CN: 立即锁定
+  de: Jetzt sperren
+  es: Bloquear ahora
+  pt-BR: Bloquear agora
+  ja: 今すぐロック
+shelf.lock_setup:
+  en: Set password and lock…
+  zh-TW: 設定密碼並鎖定…
+  zh-CN: 设置密码并锁定…
+  de: Kennwort festlegen und sperren…
+  es: Establecer contraseña y bloquear…
+  pt-BR: Definir senha e bloquear…
+  ja: パスワードを設定してロック…
+shelf.unlock:
+  en: Unlock…
+  zh-TW: 解鎖…
+  zh-CN: 解锁…
+  de: Entsperren…
+  es: Desbloquear…
+  pt-BR: Desbloquear…
+  ja: ロック解除…
+shelf.change_password:
+  en: Change password…
+  zh-TW: 變更密碼…
+  zh-CN: 更改密码…
+  de: Kennwort ändern…
+  es: Cambiar contraseña…
+  pt-BR: Alterar senha…
+  ja: パスワードを変更…
+shelf.remove_password:
+  en: Remove password…
+  zh-TW: 移除密碼…
+  zh-CN: 移除密码…
+  de: Kennwort entfernen…
+  es: Quitar contraseña…
+  pt-BR: Remover senha…
+  ja: パスワードを削除…
+shelf.forgot_password:
+  en: Forgot password?
+  zh-TW: 忘記密碼？
+  zh-CN: 忘记密码？
+  de: Kennwort vergessen?
+  es: ¿Olvidó la contraseña?
+  pt-BR: Esqueceu a senha?
+  ja: パスワードをお忘れですか？
+shelf_lock.title_unlock:
+  en: Unlock the shelf
+  zh-TW: 解鎖暫存架
+  zh-CN: 解锁暂存架
+  de: Ablage entsperren
+  es: Desbloquear la bandeja
+  pt-BR: Desbloquear a prateleira
+  ja: シェルフのロックを解除
+shelf_lock.title_set:
+  en: Set a password and lock the shelf
+  zh-TW: 設定密碼並鎖定暫存架
+  zh-CN: 设置密码并锁定暂存架
+  de: Kennwort festlegen und die Ablage sperren
+  es: Establecer una contraseña y bloquear la bandeja
+  pt-BR: Definir uma senha e bloquear a prateleira
+  ja: パスワードを設定してシェルフをロック
+shelf_lock.title_change:
+  en: Change the shelf's password
+  zh-TW: 變更暫存架的密碼
+  zh-CN: 更改暂存架的密码
+  de: Kennwort der Ablage ändern
+  es: Cambiar la contraseña de la bandeja
+  pt-BR: Alterar a senha da prateleira
+  ja: シェルフのパスワードを変更
+shelf_lock.title_remove:
+  en: Remove the shelf's password
+  zh-TW: 移除暫存架的密碼
+  zh-CN: 移除暂存架的密码
+  de: Kennwort der Ablage entfernen
+  es: Quitar la contraseña de la bandeja
+  pt-BR: Remover a senha da prateleira
+  ja: シェルフのパスワードを削除
+shelf_lock.title_reset:
+  en: Forgot the password?
+  zh-TW: 忘記密碼？
+  zh-CN: 忘记密码？
+  de: Kennwort vergessen?
+  es: ¿Olvidó la contraseña?
+  pt-BR: Esqueceu a senha?
+  ja: パスワードをお忘れですか？
+shelf_lock.intro_unlock:
+  en: "Enter the shelf's password to show its items."
+  zh-TW: "輸入暫存架的密碼以顯示項目。"
+  zh-CN: "输入暂存架的密码以显示项目。"
+  de: Geben Sie das Kennwort der Ablage ein, um ihre Elemente anzuzeigen.
+  es: Escriba la contraseña de la bandeja para mostrar sus elementos.
+  pt-BR: Digite a senha da prateleira para mostrar seus itens.
+  ja: シェルフのパスワードを入力すると項目が表示されます。
+shelf_lock.intro_set:
+  en: "The shelf stays locked, in every window, until this password is entered. The password only hides the items in Arke: their paths stay readable in shelf.json."
+  zh-TW: "在所有視窗中，暫存架會保持鎖定，直到輸入這個密碼。密碼只會在 Arke 中隱藏項目：檔案路徑仍可在 shelf.json 中讀取。"
+  zh-CN: "在所有窗口中，暂存架会保持锁定，直到输入此密码。密码只会在 Arke 中隐藏项目：其路径仍可在 shelf.json 中读取。"
+  de: "Die Ablage bleibt in jedem Fenster gesperrt, bis dieses Kennwort eingegeben wird. Das Kennwort verbirgt die Elemente nur in Arke: ihre Pfade bleiben in shelf.json lesbar."
+  es: "La bandeja permanece bloqueada, en todas las ventanas, hasta que se escriba esta contraseña. La contraseña solo oculta los elementos en Arke: sus rutas siguen siendo legibles en shelf.json."
+  pt-BR: "A prateleira fica bloqueada, em todas as janelas, até que esta senha seja digitada. A senha apenas oculta os itens no Arke: os caminhos continuam legíveis em shelf.json."
+  ja: "このパスワードを入力するまで、すべてのウィンドウでシェルフはロックされたままです。パスワードは Arke 上で項目を隠すだけで、パスは shelf.json にそのまま残ります。"
+shelf_lock.intro_change:
+  en: "The shelf stays open here; Arke asks for the new password the next time it starts."
+  zh-TW: "暫存架在此保持開啟；下次啟動 Arke 時會要求輸入新密碼。"
+  zh-CN: "暂存架在此保持打开；下次启动 Arke 时会要求输入新密码。"
+  de: "Die Ablage bleibt hier offen; beim nächsten Start fragt Arke nach dem neuen Kennwort."
+  es: "La bandeja sigue abierta aquí; Arke pedirá la nueva contraseña la próxima vez que se inicie."
+  pt-BR: "A prateleira continua aberta aqui; o Arke pedirá a nova senha na próxima vez que iniciar."
+  ja: "ここではシェルフは開いたままです。次回 Arke の起動時に新しいパスワードを求めます。"
+shelf_lock.confirm_label:
+  en: Confirm password
+  zh-TW: 確認密碼
+  zh-CN: 确认密码
+  de: Kennwort bestätigen
+  es: Confirmar contraseña
+  pt-BR: Confirmar senha
+  ja: パスワードの確認
+shelf_lock.mismatch:
+  en: "The passwords don't match"
+  zh-TW: "兩次輸入的密碼不同"
+  zh-CN: "两次输入的密码不同"
+  de: Die Kennwörter stimmen nicht überein
+  es: Las contraseñas no coinciden
+  pt-BR: As senhas não coincidem
+  ja: パスワードが一致しません
+shelf_lock.wrong:
+  en: "Incorrect password"
+  zh-TW: "密碼不正確"
+  zh-CN: "密码不正确"
+  de: Falsches Kennwort
+  es: Contraseña incorrecta
+  pt-BR: Senha incorreta
+  ja: パスワードが正しくありません
+shelf_lock.remove_body:
+  en: "Everyone who opens Arke will see the shelf's items again. The items and the files they point to stay."
+  zh-TW: "開啟 Arke 的每個人都會再次看到暫存架上的項目。項目及其指向的檔案都會保留。"
+  zh-CN: "打开 Arke 的每个人都会再次看到暂存架上的项目。项目及其指向的文件都会保留。"
+  de: "Jeder, der Arke öffnet, sieht die Elemente der Ablage wieder. Die Elemente und die Dateien, auf die sie zeigen, bleiben."
+  es: "Cualquiera que abra Arke volverá a ver los elementos de la bandeja. Los elementos y los archivos a los que apuntan se conservan."
+  pt-BR: "Qualquer pessoa que abrir o Arke verá os itens da prateleira novamente. Os itens e os arquivos para os quais apontam permanecem."
+  ja: "Arke を開いた人は誰でもシェルフの項目を再び見られるようになります。項目とその対象ファイルはそのまま残ります。"
+shelf_lock.reset_body:
+  en: "The shelf's items and the password are removed. The files and folders they point to are not touched."
+  zh-TW: "暫存架上的項目與密碼都會移除。它們指向的檔案與資料夾不受影響。"
+  zh-CN: "暂存架上的项目与密码都会被移除。它们指向的文件和文件夹不受影响。"
+  de: "Die Elemente der Ablage und das Kennwort werden entfernt. Die Dateien und Ordner, auf die sie zeigen, bleiben unberührt."
+  es: "Se quitan los elementos de la bandeja y la contraseña. Los archivos y carpetas a los que apuntan no se tocan."
+  pt-BR: "Os itens da prateleira e a senha são removidos. Os arquivos e pastas para os quais apontam não são tocados."
+  ja: "シェルフの項目とパスワードが削除されます。それらが指すファイルやフォルダーは変更されません。"
+shelf_lock.unlock_ok:
+  en: Unlock
+  zh-TW: 解鎖
+  zh-CN: 解锁
+  de: Entsperren
+  es: Desbloquear
+  pt-BR: Desbloquear
+  ja: ロック解除
+shelf_lock.set_ok:
+  en: Set and lock
+  zh-TW: 設定並鎖定
+  zh-CN: 设置并锁定
+  de: Festlegen und sperren
+  es: Establecer y bloquear
+  pt-BR: Definir e bloquear
+  ja: 設定してロック
+shelf_lock.change_ok:
+  en: Change
+  zh-TW: 變更
+  zh-CN: 更改
+  de: Ändern
+  es: Cambiar
+  pt-BR: Alterar
+  ja: 変更
+shelf_lock.remove_ok:
+  en: Remove
+  zh-TW: 移除
+  zh-CN: 移除
+  de: Entfernen
+  es: Quitar
+  pt-BR: Remover
+  ja: 削除
+shelf_lock.reset_ok:
+  en: Remove all and unlock
+  zh-TW: 全部移除並解鎖
+  zh-CN: 全部移除并解锁
+  de: Alles entfernen und entsperren
+  es: Quitar todo y desbloquear
+  pt-BR: Remover tudo e desbloquear
+  ja: すべて削除してロック解除
 
 # ─── Screen reader names (read out, never shown)
 a11y.sidebar:

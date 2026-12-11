@@ -471,6 +471,26 @@ impl Workspace {
         }
     }
 
+    /// Chooses row `ix` of the shelf's menu, without drawing it: the row the shelf row's right
+    /// click would show.
+    #[cfg(test)]
+    pub(crate) fn pick_shelf_row_for_test(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, action)) = self.shelf_menu(cx).into_iter().nth(ix) {
+            self.run_shelf_action(&action, window, cx);
+        }
+    }
+
+    /// Shows or hides the shelf's items in the sidebar.
+    #[cfg(test)]
+    pub(crate) fn toggle_shelf_for_test(&mut self, cx: &mut Context<Self>) {
+        self.toggle_shelf(cx);
+    }
+
     fn pane_can(view: &gpui::Entity<crate::explorer::Explorer>, back: bool, cx: &App) -> bool {
         view.read(cx).can_go(back)
     }

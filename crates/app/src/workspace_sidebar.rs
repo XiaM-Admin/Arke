@@ -143,6 +143,18 @@ pub(super) enum SidebarAction {
     ShelfRemove(PathBuf),
     /// Go to a shelf item's folder and select it.
     ShelfReveal(PathBuf),
+    /// Enter the shelf's password to show its items again.
+    ShelfUnlock,
+    /// Seal the shelf again until the password is entered (it stays saved).
+    ShelfLock,
+    /// The first password, entered twice; the shelf locks at once.
+    ShelfSetPassword,
+    /// A new password in place of the saved one.
+    ShelfChangePassword,
+    /// Remove the password (confirmed).
+    ShelfRemovePassword,
+    /// Forgot the password: clear the items and the password (confirmed).
+    ShelfResetPassword,
     /// A file (a recent file on Home): open it, go to it in its folder, copy its path, show its
     /// properties.
     OpenFile(PathBuf),
@@ -207,8 +219,11 @@ const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
         | A::ForgetRemote(_)
         | A::ShelfRemove(_)
         | A::ShelfClear
+        | A::ShelfRemovePassword
+        | A::ShelfResetPassword
         | A::CloseTab(_)
         | A::CloseSide(_) => Icon::Close,
+        A::ShelfUnlock | A::ShelfLock | A::ShelfSetPassword | A::ShelfChangePassword => Icon::Lock,
         A::DuplicateTab(_) => Icon::TabNew,
         A::CompareTabFiles(_) => Icon::Compare,
         A::ReopenClosedTab => Icon::Restore,
@@ -302,12 +317,18 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         A::OpenSettings => 8,
         A::ShelfToHere { .. } => 9,
         A::ShelfClear | A::ShelfRemove(_) => 10,
-        A::HistoryJump { .. } | A::TimelineStep { .. } => 11,
-        A::SetSidebarPeek(_) => 12,
-        A::ShowSection(..) => 13,
-        A::ToggleFollow(_) => 14,
+        A::ShelfUnlock
+        | A::ShelfLock
+        | A::ShelfSetPassword
+        | A::ShelfChangePassword
+        | A::ShelfRemovePassword
+        | A::ShelfResetPassword => 11,
+        A::HistoryJump { .. } | A::TimelineStep { .. } => 12,
+        A::SetSidebarPeek(_) => 13,
+        A::ShowSection(..) => 14,
+        A::ToggleFollow(_) => 15,
         // A heading's own Hide, kept apart from the sections list under it (#465).
-        A::HideSection(_) => 15,
+        A::HideSection(_) => 16,
     }
 }
 
@@ -3882,7 +3903,13 @@ impl Workspace {
             SidebarAction::ShelfToHere { .. }
             | SidebarAction::ShelfClear
             | SidebarAction::ShelfRemove(_)
-            | SidebarAction::ShelfReveal(_) => self.run_shelf_action(&action, window, cx),
+            | SidebarAction::ShelfReveal(_)
+            | SidebarAction::ShelfUnlock
+            | SidebarAction::ShelfLock
+            | SidebarAction::ShelfSetPassword
+            | SidebarAction::ShelfChangePassword
+            | SidebarAction::ShelfRemovePassword
+            | SidebarAction::ShelfResetPassword => self.run_shelf_action(&action, window, cx),
             SidebarAction::OpenRecycleInNewTab => self.open_recycle(true, window, cx),
             SidebarAction::SetRecyclePinned(pinned) => {
                 Self::set_recycle_pinned(pinned, cx);

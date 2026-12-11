@@ -7,6 +7,9 @@
 //! - Items moved out of the shelf leave it once the move is done; copies stay.
 //! - Kept across restarts in `%APPDATA%\Arke\shelf.json`, read and written on background threads
 //!   only (like the folder views; see `folder_views.rs` for why it isn't in `settings.json`).
+//! - The shelf can hold a password (a salted, iterated SHA-256 hash in the same file). With one,
+//!   the items are sealed in every window until it is entered, and every start begins sealed. This
+//!   is a UI gate, not encryption: the item paths stay plaintext in the file.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -14,8 +17,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arke_core::Fs;
+use base64::Engine as _;
 use gpui::{App, AppContext, Context, Entity, Global, Task};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use crate::folder_views::folder_key;
 
@@ -23,8 +28,16 @@ use crate::folder_views::folder_key;
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 /// Most items kept; adding past this drops the oldest.
 pub(crate) const MAX_ITEMS: usize = 2000;
-/// Written into the file so a later format can tell old files apart.
-const FILE_VERSION: u32 = 1;
+/// Written into the file so a later format can tell old files apart. 2 added the optional `lock`.
+const FILE_VERSION: u32 = 2;
+/// Bytes in a password's salt.
+const SALT_LEN: usize = 16;
+/// Rounds of SHA-256 behind a new password. Kept in the file with the hash, so a saved password
+/// keeps the count it was made with; tests use fewer rounds to stay quick.
+#[cfg(not(test))]
+const ITERATIONS: u32 = 100_000;
+#[cfg(test)]
+const ITERATIONS: u32 = 1_000;
 
 /// One item on the shelf.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +147,69 @@ impl Shelf {
     }
 }
 
+/// The shelf's password: the salt it was hashed with, the hash, and the iterations used. Saved in
+/// the file next to the items; the password itself is never kept anywhere.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LockConfig {
+    /// Base64 of the salt bytes.
+    salt: String,
+    /// Base64 of the hash bytes.
+    hash: String,
+    /// Rounds of SHA-256 the hash took; stored so a saved password keeps its own count.
+    iterations: u32,
+}
+
+fn to_base64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn from_base64(text: &str) -> Option<Vec<u8>> {
+    base64::engine::general_purpose::STANDARD.decode(text).ok()
+}
+
+/// SHA-256 applied `iterations` times over the salt and then the password.
+fn hash_password(salt: &[u8], password: &str, iterations: u32) -> Vec<u8> {
+    let mut digest = Sha256::new();
+    digest.update(salt);
+    digest.update(password.as_bytes());
+    let mut hash = digest.finalize().to_vec();
+    for _ in 1..iterations.max(1) {
+        hash = Sha256::digest(&hash).to_vec();
+    }
+    hash
+}
+
+/// A new password's config: fresh salt bytes, the hash, and the iterations used. Falls back to a
+/// time-seeded salt if the system's random source refuses (Windows' never does); the shelf is a
+/// UI gate over a plaintext file, so a weaker salt beats a panic.
+pub(crate) fn make_lock_config(password: &str) -> LockConfig {
+    let mut salt = [0; SALT_LEN];
+    if getrandom::fill(&mut salt).is_err() {
+        let seed = format!("{:?}{}", std::time::SystemTime::now(), std::process::id());
+        salt.copy_from_slice(&Sha256::digest(seed.as_bytes())[..SALT_LEN]);
+    }
+    LockConfig {
+        salt: to_base64(&salt),
+        hash: to_base64(&hash_password(&salt, password, ITERATIONS)),
+        iterations: ITERATIONS,
+    }
+}
+
+/// Whether `password` is the one `config` was made from. The two hashes are compared without
+/// stopping at the first differing byte.
+pub(crate) fn verify_lock(config: &LockConfig, password: &str) -> bool {
+    let (Some(salt), Some(known)) = (from_base64(&config.salt), from_base64(&config.hash)) else {
+        return false;
+    };
+    let hash = hash_password(&salt, password, config.iterations);
+    hash.len() == known.len()
+        && hash
+            .iter()
+            .zip(&known)
+            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
+            == 0
+}
+
 /// Errors reading or writing the shelf file. Logged, never shown.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ShelfError {
@@ -174,10 +250,21 @@ struct StoredFile {
     version: u32,
     #[serde(default)]
     items: Vec<ShelfItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lock: Option<LockConfig>,
 }
 
-/// Parses the file; unreadable items (a mangled hand edit) are skipped one by one.
-fn parse(bytes: &[u8], path: &Path) -> Result<Shelf, ShelfError> {
+/// What a shelf file holds: the items and, if one was set, the password.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Loaded {
+    pub(crate) shelf: Shelf,
+    pub(crate) lock: Option<LockConfig>,
+}
+
+/// Parses the file; unreadable items (a mangled hand edit) are skipped one by one. A `lock` that
+/// cannot be read keeps the shelf sealed with a password nothing matches, rather than opening it:
+/// a broken entry is not the same as none.
+fn parse(bytes: &[u8], path: &Path) -> Result<Loaded, ShelfError> {
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|source| ShelfError::Parse {
@@ -194,14 +281,24 @@ fn parse(bytes: &[u8], path: &Path) -> Result<Shelf, ShelfError> {
         });
     let mut shelf = Shelf::default();
     shelf.add(items.into_iter().map(|i| (i.path, i.is_dir)));
-    Ok(shelf)
+    let lock = value
+        .get("lock")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            serde_json::from_value(value.clone()).unwrap_or(LockConfig {
+                salt: String::new(),
+                hash: String::new(),
+                iterations: 1,
+            })
+        });
+    Ok(Loaded { shelf, lock })
 }
 
 /// Reads the file; a missing file is an empty shelf.
-pub(crate) fn load(path: &Path) -> Result<Shelf, ShelfError> {
+pub(crate) fn load(path: &Path) -> Result<Loaded, ShelfError> {
     match std::fs::read(path) {
         Ok(bytes) => parse(&bytes, path),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Shelf::default()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Loaded::default()),
         Err(source) => Err(ShelfError::Read {
             path: path.to_path_buf(),
             source,
@@ -210,7 +307,7 @@ pub(crate) fn load(path: &Path) -> Result<Shelf, ShelfError> {
 }
 
 /// Writes through a temporary file and a rename.
-fn save(path: &Path, items: Vec<ShelfItem>) -> Result<(), ShelfError> {
+fn save(path: &Path, items: Vec<ShelfItem>, lock: Option<LockConfig>) -> Result<(), ShelfError> {
     let write_err = |source| ShelfError::Write {
         path: path.to_path_buf(),
         source,
@@ -221,6 +318,7 @@ fn save(path: &Path, items: Vec<ShelfItem>) -> Result<(), ShelfError> {
     let file = StoredFile {
         version: FILE_VERSION,
         items,
+        lock,
     };
     let json = serde_json::to_vec_pretty(&file).map_err(ShelfError::Encode)?;
     let tmp = path.with_extension("json.tmp");
@@ -235,14 +333,22 @@ pub(crate) fn default_path() -> Option<PathBuf> {
 /// The app-wide shelf, shared by every window and tab.
 pub(crate) struct ShelfStore {
     shelf: Shelf,
+    /// The password, if one is set. Saved with the items.
+    lock: Option<LockConfig>,
+    /// The items are hidden until the password is entered. Session only, never saved: a password
+    /// means every start begins sealed.
+    locked: bool,
     path: Option<PathBuf>,
     /// The file has been read
     loaded: bool,
     /// Cleared or removed before the file arrived: those changes win over the file
     edited: bool,
+    /// The password was set or removed before the file arrived: that wins over the file's, while
+    /// the file's items still load.
+    lock_edited: bool,
     /// Keys of items being moved out; they leave once gone from their old place
     moving: HashSet<String>,
-    writer: Option<flume::Sender<Vec<ShelfItem>>>,
+    writer: Option<flume::Sender<(Vec<ShelfItem>, Option<LockConfig>)>>,
     save_task: Option<Task<()>>,
     check_task: Option<Task<()>>,
 }
@@ -257,9 +363,12 @@ impl ShelfStore {
     pub(crate) fn init(path: Option<PathBuf>, cx: &mut App) -> Entity<Self> {
         let store = cx.new(|_| Self {
             shelf: Shelf::default(),
+            lock: None,
+            locked: false,
             path: path.clone(),
             loaded: path.is_none(),
             edited: false,
+            lock_edited: false,
             moving: HashSet::new(),
             writer: None,
             save_task: None,
@@ -269,18 +378,18 @@ impl ShelfStore {
         let Some(path) = path else {
             return store;
         };
-        let (tx, rx) = flume::bounded::<Shelf>(1);
+        let (tx, rx) = flume::bounded::<Loaded>(1);
         crate::explorer::spawn_thread("shelf-load", move || {
-            let shelf = load(&path).unwrap_or_else(|err| {
+            let loaded = load(&path).unwrap_or_else(|err| {
                 log::warn!("{err}");
-                Shelf::default()
+                Loaded::default()
             });
-            let _ = tx.send(shelf);
+            let _ = tx.send(loaded);
         });
         let weak = store.downgrade();
         cx.spawn(async move |cx| {
-            let shelf = rx.recv_async().await.unwrap_or_default();
-            let _ = weak.update(cx, |store, cx| store.finish_loading(shelf, cx));
+            let loaded = rx.recv_async().await.unwrap_or_default();
+            let _ = weak.update(cx, |store, cx| store.finish_loading(loaded, cx));
         })
         .detach();
         store
@@ -300,13 +409,25 @@ impl ShelfStore {
     }
 
     /// Items added before the file arrived go after the loaded ones; a clear or removal in the
-    /// meantime drops the file's items.
-    fn finish_loading(&mut self, mut loaded: Shelf, cx: &mut Context<Self>) {
+    /// meantime drops the file's items. A password set or removed in the meantime wins over the
+    /// file's; a password in the file seals the session from the start.
+    fn finish_loading(&mut self, mut loaded: Loaded, cx: &mut Context<Self>) {
         if !self.edited {
-            loaded.add(self.shelf.items.drain(..).map(|i| (i.path, i.is_dir)));
-            self.shelf = loaded;
+            loaded
+                .shelf
+                .add(self.shelf.items.drain(..).map(|i| (i.path, i.is_dir)));
+            self.shelf = loaded.shelf;
         }
+        if !self.lock_edited {
+            self.lock = loaded.lock;
+        }
+        self.locked = self.lock.is_some();
         self.loaded = true;
+        // Changes made while the file was being read win over it: write them now, so a save
+        // started before the read landed never leaves half a shelf on disk.
+        if self.edited || self.lock_edited {
+            self.schedule_save(cx);
+        }
         cx.notify();
     }
 
@@ -314,12 +435,76 @@ impl ShelfStore {
         &self.shelf
     }
 
-    /// Adds items; returns how many were new.
+    /// Whether the items are sealed behind the password.
+    pub(crate) const fn locked(&self) -> bool {
+        self.locked
+    }
+
+    /// The password's config, to check an entry against.
+    pub(crate) const fn lock_config(&self) -> Option<&LockConfig> {
+        self.lock.as_ref()
+    }
+
+    /// Sets (or replaces) the password. `lock_now` seals the session at once ("set password" and
+    /// "lock now"); changing it leaves the session as it is.
+    pub(crate) fn set_lock(&mut self, config: LockConfig, lock_now: bool, cx: &mut Context<Self>) {
+        self.lock = Some(config);
+        if lock_now {
+            self.locked = true;
+        }
+        self.lock_edited = true;
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    /// Forgets the password; the items stay, and the next start is unlocked.
+    pub(crate) fn remove_lock(&mut self, cx: &mut Context<Self>) {
+        if self.lock.take().is_none() {
+            return;
+        }
+        self.locked = false;
+        self.lock_edited = true;
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    /// Seals the session until the password is entered again (it stays saved).
+    pub(crate) fn lock(&mut self, cx: &mut Context<Self>) {
+        if self.lock.is_some() && !self.locked {
+            self.locked = true;
+            cx.notify();
+        }
+    }
+
+    /// The password was right: shows the items in every window, for this session only.
+    pub(crate) fn unlock(&mut self, cx: &mut Context<Self>) {
+        if self.locked {
+            self.locked = false;
+            cx.notify();
+        }
+    }
+
+    /// Forgot password: the items and the password go, the files they point to stay. Saved at
+    /// once, so a restart finds an empty shelf.
+    pub(crate) fn reset(&mut self, cx: &mut Context<Self>) {
+        self.lock = None;
+        self.locked = false;
+        self.lock_edited = true;
+        self.shelf.clear();
+        self.edited = true;
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    /// Adds items; returns how many were new. Sealed while locked.
     pub(crate) fn add(
         &mut self,
         paths: impl IntoIterator<Item = (PathBuf, bool)>,
         cx: &mut Context<Self>,
     ) -> usize {
+        if self.locked {
+            return 0;
+        }
         let added = self.shelf.add(paths);
         if added > 0 {
             self.schedule_save(cx);
@@ -329,6 +514,9 @@ impl ShelfStore {
     }
 
     pub(crate) fn remove(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.locked {
+            return;
+        }
         if self.shelf.remove(path) {
             self.edited = true;
             self.schedule_save(cx);
@@ -337,6 +525,9 @@ impl ShelfStore {
     }
 
     pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.locked {
+            return;
+        }
         if !self.shelf.is_empty() {
             self.shelf.clear();
             self.edited = true;
@@ -400,7 +591,9 @@ impl ShelfStore {
     }
 
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
-        if self.path.is_none() {
+        // Before the file is read, writing would replace it with whatever is in memory and lose
+        // the items it holds; `finish_loading` saves instead once the merge has happened.
+        if self.path.is_none() || !self.loaded {
             return;
         }
         self.save_task = Some(cx.spawn(async move |this, cx| {
@@ -413,24 +606,45 @@ impl ShelfStore {
         let Some(path) = self.path.clone() else {
             return;
         };
-        let items = self.shelf.items.clone();
+        // The items and the password go together: one payload, so a save never pairs the new
+        // password with the old items (or the other way round).
+        let payload = (self.shelf.items.clone(), self.lock.clone());
         let writer = self.writer.get_or_insert_with(|| {
-            let (tx, rx) = flume::unbounded::<Vec<ShelfItem>>();
+            let (tx, rx) = flume::unbounded::<(Vec<ShelfItem>, Option<LockConfig>)>();
             crate::explorer::spawn_thread("shelf-save", move || {
-                while let Ok(mut items) = rx.recv() {
+                while let Ok(mut payload) = rx.recv() {
                     while let Ok(newer) = rx.try_recv() {
-                        items = newer;
+                        payload = newer;
                     }
-                    if let Err(err) = save(&path, items) {
+                    if let Err(err) = save(&path, payload.0, payload.1) {
                         log::warn!("{err}");
                     }
                 }
             });
             tx
         });
-        if writer.send(items).is_err() {
+        if writer.send(payload).is_err() {
             self.writer = None;
         }
+    }
+
+    /// Starts a session from a file's bytes, as [`ShelfStore::init`] does once the background
+    /// read lands (the tests' locked start; the real file is read off the UI thread).
+    #[cfg(test)]
+    pub(crate) fn load_for_test(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        let loaded = parse(bytes, Path::new("shelf.json")).unwrap_or_default();
+        self.finish_loading(loaded, cx);
+    }
+
+    /// The items and the password as the file writes them, for a test that starts over from them.
+    #[cfg(test)]
+    pub(crate) fn bytes_for_test(&self) -> Vec<u8> {
+        let file = StoredFile {
+            version: FILE_VERSION,
+            items: self.shelf.items.clone(),
+            lock: self.lock.clone(),
+        };
+        serde_json::to_vec(&file).unwrap()
     }
 }
 
@@ -521,16 +735,78 @@ mod tests {
         let file = dir.join("shelf.json");
         let mut shelf = Shelf::default();
         shelf.add([(p(r"C:\a b\c.txt"), false), (p(r"\\nas\share\d"), true)]);
-        save(&file, shelf.items().to_vec()).unwrap();
-        assert_eq!(load(&file).unwrap(), shelf);
+        save(&file, shelf.items().to_vec(), None).unwrap();
+        assert_eq!(load(&file).unwrap().shelf, shelf);
         std::fs::write(
             &file,
             br#"{"version":1,"items":[{"path":"C:\\ok"},{"nope":1},{"path":"C:\\ok"}]}"#,
         )
         .unwrap();
         let loaded = load(&file).unwrap();
-        assert_eq!(loaded.len(), 1, "bad and repeated items are skipped");
-        assert!(!loaded.items()[0].is_dir);
-        assert!(load(&dir.join("absent.json")).unwrap().is_empty());
+        assert_eq!(loaded.shelf.len(), 1, "bad and repeated items are skipped");
+        assert!(!loaded.shelf.items()[0].is_dir);
+        assert!(loaded.lock.is_none(), "an old file has no password");
+        assert!(load(&dir.join("absent.json")).unwrap().shelf.is_empty());
+    }
+
+    #[test]
+    fn a_password_only_matches_itself() {
+        let config = make_lock_config("s3cret");
+        assert!(verify_lock(&config, "s3cret"));
+        assert!(!verify_lock(&config, "S3cret"));
+        assert!(!verify_lock(&config, "s3cret "));
+        assert!(!verify_lock(&config, ""));
+        // A fresh salt every time: the same password doesn't hash the same twice.
+        let again = make_lock_config("s3cret");
+        assert_ne!(again.salt, config.salt);
+        assert_ne!(again.hash, config.hash);
+        assert_eq!(again.iterations, config.iterations);
+    }
+
+    #[test]
+    fn a_broken_lock_keeps_the_shelf_sealed() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let file = tmp_dir.path().join("shelf.json");
+        std::fs::write(&file, br#"{"version":2,"items":[],"lock":{"salt":1}}"#).unwrap();
+        let loaded = load(&file).unwrap();
+        let config = loaded.lock.as_ref().expect("a lock key still locks");
+        assert!(!verify_lock(config, ""));
+        assert!(!verify_lock(config, "anything"));
+    }
+
+    #[test]
+    fn the_file_never_holds_the_password() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let file = tmp_dir.path().join("shelf.json");
+        let config = make_lock_config("hunter2");
+        save(&file, Vec::new(), Some(config.clone())).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("hunter2"));
+        assert!(text.contains("\"lock\""));
+        assert!(text.contains("\"salt\""));
+        assert!(text.contains("\"iterations\""));
+        assert_eq!(load(&file).unwrap().lock, Some(config));
+    }
+
+    #[test]
+    fn a_new_password_replaces_the_old_one_and_removing_it_keeps_the_items() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let file = tmp_dir.path().join("shelf.json");
+        let item = ShelfItem {
+            path: p(r"C:\kept.txt"),
+            is_dir: false,
+            missing: false,
+        };
+        save(&file, vec![item.clone()], Some(make_lock_config("old"))).unwrap();
+        save(&file, vec![item.clone()], Some(make_lock_config("new"))).unwrap();
+        let config = load(&file).unwrap().lock.expect("a password is saved");
+        assert!(verify_lock(&config, "new"));
+        assert!(!verify_lock(&config, "old"), "the old one stops working");
+
+        // Removed: the next start has no lock and still has the items.
+        save(&file, vec![item], None).unwrap();
+        let loaded = load(&file).unwrap();
+        assert!(loaded.lock.is_none());
+        assert_eq!(loaded.shelf.len(), 1);
     }
 }

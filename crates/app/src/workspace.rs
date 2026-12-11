@@ -149,6 +149,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     welcome::bind_keys(cx);
     crate::net_dialog::bind_keys(cx);
     crate::archive_password::bind_keys(cx);
+    crate::shelf_lock::bind_keys(cx);
     tabcompare::bind_keys(cx);
     crate::recycle_bin::bind_keys(cx);
     crate::home::bind_keys(cx);
@@ -467,6 +468,8 @@ pub(crate) struct Workspace {
     /// Further archives asking for their password while that dialog is open (several extracted
     /// at once, #407): asked one after another.
     archive_password_waiting: Vec<(Entity<Explorer>, crate::archive_password::PasswordAsk)>,
+    /// The shelf's password dialog (unlock, set, change, remove, reset), and its events.
+    shelf_lock: Option<(Entity<crate::shelf_lock::ShelfLockDialog>, Subscription)>,
     /// Saved workspaces panel.
     workspaces: Option<(Entity<saved::WorkspacesPanel>, Subscription)>,
     /// Tab file comparison: target tab picker modal.
@@ -654,6 +657,121 @@ impl Workspace {
         self.archive_password
             .as_ref()
             .map(|slot| slot.dialog.clone())
+    }
+
+    /// Opens the shelf's password dialog in `mode`. One dialog at a time: the shelf's actions that
+    /// open it wait for the open one to close.
+    pub(super) fn open_shelf_lock(
+        &mut self,
+        mode: crate::shelf_lock::ShelfLockMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shelf_lock.is_some() {
+            return;
+        }
+        let dialog = cx.new(|cx| crate::shelf_lock::ShelfLockDialog::new(mode, window, cx));
+        let events = cx.subscribe_in(&dialog, window, Self::on_shelf_lock);
+        self.shelf_lock = Some((dialog, events));
+        cx.notify();
+    }
+
+    /// What the shelf's password dialog asks for. Hashing and checking run off the UI thread; a
+    /// result that lands after the dialog was cancelled belongs to nothing and is dropped.
+    fn on_shelf_lock(
+        &mut self,
+        dialog: &Entity<crate::shelf_lock::ShelfLockDialog>,
+        event: &crate::shelf_lock::ShelfLockEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::shelf_lock::ShelfLockEvent;
+        let store = crate::shelf::ShelfStore::global(cx);
+        let dialog_id = dialog.entity_id();
+        match event {
+            ShelfLockEvent::Closed => self.close_shelf_lock(window, cx),
+            ShelfLockEvent::Unlock(password) => {
+                let Some(config) = store.read(cx).lock_config().cloned() else {
+                    // The password went away while the dialog was open: nothing to check against.
+                    self.close_shelf_lock(window, cx);
+                    return;
+                };
+                let password = password.clone();
+                dialog.update(cx, |dialog, cx| dialog.set_busy(true, cx));
+                let (tx, rx) = flume::bounded(1);
+                crate::explorer::spawn_thread("shelf-unlock", move || {
+                    let _ = tx.send(crate::shelf::verify_lock(&config, &password));
+                });
+                cx.spawn(async move |this, cx| {
+                    let Ok(right) = rx.recv_async().await else {
+                        return;
+                    };
+                    let _ = this.update(cx, |this, cx| {
+                        let Some(open) = this.shelf_lock.as_ref().map(|(dialog, _)| dialog.clone())
+                        else {
+                            return;
+                        };
+                        if open.entity_id() != dialog_id {
+                            return;
+                        }
+                        if right {
+                            store.update(cx, crate::shelf::ShelfStore::unlock);
+                            open.update(cx, crate::shelf_lock::ShelfLockDialog::finish);
+                        } else {
+                            open.update(cx, |dialog, cx| dialog.set_wrong(true, cx));
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            ShelfLockEvent::Set(password) | ShelfLockEvent::Change(password) => {
+                let lock_now = matches!(event, ShelfLockEvent::Set(_));
+                let password = password.clone();
+                let (tx, rx) = flume::bounded(1);
+                crate::explorer::spawn_thread("shelf-lock", move || {
+                    let _ = tx.send(crate::shelf::make_lock_config(&password));
+                });
+                cx.spawn(async move |this, cx| {
+                    let Ok(config) = rx.recv_async().await else {
+                        return;
+                    };
+                    let _ = this.update(cx, |this, cx| {
+                        let Some(open) = this.shelf_lock.as_ref().map(|(dialog, _)| dialog.clone())
+                        else {
+                            return;
+                        };
+                        if open.entity_id() != dialog_id {
+                            return;
+                        }
+                        store.update(cx, |store, cx| store.set_lock(config, lock_now, cx));
+                        open.update(cx, crate::shelf_lock::ShelfLockDialog::finish);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            ShelfLockEvent::Remove => {
+                store.update(cx, crate::shelf::ShelfStore::remove_lock);
+                self.close_shelf_lock(window, cx);
+            }
+            ShelfLockEvent::Reset => {
+                store.update(cx, crate::shelf::ShelfStore::reset);
+                self.close_shelf_lock(window, cx);
+            }
+        }
+    }
+
+    /// Takes the shelf's password dialog down and gives the keys back to the active pane.
+    fn close_shelf_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shelf_lock = None;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shelf_lock_for_test(&self) -> Option<Entity<crate::shelf_lock::ShelfLockDialog>> {
+        self.shelf_lock.as_ref().map(|(dialog, _)| dialog.clone())
     }
 
     #[cfg(test)]
@@ -958,6 +1076,7 @@ impl Workspace {
             net_dialog: None,
             archive_password: None,
             archive_password_waiting: Vec::new(),
+            shelf_lock: None,
             workspaces: None,
             tab_compare_picker: None,
             tab_compare_result: None,
@@ -3746,6 +3865,7 @@ impl Render for Workspace {
                     .as_ref()
                     .map(|slot| slot.dialog.clone()),
             )
+            .children(self.shelf_lock.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.workspaces.as_ref().map(|(panel, _)| panel.clone()))
             .children(
                 self.tab_compare_picker

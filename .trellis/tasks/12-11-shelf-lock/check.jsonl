@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/arke-app/backend/modal-dialogs.md", "reason": "核对单槽位、迟到结果丢弃、焦点恢复"}
+{"file": ".trellis/spec/arke-app/backend/key-bindings.md", "reason": "核对 Esc 仅在对话框上下文生效"}
+{"file": ".trellis/spec/arke-app/backend/error-handling.md", "reason": "核对错误呈现与本地化文本"}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "测试隔离与全量基线对比规则"}
+{"file": ".trellis/spec/arke-app/backend/directory-structure.md", "reason": "模块放置与 //! 文档约定核对"}
