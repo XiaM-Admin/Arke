@@ -7722,6 +7722,50 @@ impl Explorer {
         Some(notices.into_any_element())
     }
 
+    /// The box the video's picture may take: the stage, or in a portrait card the strip above
+    /// the controls.
+    fn video_picture_area(&self, portrait: bool) -> gpui::Size<Pixels> {
+        let mut area = self.look_area();
+        if portrait {
+            area.height = (area.height - video_bar_room()).max(px(1.));
+        }
+        area
+    }
+
+    /// The picture fitted whole inside `area`, else the waiting placeholder. GPUI's img sizes
+    /// itself by the picture's own ratio — its height too — which in theater or fullscreen, where
+    /// the stage has a shape of its own, would push the bottom of a taller picture past the
+    /// stage's and cut it off. The fitted rect is computed here, as for the zoomed image, so the
+    /// whole picture shows with bars where the ratios differ.
+    fn video_picture(view: &VideoView, preview: &Preview, area: gpui::Size<Pixels>) -> AnyElement {
+        let Some(image) = view.image() else {
+            return div()
+                .size_full()
+                .p(theme::s_8())
+                .child(media_placeholder(view.since, &preview.entry))
+                .into_any_element();
+        };
+        let frame = image.size(0);
+        let fit = fit_rect(
+            Bounds::new(Point::default(), area),
+            u32::try_from(frame.width.0).unwrap_or(1).max(1),
+            u32::try_from(frame.height.0).unwrap_or(1).max(1),
+        );
+        div()
+            .debug_selector(|| "ql-video-fit".into())
+            .absolute()
+            .left(fit.origin.x)
+            .top(fit.origin.y)
+            .w(fit.size.width)
+            .h(fit.size.height)
+            .child(
+                img(Arc::clone(image))
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            )
+            .into_any_element()
+    }
+
     fn video_look(
         &self,
         preview: &Preview,
@@ -7729,17 +7773,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let portrait = portrait_fit(&preview.body).is_some();
-        let picture = match view.image() {
-            Some(image) => img(Arc::clone(image))
-                .size_full()
-                .object_fit(ObjectFit::Contain)
-                .into_any_element(),
-            None => div()
-                .size_full()
-                .p(theme::s_8())
-                .child(media_placeholder(view.since, &preview.entry))
-                .into_any_element(),
-        };
+        let picture = Self::video_picture(view, preview, self.video_picture_area(portrait));
         let mut stage = div()
             .id("ql-video")
             .debug_selector(|| "ql-video".into())
@@ -7769,6 +7803,7 @@ impl Explorer {
                 .child(
                     div()
                         .debug_selector(|| "ql-video-picture".into())
+                        .relative()
                         .flex_1()
                         .min_h_0()
                         .child(picture),

@@ -2916,6 +2916,45 @@ fn t_fills_the_window_and_gives_the_card_back(cx: &mut TestAppContext) {
     );
 }
 
+/// Theater and fullscreen give the stage a shape of its own. The picture is fitted inside it
+/// whole — bars where the ratios differ — instead of being sized by its own ratio past the
+/// stage and cut off at the bottom.
+#[gpui::test]
+fn a_filled_stage_shows_the_whole_picture(cx: &mut TestAppContext) {
+    let (view, cx, shell) = playing("clip.mp4", cx);
+    let mut squarish = meta(90_000);
+    squarish.width = 640;
+    squarish.height = 480;
+    shell.send_video(VideoEvent::Ready(squarish));
+    wait_until(cx, &view, "the size", |v| {
+        video_state(v) == Some(VideoUiState::Playing)
+    });
+    shell.send_video(VideoEvent::Frame {
+        image: crate::media::bgra_to_render_image(640, 480, vec![0x40; 640 * 480 * 4])
+            .expect("a frame"),
+        position_ms: 0,
+    });
+    wait_until(cx, &view, "the picture", |v| {
+        video_frames(v).is_some_and(|frames| frames.live.is_some())
+    });
+    cx.simulate_keystrokes("t");
+    assert_eq!(look_mode(&view, cx), LookMode::Theater);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let stage = cx.debug_bounds("ql-stage").expect("the stage");
+    let picture = cx.debug_bounds("ql-video-fit").expect("the picture's box");
+    assert!(
+        picture.size.height <= stage.size.height + px(1.)
+            && picture.size.width <= stage.size.width + px(1.),
+        "the picture is inside the stage: {picture:?} in {stage:?}"
+    );
+    let ratio = picture.size.width / picture.size.height;
+    assert!(
+        (ratio - 4. / 3.).abs() < 0.01,
+        "the picture keeps its own ratio: {ratio}"
+    );
+}
+
 /// A card that fills the window hides the list and the preview pane, so while it is up neither is
 /// built: a playing video repaints the window at its own frame rate, and every row rebuilt under
 /// the card is work nobody sees — what made a long video drag the whole window down.
