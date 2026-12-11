@@ -13,6 +13,11 @@
 - `crates/app/src/explorer.rs` — the `TextEdit`/`TextSave`/`TextUndo`/`TextRedo` actions, their
   bindings, and the action handlers that hand a key to the editor first.
 
+Whether a file is text at all is decided before this module: the extension table in
+`arke_core::filetype` must classify it as `FileKind::Text` or `FileKind::Code`. `.jsonl` is
+`Code` (JSON Lines, colored with the JSON rules), so it takes the same preview, selection and
+editing path as `.json`.
+
 ## State
 
 - The selection (`look_text_sel`) and its drag anchor (`look_text_drag`) live on `Explorer`, in
@@ -87,6 +92,7 @@ its own handler, so `text_can_type` turns the editor's registration off while th
 `crates/app/src/tests_quick_look_text.rs` covers Ctrl+A + Ctrl+C, dragging a selection, find with
 Enter stepping, Ctrl+E typing + Ctrl+S bytes on disk, Delete + undo/redo, the close guard, an IME
 composition (marked text replaces the selection, commits, saves), and the find bar taking the input
-while it is open. Two regressions cover the coordinate rules: the selection decor lands inside the
+while it is open. `tests_quick_look.rs` covers Space opening a `.jsonl` file as text. Two
+regressions cover the coordinate rules: the selection decor lands inside the
 text view's window bounds, and clicking a line while scrolled selects that line without moving the
 scroll back to the top.
