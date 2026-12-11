@@ -85,7 +85,8 @@ extension_table! {
     Code => [
         "rs", "c", "h", "cpp", "hpp", "cc", "cs", "java", "kt", "go", "py", "rb", "js", "mjs",
         "cjs", "ts", "tsx", "jsx", "vue", "svelte", "html", "htm", "css", "scss", "less", "json",
-        "jsonc", "toml", "yaml", "yml", "xml", "sql", "sh", "bash", "ps1", "psm1", "bat", "cmd",
+        "jsonc", "jsonl", "toml", "yaml", "yml", "xml", "sql", "sh", "bash", "ps1", "psm1", "bat",
+        "cmd",
         "lua", "php", "swift", "dart", "zig", "proto", "graphql", "ini", "cfg", "conf", "lock",
     ],
     Text => [
@@ -285,6 +286,8 @@ mod tests {
     fn classifies_by_extension_case_insensitively() {
         assert_eq!(file_kind(&file("Photo.JPG", 1)), FileKind::Image);
         assert_eq!(file_kind(&file("main.rs", 1)), FileKind::Code);
+        assert_eq!(file_kind(&file("events.jsonl", 1)), FileKind::Code);
+        assert_eq!(file_kind(&file("events.JSONL", 1)), FileKind::Code);
         assert_eq!(file_kind(&file("Report.docx", 1)), FileKind::Document);
         assert_eq!(file_kind(&file("README", 1)), FileKind::Other);
         assert_eq!(file_kind(&file(".gitignore", 1)), FileKind::Other);

@@ -308,7 +308,7 @@ pub fn lang_for(ext: &str) -> Option<&'static Lang> {
         "ps1" | "psm1" | "psd1" => &POWERSHELL,
         "bat" | "cmd" => &BATCH,
         "sql" => &SQL,
-        "json" | "jsonc" | "json5" => &JSON,
+        "json" | "jsonc" | "json5" | "jsonl" => &JSON,
         "toml" | "yaml" | "yml" | "ini" | "cfg" | "conf" | "properties" | "env"
         | "editorconfig" | "gitignore" => &CONFIG,
         "html" | "htm" | "xml" | "svg" | "xaml" | "csproj" | "props" | "targets" | "vue"
@@ -522,6 +522,16 @@ mod tests {
         );
         // An unterminated block comment runs to the end of the file.
         assert_eq!(tokens("/* open", "js"), [("/* open", Token::Comment)]);
+        // JSON Lines: one JSON value per line, colored with the JSON rules.
+        assert_eq!(
+            tokens("{\"t\":\"down\",\"n\":1}", "jsonl"),
+            [
+                ("\"t\"", Token::String),
+                ("\"down\"", Token::String),
+                ("\"n\"", Token::String),
+                ("1", Token::Number),
+            ]
+        );
         assert!(lang_for("txt").is_none());
     }
 

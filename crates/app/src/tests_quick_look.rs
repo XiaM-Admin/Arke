@@ -814,3 +814,41 @@ fn text_zoom_stops_at_300_percent(cx: &mut TestAppContext) {
         "text stops at 300 %"
     );
 }
+
+/// Space on a `.jsonl` file shows its events as text, with the JSON coloring, instead of the
+/// empty card unknown extensions get.
+#[gpui::test]
+fn space_previews_a_jsonl_file_as_text(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\j", vec![file("events.jsonl", 100)]);
+    let events = "{\"t_ms\":1118,\"type\":\"down\"}\n{\"t_ms\":1190,\"type\":\"up\"}";
+    fs.set_content(Path::new(r"C:\j\events.jsonl"), events.as_bytes().to_vec());
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\j");
+    wait_until(cx, &view, "load", loaded(r"C:\j"));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "jsonl text", |v| {
+        matches!(
+            v.preview.as_ref().map(|p| &p.body),
+            Some(PreviewBody::Text { .. })
+        )
+    });
+    cx.run_until_parked();
+    let lines = view.update(cx, |v, _| match v.preview.as_ref().map(|p| &p.body) {
+        Some(PreviewBody::Text { doc, .. }) => {
+            (doc.count(), doc.line_for_test(0), doc.line_for_test(1))
+        }
+        _ => (0, None, None),
+    });
+    assert!(lines.0 >= 2, "both events are lines: {lines:?}");
+    assert_eq!(
+        lines.1.as_deref(),
+        Some("{\"t_ms\":1118,\"type\":\"down\"}"),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines.2.as_deref(),
+        Some("{\"t_ms\":1190,\"type\":\"up\"}"),
+        "{lines:?}"
+    );
+}
