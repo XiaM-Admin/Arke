@@ -168,6 +168,18 @@ pub(crate) fn slider_with_release(fraction, dragging, on_slide, on_release) -> .
   `toggle_quick_look`, `handle_preview`, and `set_preview`. A stop clears an in-flight seek drag
   and closes the handle; every `RenderImage` replaced or discarded goes through
   `crate::media::drop_image_later` on the UI thread.
+- **Per-frame UI cost (2026-12-11)**: every `VideoEvent::Frame` is a new `ImageId`, so it is a new
+  atlas tile and a full-window `cx.notify()`. Three things keep that from dragging the window down:
+  (1) `Explorer::look_fills_window` — while the theater/fullscreen card covers the window,
+  `list_body` and `render_preview_appearing` are not built, but `#file-list` stays (its focus and
+  key handlers) and `MediaCache::keep` keeps the hidden list's wishes so thumbnails are not
+  evicted; `keep` is only correct because nothing else in that frame asks for media. (2)
+  `consume_video_events` applies a drained batch in one update and builds only the newest frame.
+  (3) `DirectXAtlasTextures::push_texture` gives a tile ≥ `BIG_TILE_PIXELS` (1 MP) a texture two
+  tiles tall: the frame being replaced is freed before the next is painted, and a one-tile texture
+  would be destroyed and recreated for every frame of playback. `drop_image_later` is still the
+  only way a frame is let go, and a `VideoView` holds the frame before `live` for one frame so two
+  tiles are always in the air. Reverting any of the three is independent of the host protocol.
 - **Start is the UI's, not the host's**: Quick Look opens the player with `autoplay: false`. The
   media carries `:start-paused`, so the engine opens the input, decodes the first picture (which is
   what tells `Ready` the picture size) and holds it; the UI answers `Ready` with `Seek(p)` + `Play`
