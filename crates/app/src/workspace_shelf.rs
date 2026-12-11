@@ -262,6 +262,14 @@ impl Workspace {
         };
         // Sealed: no item is handed out at all, not even to the header's drag.
         let present: Vec<PathBuf> = if locked { Vec::new() } else { held.present() };
+        // The "enter the password" tip explains the single-click shelf; with a double or triple
+        // click chosen the user asked for it to stay out of sight.
+        let single_click_hint = SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .shelf_unlock_gesture
+            .clicks()
+            .is_none();
         let open = self.shelf_open;
         let menu = self.shelf_menu(cx);
         let source = self.active_view().downgrade();
@@ -341,7 +349,7 @@ impl Workspace {
                 )
             })
             // Explains itself until it's in use, or why it can't be opened.
-            .when(locked, |d| {
+            .when(locked && single_click_hint, |d| {
                 d.tooltip(tooltip_text(t!("shelf.locked_tip").into_owned()))
             })
             .when(!locked && held.is_empty(), |d| {
@@ -415,7 +423,7 @@ impl Workspace {
         }
         let mut rows = Vec::new();
         if locked {
-            rows.push(Self::shelf_locked(cx));
+            rows.push(Self::shelf_locked(single_click_hint, cx));
         } else if held.is_empty() {
             rows.push(
                 div()
@@ -444,8 +452,9 @@ impl Workspace {
     }
 
     /// What a locked shelf shows in place of its items: the padlock, how to open it, and the way
-    /// out when the password is forgotten. No item name or count is drawn anywhere.
-    fn shelf_locked(cx: &mut Context<Self>) -> AnyElement {
+    /// out when the password is forgotten. No item name or count is drawn anywhere. `hint`: the
+    /// "enter the password" tip, kept out when a double or triple click unlocks.
+    fn shelf_locked(hint: bool, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("shelf-locked")
             .debug_selector(|| "shelf-locked".to_owned())
@@ -480,7 +489,9 @@ impl Workspace {
                             .child(t!("shelf.locked").into_owned()),
                     ),
             )
-            .tooltip(tooltip_text(t!("shelf.locked_tip").into_owned()))
+            .when(hint, |d| {
+                d.tooltip(tooltip_text(t!("shelf.locked_tip").into_owned()))
+            })
             .child(
                 div()
                     .flex()

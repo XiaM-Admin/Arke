@@ -796,3 +796,61 @@ fn the_settings_page_offers_the_idle_times(cx: &mut TestAppContext) {
     click_at(&mut list, option.center());
     assert_eq!(settings(cx).shelf_idle_lock, ShelfIdleLock::Min3);
 }
+
+/// The locked "enter the password" tip explains the single-click default, and stays out of sight
+/// once a double or triple click is chosen: on the row and on the placeholder alike.
+#[gpui::test]
+fn the_locked_hint_follows_the_unlock_gesture(cx: &mut TestAppContext) {
+    let (ws, _view, _fs, _shell, cx) = sealed(cx);
+    refresh(cx);
+    let row = cx
+        .debug_bounds("shelf-row")
+        .expect("the shelf's row is drawn")
+        .center();
+    // Single click (the default): hovering the locked row explains itself.
+    cx.simulate_mouse_move(row, None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(800));
+    refresh(cx);
+    assert!(
+        cx.debug_bounds("tooltip-card").is_some(),
+        "the tip, with the single-click default"
+    );
+
+    // Choose double click: the same hover shows nothing.
+    cx.simulate_mouse_move(
+        gpui::point(gpui::px(4.), gpui::px(4.)),
+        None,
+        Modifiers::none(),
+    );
+    refresh(cx);
+    assert!(cx.debug_bounds("tooltip-card").is_none());
+    set_gesture(cx, ShelfUnlockGesture::Double);
+    refresh(cx);
+    cx.simulate_mouse_move(row, None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(800));
+    refresh(cx);
+    assert!(
+        cx.debug_bounds("tooltip-card").is_none(),
+        "no tip for double-click"
+    );
+
+    // The placeholder (opened through the keyboard's toggle) has no tip either.
+    cx.simulate_mouse_move(
+        gpui::point(gpui::px(4.), gpui::px(4.)),
+        None,
+        Modifiers::none(),
+    );
+    refresh(cx);
+    open_shelf(&ws, cx);
+    let placeholder = cx
+        .debug_bounds("shelf-locked")
+        .expect("the locked placeholder")
+        .center();
+    cx.simulate_mouse_move(placeholder, None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(800));
+    refresh(cx);
+    assert!(
+        cx.debug_bounds("tooltip-card").is_none(),
+        "no tip on the placeholder either"
+    );
+}
