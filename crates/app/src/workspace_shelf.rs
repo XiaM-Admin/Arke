@@ -21,6 +21,7 @@ use super::sidebar::{SidebarAction, tooltip_text};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::explorer::{DragPreview, DraggedFiles, ShelfDrag, kind_icon};
+use crate::settings::SettingsStore;
 use crate::shelf::{ShelfItem, ShelfStore};
 use crate::theme;
 
@@ -161,6 +162,34 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A click on the Shelf row. While it is locked, the settings' gesture decides: clicks below
+    /// its count do nothing at all (no open, no hint), and reaching it opens the password dialog
+    /// where the row stands instead of the items. Unlocked, with the gesture off, and for the
+    /// keyboard or a screen reader, the row opens and closes as it always has.
+    fn click_shelf_row(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::shelf_lock::ShelfLockMode;
+        if !event.is_keyboard() && ShelfStore::global(cx).read(cx).locked() {
+            let gesture = SettingsStore::global(cx)
+                .read(cx)
+                .settings
+                .shelf_unlock_gesture;
+            if let Some(clicks) = gesture.clicks() {
+                if event.click_count() >= clicks {
+                    self.open_shelf_lock(
+                        ShelfLockMode::Unlock {
+                            wrong: false,
+                            busy: false,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                return;
+            }
+        }
+        self.toggle_shelf(cx);
+    }
+
     /// The shelf's menu: sealed, the way in; open, its actions and the password's.
     pub(super) fn shelf_menu(&self, cx: &gpui::App) -> Vec<(SharedString, SidebarAction)> {
         let store = ShelfStore::global_ref(cx);
@@ -262,6 +291,7 @@ impl Workspace {
         };
         let mut header = div()
             .id("shelf-row")
+            .debug_selector(|| "shelf-row".to_owned())
             .a11y(gpui::Role::Button, t!("shelf.title"))
             .a11y_open_close(open, cx.entity().downgrade(), |this, _, cx| {
                 this.toggle_shelf(cx);
@@ -317,7 +347,11 @@ impl Workspace {
             .when(!locked && held.is_empty(), |d| {
                 d.tooltip(tooltip_text(t!("shelf.tip").into_owned()))
             })
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_shelf(cx)))
+            .on_click(
+                cx.listener(|this, event: &ClickEvent, window, cx| {
+                    this.click_shelf_row(event, window, cx);
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {

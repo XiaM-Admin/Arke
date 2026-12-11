@@ -141,6 +141,31 @@ pub(crate) enum EmptyDoubleClickAction {
     None,
 }
 
+/// How many clicks on the locked shelf's row open its password dialog (off by default: one click
+/// opens or closes the row as usual).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ShelfUnlockGesture {
+    Double,
+    Triple,
+    /// Last: `serde(other)` is only allowed on the last unit variant, and unknown values fall here.
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+impl ShelfUnlockGesture {
+    /// The clicks a locked shelf waits for before opening its password dialog; `None`: a click
+    /// toggles the row instead, as without the setting.
+    pub(crate) const fn clicks(self) -> Option<usize> {
+        match self {
+            Self::Double => Some(2),
+            Self::Triple => Some(3),
+            Self::Off => None,
+        }
+    }
+}
+
 /// Dark, light, or follow the system.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -726,6 +751,9 @@ pub(crate) struct Settings {
     /// What a double click on the file list's empty space does. Before 0.11 a fixed "go up"
     /// switch (`double_click_up`, see [`Settings::migrate_empty_double_click`]).
     pub(crate) empty_double_click: EmptyDoubleClickAction,
+    /// Clicks on the shelf's row while it is locked: one toggles it (off), two or three open its
+    /// password dialog instead (`workspace_shelf.rs`).
+    pub(crate) shelf_unlock_gesture: ShelfUnlockGesture,
     /// Compute folder sizes in the background (local disks only).
     pub(crate) folder_sizes: bool,
     /// Treat dot-prefixed items (`.git`, `.vscode`) as hidden.
@@ -927,6 +955,7 @@ impl Default for Settings {
             verify_copies: false,
             external_copy: String::new(),
             empty_double_click: EmptyDoubleClickAction::default(),
+            shelf_unlock_gesture: ShelfUnlockGesture::default(),
             folder_sizes: true,
             hide_dotfiles: false,
             show_protected: false,
@@ -1928,6 +1957,55 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unknown.empty_double_click, EmptyDoubleClickAction::None);
+    }
+
+    /// One click on the locked shelf keeps opening it unless the user asks for a double or triple
+    /// click.
+    #[test]
+    fn shelf_unlock_gesture_is_off_by_default() {
+        assert_eq!(
+            Settings::default().shelf_unlock_gesture,
+            ShelfUnlockGesture::Off
+        );
+        assert_eq!(
+            parse_settings(b"{}", Path::new("settings.json"))
+                .unwrap()
+                .shelf_unlock_gesture,
+            ShelfUnlockGesture::Off
+        );
+        assert_eq!(ShelfUnlockGesture::default().clicks(), None);
+    }
+
+    /// Every gesture round-trips through settings.json (and an exported backup), and a value this
+    /// version doesn't know (one added later) falls back to off instead of failing the whole file.
+    #[test]
+    fn shelf_unlock_gesture_changes_round_trip() {
+        use ShelfUnlockGesture::*;
+        for (gesture, key, clicks) in [
+            (Double, "double", Some(2)),
+            (Triple, "triple", Some(3)),
+            (Off, "off", None),
+        ] {
+            let json = format!(r#"{{"shelf_unlock_gesture": "{key}"}}"#);
+            let s = parse_settings(json.as_bytes(), Path::new("settings.json")).unwrap();
+            assert_eq!(s.shelf_unlock_gesture, gesture, "{key} is read back");
+            assert_eq!(gesture.clicks(), clicks, "{key} waits for its clicks");
+            let saved = serde_json::to_value(&s).unwrap();
+            assert_eq!(saved["shelf_unlock_gesture"], key, "{key} is saved back");
+            assert_eq!(
+                parse_export(&export_json(&s).unwrap())
+                    .unwrap()
+                    .shelf_unlock_gesture,
+                gesture,
+                "{key} goes through a backup"
+            );
+        }
+        let unknown = parse_settings(
+            br#"{"shelf_unlock_gesture": "made_up_later"}"#,
+            Path::new("settings.json"),
+        )
+        .unwrap();
+        assert_eq!(unknown.shelf_unlock_gesture, ShelfUnlockGesture::Off);
     }
 
     /// The file list keeps opening Ctrl+double-clicked folders in the background unless the user

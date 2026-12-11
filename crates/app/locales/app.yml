@@ -1260,6 +1260,14 @@ settings.group_confirm:
   es: Confirmaciones
   pt-BR: Confirmações
   ja: 確認
+settings.group_shelf:
+  en: "Shelf"
+  zh-TW: "暫存架"
+  zh-CN: "暂存架"
+  de: Ablage
+  es: Bandeja
+  pt-BR: Prateleira
+  ja: シェルフ
 settings.group_new_tabs:
   en: "New tabs"
   zh-TW: "新分頁"
@@ -3924,6 +3932,46 @@ settings.empty_double_click_select_all:
   es: Seleccionar todo
   pt-BR: Selecionar tudo
   ja: すべて選択
+settings.shelf_unlock_gesture:
+  en: "Unlock the locked shelf with"
+  zh-TW: "解鎖暫存架的點按次數"
+  zh-CN: "解锁暂存架的点击次数"
+  de: "Gesperrte Ablage entsperren mit"
+  es: "Desbloquear la bandeja bloqueada con"
+  pt-BR: "Desbloquear a prateleira bloqueada com"
+  ja: "ロック中のシェルフを解除するクリック回数"
+settings.shelf_unlock_gesture_desc:
+  en: "Clicks on its row while it is locked; the password box opens at the chosen count"
+  zh-TW: "鎖定時在它那一列上的點按次數；達到次數時直接開啟密碼對話框"
+  zh-CN: "锁定时在它那一行上的点击次数；达到次数时直接打开密码对话框"
+  de: "Klicks auf die Zeile, solange sie gesperrt ist; beim gewählten Zählerstand öffnet sich das Kennwortfenster"
+  es: "Clics en su fila mientras está bloqueada; al llegar al número elegido se abre el cuadro de contraseña"
+  pt-BR: "Cliques na linha enquanto ela está bloqueada; ao atingir a contagem escolhida, a caixa de senha abre"
+  ja: "ロック中にその行をクリックする回数。指定の回数でパスワード画面が開きます"
+settings.shelf_unlock_gesture_off:
+  en: "Off"
+  zh-TW: "關閉"
+  zh-CN: "关闭"
+  de: "Aus"
+  es: "Desactivado"
+  pt-BR: "Desativado"
+  ja: "オフ"
+settings.shelf_unlock_gesture_double:
+  en: "Double-click"
+  zh-TW: "按兩下"
+  zh-CN: "双击"
+  de: Doppelklick
+  es: Doble clic
+  pt-BR: Clique duplo
+  ja: ダブルクリック
+settings.shelf_unlock_gesture_triple:
+  en: "Triple-click"
+  zh-TW: "按三下"
+  zh-CN: "三击"
+  de: Dreifachklick
+  es: Triple clic
+  pt-BR: Clique triplo
+  ja: トリプルクリック
 menu.open_terminal:
   en: "Open in Terminal"
   zh-TW: "在終端機開啟"

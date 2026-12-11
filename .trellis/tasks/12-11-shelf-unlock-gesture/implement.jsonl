@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/arke-app/backend/settings-json.md", "reason": "新设置枚举 serde 演进契约（snake_case、serde(other)、默认值）与迁移先例"}
+{"file": ".trellis/spec/arke-app/backend/shelf-lock.md", "reason": "暂存架锁定契约：密封门禁、显式解锁入口保持不变"}
+{"file": ".trellis/spec/arke-app/backend/modal-dialogs.md", "reason": "对话框 veil/关闭行为与多击尾击防护"}
+{"file": ".trellis/spec/arke-app/backend/directory-structure.md", "reason": "改动文件放置与模块约定"}

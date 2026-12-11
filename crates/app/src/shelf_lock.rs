@@ -361,7 +361,8 @@ impl Render for ShelfLockDialog {
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.submit(cx))),
                     ),
             );
-        // Backdrop: clicking outside cancels.
+        // Backdrop: clicking outside cancels, except for the tail of the double or triple click
+        // that opened the dialog — that one would close it before it is read.
         let veil = div()
             .id("shelf-lock-veil")
             .absolute()
@@ -372,7 +373,12 @@ impl Render for ShelfLockDialog {
             .bg(theme::veil())
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.cancel(cx)),
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    if event.click_count > 1 {
+                        return;
+                    }
+                    this.cancel(cx);
+                }),
             )
             .child(panel);
         veil.with_animation("shelf-lock-appear", crate::motion::enter(), |el, t| {

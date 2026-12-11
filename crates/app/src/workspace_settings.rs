@@ -31,8 +31,8 @@ use crate::keynav::KeyStop;
 use crate::scrollbar::ScrollbarDrag;
 use crate::settings::{
     Accent, CtrlDoubleClickTab, DarkShade, Density, EmptyDoubleClickAction, FolderOrder, Language,
-    LastTabAction, Material, NavScope, NewTabAction, Settings, SettingsStore, SortBy,
-    StartLocation, TabLayout, ThemeMode, Tint,
+    LastTabAction, Material, NavScope, NewTabAction, Settings, SettingsStore, ShelfUnlockGesture,
+    SortBy, StartLocation, TabLayout, ThemeMode, Tint,
 };
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{self, UiFont as _};
@@ -2024,6 +2024,34 @@ impl Workspace {
         files.push(group(
             Some(t!("settings.group_file_ops")),
             file_ops_rows(s, (&page.copy_input, copy_focused)),
+        ));
+        files.push(group(
+            Some(t!("settings.group_shelf")),
+            vec![card(
+                Icon::Shelf,
+                t!("settings.shelf_unlock_gesture"),
+                Some(t!("settings.shelf_unlock_gesture_desc")),
+                choice(
+                    "shelf-unlock-gesture",
+                    &[
+                        (
+                            ShelfUnlockGesture::Off,
+                            t!("settings.shelf_unlock_gesture_off"),
+                        ),
+                        (
+                            ShelfUnlockGesture::Double,
+                            t!("settings.shelf_unlock_gesture_double"),
+                        ),
+                        (
+                            ShelfUnlockGesture::Triple,
+                            t!("settings.shelf_unlock_gesture_triple"),
+                        ),
+                    ],
+                    s.shelf_unlock_gesture,
+                    |st, v| st.shelf_unlock_gesture = v,
+                    ui,
+                ),
+            )],
         ));
         search::page(SORTING);
         let sorting = regroup(

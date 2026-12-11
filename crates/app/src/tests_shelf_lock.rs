@@ -4,6 +4,7 @@
 //! for a forgotten one.
 
 use super::*;
+use crate::settings::{SettingsStore, ShelfUnlockGesture};
 use crate::shelf::{LockConfig, ShelfStore, make_lock_config, verify_lock};
 use crate::shelf_lock::ShelfLockDialog;
 use gpui::{Modifiers, MouseButton};
@@ -111,6 +112,49 @@ fn pick(ws: &Entity<Workspace>, cx: &mut VisualTestContext, label: String) {
 fn open_shelf(ws: &Entity<Workspace>, cx: &mut VisualTestContext) {
     ws.update(cx, Workspace::toggle_shelf_for_test);
     refresh(cx);
+}
+
+/// Sets the clicks that open the locked shelf, as the Settings dropdown does.
+fn set_gesture(cx: &mut VisualTestContext, gesture: ShelfUnlockGesture) {
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.shelf_unlock_gesture = gesture, cx);
+        });
+    });
+    cx.run_until_parked();
+}
+
+/// One press and release at `at`; `click_count` is the count a repeated click reports (2 for the
+/// second click of a double click).
+fn click_here(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, click_count: usize) {
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: gpui::Modifiers::none(),
+        click_count,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: gpui::Modifiers::none(),
+        click_count,
+    });
+    cx.run_until_parked();
+}
+
+/// Clicks the Shelf row in the sidebar with this click count.
+fn click_shelf_row(cx: &mut VisualTestContext, click_count: usize) {
+    let at = cx
+        .debug_bounds("shelf-row")
+        .expect("the shelf's row is drawn")
+        .center();
+    click_here(cx, at, click_count);
+}
+
+/// A press on the veil, outside the dialog's panel.
+fn outside_the_dialog() -> gpui::Point<gpui::Pixels> {
+    gpui::point(gpui::px(3.), gpui::px(3.))
 }
 
 /// The names `dir` holds, read off the UI thread (`FakeFs` refuses to work on it).
@@ -377,4 +421,217 @@ fn forgetting_the_password_clears_the_shelf_and_keeps_the_files(cx: &mut TestApp
     assert_eq!(on_the_disk(&fs, Path::new(r"C:\s")), ["a.txt", "b.txt"]);
     refresh(cx);
     assert!(cx.debug_bounds("shelf-locked").is_none());
+}
+
+/// The setting off, as it ships: one click on the locked row opens and closes the placeholder, as
+/// it always has, and no password dialog comes up.
+#[gpui::test]
+fn with_the_gesture_off_one_click_still_toggles_the_locked_row(cx: &mut TestAppContext) {
+    let (ws, view, _fs, _shell, cx) = sealed(cx);
+    refresh(cx);
+    assert_eq!(settings(cx).shelf_unlock_gesture, ShelfUnlockGesture::Off);
+
+    click_shelf_row(cx, 1);
+    refresh(cx);
+    assert!(cx.debug_bounds("shelf-locked").is_some(), "the row opened");
+    assert!(dialog(&ws, cx).is_none(), "no password dialog");
+
+    click_shelf_row(cx, 2);
+    refresh(cx);
+    assert!(cx.debug_bounds("shelf-locked").is_none(), "the row closed");
+    assert_eq!(
+        view.update(cx, |v, _| v.notice.clone()),
+        None,
+        "nothing said"
+    );
+    assert!(locked(cx));
+}
+
+/// With Double: one click on the locked row does nothing at all (no open, no dialog, nothing
+/// said), and the second click of a double click opens the password dialog where the row stands
+/// instead of expanding it. Esc closes it.
+#[gpui::test]
+fn a_double_click_gesture_opens_the_dialog_on_the_second_click(cx: &mut TestAppContext) {
+    let (ws, view, _fs, _shell, cx) = sealed(cx);
+    refresh(cx);
+    set_gesture(cx, ShelfUnlockGesture::Double);
+
+    click_shelf_row(cx, 1);
+    refresh(cx);
+    assert!(
+        cx.debug_bounds("shelf-locked").is_none(),
+        "one click expands nothing"
+    );
+    assert!(dialog(&ws, cx).is_none(), "and asks for nothing");
+    assert_eq!(
+        view.update(cx, |v, _| v.notice.clone()),
+        None,
+        "and says nothing"
+    );
+    assert!(locked(cx));
+
+    click_shelf_row(cx, 2);
+    refresh(cx);
+    assert!(dialog(&ws, cx).is_some(), "the second click asks");
+    assert!(
+        cx.debug_bounds("shelf-locked").is_none(),
+        "the dialog opens instead of the placeholder"
+    );
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(dialog(&ws, cx).is_none(), "Esc closes it");
+    assert!(locked(cx), "and the shelf stays sealed");
+    refresh(cx);
+    assert!(
+        cx.debug_bounds("shelf-locked").is_none(),
+        "still not expanded"
+    );
+}
+
+/// With Triple: the first and second clicks do nothing, and the third opens the dialog.
+#[gpui::test]
+fn a_triple_click_gesture_opens_the_dialog_on_the_third_click(cx: &mut TestAppContext) {
+    let (ws, _view, _fs, _shell, cx) = sealed(cx);
+    refresh(cx);
+    set_gesture(cx, ShelfUnlockGesture::Triple);
+
+    for clicks in [1, 2] {
+        click_shelf_row(cx, clicks);
+        refresh(cx);
+        assert!(
+            cx.debug_bounds("shelf-locked").is_none(),
+            "{clicks} click(s) expand nothing"
+        );
+        assert!(dialog(&ws, cx).is_none(), "{clicks} click(s) ask nothing");
+    }
+
+    click_shelf_row(cx, 3);
+    refresh(cx);
+    assert!(dialog(&ws, cx).is_some(), "the third click asks");
+    assert!(
+        cx.debug_bounds("shelf-locked").is_none(),
+        "and opens nothing"
+    );
+}
+
+/// The clicks that opened the dialog keep coming (a triple click after a double-click setting, or
+/// a mouse set to a longer sequence): their tail lands on the veil and must not close the dialog
+/// it just opened. A single click outside afterwards still cancels.
+#[gpui::test]
+fn the_tail_of_the_opening_click_does_not_close_the_dialog(cx: &mut TestAppContext) {
+    let (ws, _view, _fs, _shell, cx) = sealed(cx);
+    refresh(cx);
+    set_gesture(cx, ShelfUnlockGesture::Double);
+    click_shelf_row(cx, 1);
+    click_shelf_row(cx, 2);
+    assert!(dialog(&ws, cx).is_some(), "the dialog opened");
+
+    click_here(cx, outside_the_dialog(), 3);
+    assert!(dialog(&ws, cx).is_some(), "the tail leaves it open");
+    assert!(locked(cx));
+
+    click_here(cx, outside_the_dialog(), 1);
+    assert!(dialog(&ws, cx).is_none(), "a single click outside cancels");
+    assert!(locked(cx), "and unlocks nothing");
+}
+
+/// The gesture only guards clicks on the row: the row's menu, the placeholder's own Unlock button
+/// and the keyboard's toggle work on one click as they always have.
+#[gpui::test]
+fn the_explicit_unlock_ways_ignore_the_gesture(cx: &mut TestAppContext) {
+    let (ws, _view, _fs, _shell, cx) = sealed(cx);
+    refresh(cx);
+    set_gesture(cx, ShelfUnlockGesture::Triple);
+
+    // The menu's "Unlock…".
+    pick(&ws, cx, t!("shelf.unlock").into_owned());
+    assert!(dialog(&ws, cx).is_some(), "the menu asks with one click");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(dialog(&ws, cx).is_none());
+
+    // The keyboard's toggle opens the placeholder, and its Unlock button asks on one click.
+    open_shelf(&ws, cx);
+    assert!(cx.debug_bounds("shelf-locked").is_some(), "the placeholder");
+    let at = cx
+        .debug_bounds("shelf-unlock")
+        .expect("the button is drawn")
+        .center();
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(dialog(&ws, cx).is_some(), "the button asks with one click");
+}
+
+/// The gesture guards the locked shelf only: an unlocked one still opens and closes on one click.
+#[gpui::test]
+fn an_unlocked_shelf_still_toggles_on_one_click(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\s", vec![file("a.txt", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\s");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\s"));
+    start(cx, &[(r"C:\s\a.txt", false)], None);
+    refresh(cx);
+    set_gesture(cx, ShelfUnlockGesture::Double);
+
+    click_shelf_row(cx, 1);
+    refresh(cx);
+    assert!(cx.debug_bounds("shelf-item-0").is_some(), "the row opened");
+    assert!(dialog(&ws, cx).is_none(), "no password dialog");
+}
+
+/// The Settings page's Shelf row lists the three choices and picking one sets the setting.
+#[gpui::test]
+fn the_settings_page_offers_the_three_unlock_gestures(cx: &mut TestAppContext) {
+    use crate::popup::{Monitor, ScreenRect};
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\s", vec![file("a.txt", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\s");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\s"));
+    start(cx, &[(r"C:\s\a.txt", false)], Some("hunter2"));
+    let scale = cx.update(|window, _| window.scale_factor());
+    crate::popup::set_test_monitors(vec![Monitor {
+        bounds: ScreenRect::new(0, 0, 8000, 6000),
+        work: ScreenRect::new(0, 0, 8000, 6000),
+        scale,
+    }]);
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(3000.)));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    ws.update(cx, |ws, cx| {
+        ws.settings_category_for_test(&t!("settings.files"), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        settings(cx).shelf_unlock_gesture,
+        ShelfUnlockGesture::Off,
+        "off by default"
+    );
+
+    let button = cx
+        .debug_bounds("shelf-unlock-gesture")
+        .expect("the dropdown is drawn");
+    click_at(cx, button.center());
+    let popup = cx.update(|_, cx| crate::popup::open_popups(cx));
+    assert_eq!(popup.len(), 1, "the list opened in its own window");
+    let mut list = VisualTestContext::from_window(popup[0].into(), &cx.cx);
+    assert!(
+        list.debug_bounds("shelf-unlock-gesture-2").is_some(),
+        "all three choices are listed"
+    );
+    assert!(
+        list.debug_bounds("shelf-unlock-gesture-3").is_none(),
+        "no fourth choice"
+    );
+    let option = list
+        .debug_bounds("shelf-unlock-gesture-1")
+        .expect("Double-click is listed");
+    click_at(&mut list, option.center());
+    assert_eq!(
+        settings(cx).shelf_unlock_gesture,
+        ShelfUnlockGesture::Double
+    );
 }

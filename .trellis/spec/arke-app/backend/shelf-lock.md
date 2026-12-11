@@ -65,6 +65,15 @@ enum ShelfLockEvent { Unlock(String), Set(String), Change(String), Remove, Reset
   file must not silently open.
 - **Reset**: Forgot password clears items + password (saved immediately) and
   leaves the target files untouched; it is the only in-app recovery.
+- **Unlock gesture setting** (`Settings::shelf_unlock_gesture`,
+  `workspace_shelf.rs::click_shelf_row`): while locked, `Off` (default) makes
+  a row click toggle as before; `Double`/`Triple` make clicks below the count
+  inert (no toggle, no hint) and open the password dialog directly once
+  `event.click_count() >= N` (without expanding the placeholder). Keyboard/
+  screen-reader activation, the right-click "Unlock…" entry and the
+  placeholder's Unlock button are exempt (explicit actions). The dialog's
+  veil ignores cancel presses with `click_count > 1` so the tail of the
+  opening gesture cannot close it; a single outside click still cancels.
 
 ## 4. Validation & Error Matrix
 
@@ -88,7 +97,10 @@ enum ShelfLockEvent { Unlock(String), Set(String), Change(String), Remove, Reset
   UI (no rows/count/actions, unlock + forgot links only); add/copy refused
   with the notice; wrong-then-right unlock; late result after Escape unlocks
   nothing; lock now; change (old rejected after reload); remove; forgot
-  reset keeps disk files; password set before the file arrives keeps items.
+  reset keeps disk files; password set before the file arrives keeps items;
+  gesture Off/Double/Triple row clicks, the opening click's tail not closing
+  the dialog, explicit entries and unlocked rows unaffected by the gesture,
+  and the Settings row listing all three choices.
 
 ## 6. Wrong vs Correct
 
