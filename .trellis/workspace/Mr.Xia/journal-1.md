@@ -832,3 +832,28 @@ Text Quick Look gained selection, copy, find, in-place editing with IME and save
 ### Status
 
 [OK] **Completed**
+
+
+## Session 29: Quick Look video: a long video no longer stalls the window
+<!-- trellis-session: v=2 fp=613f301577585c99 -->
+
+**Date**: 2026-12-11
+**Task**: Quick Look video: a long video no longer stalls the window
+**Package**: arke-app
+**Branch**: `main`
+
+### Summary
+
+Quick Look's video playback stopped rebuilding the window under a card that covers it, coalesces frame bursts, and gives a video's frames one GPU texture instead of a new one each frame; spec media-hosts.md records the per-frame UI contract.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `3286062` | fix(preview): stop a long Quick Look video from stalling the window |
+| `f6e7965` | docs(trellis): record the Quick Look video stutter fix |
+| `62d5236` | chore(task): archive 12-11-quick-look-video-stutter |
+
+### Status
+
+[OK] **Completed**
