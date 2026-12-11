@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 30
+- **Total Sessions**: 31
 - **Last Active**: 2026-12-11
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~898 | Active |
+| `journal-1.md` | ~921 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 31 | 2026-12-11 | 右键 Excel 压缩：ExcelCompressor 引擎移植 | `34bb24e` | `main` |
 | 30 | 2026-12-11 | Shelf lock with password | `363d90d` | `main` |
 | 29 | 2026-12-11 | Quick Look video: a long video no longer stalls the window | `3286062`, `f6e7965`, `62d5236` | `main` |
 | 28 | 2026-12-10 | Quick Look text: selection, find, in-place editing and IME | `3c8062e`, `a38fb0c`, `fd4b295` | `main` |

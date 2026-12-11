@@ -896,3 +896,26 @@ Quick Look's video playback stopped rebuilding the window under a card that cove
 ### Status
 
 [OK] **Completed**
+
+
+## Session 31: 右键 Excel 压缩：ExcelCompressor 引擎移植
+<!-- trellis-session: v=2 fp=87571fb734534f44 -->
+
+**Date**: 2026-12-11
+**Task**: 右键 Excel 压缩：ExcelCompressor 引擎移植
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+实现 Arke 内右键单个 .xlsx 的「压缩 Excel」：三档选项面板（无损/均衡/极限 + 图片宽度/质量/PNG→JPEG + 保留隐藏表），后台原地压缩并保留唯一 .bak，负优化保护，取消/失败不留残留。引擎移植自归档 ExcelCompressor 到 arke-core::excel_compress（裁剪/类型优化/隐藏表/sharedStrings/孤立媒体/图片重压缩），复用归档队列与 OpCenter（op.compress_excel）。新增 core 18 + app 12 测试全绿；全量 app 1995/13/48，失败均为串行干扰或环境（中文 collation、DNS）与既有守卫基线，与本功能无关。沉淀 spec：arke-core/backend/excel-compress.md。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `34bb24e` | feat(explorer): compress .xlsx from the context menu |
+
+### Status
+
+[OK] **Completed**
