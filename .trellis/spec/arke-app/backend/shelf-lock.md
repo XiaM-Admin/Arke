@@ -74,6 +74,15 @@ enum ShelfLockEvent { Unlock(String), Set(String), Change(String), Remove, Reset
   placeholder's Unlock button are exempt (explicit actions). The dialog's
   veil ignores cancel presses with `click_count > 1` so the tail of the
   opening gesture cannot close it; a single outside click still cancels.
+- **Idle auto-lock** (`Settings::shelf_idle_lock`,
+  `ShelfStore::{note_input, arm_idle}`, `Workspace::{shelf_input,
+  shelf_rearm_idle}`): while unlocked with a password and a delay chosen, the
+  store keeps a deadline (`last_input + delay`); every key/mouse/wheel input
+  in any window pushes it, and when it is reached the timer seals the shelf
+  exactly like "Lock now". Manual lock, password removal, reset, or setting
+  `Off` stop it; unlocking and settings changes re-arm it. Time comes from
+  `cx.background_executor().now()`, so tests jump the clock with
+  `advance_clock` instead of waiting minutes.
 
 ## 4. Validation & Error Matrix
 
@@ -100,7 +109,10 @@ enum ShelfLockEvent { Unlock(String), Set(String), Change(String), Remove, Reset
   reset keeps disk files; password set before the file arrives keeps items;
   gesture Off/Double/Triple row clicks, the opening click's tail not closing
   the dialog, explicit entries and unlocked rows unaffected by the gesture,
-  and the Settings row listing all three choices.
+  and the Settings row listing all three choices; idle auto-lock: moved
+  deadline under input then self-sealing, end-to-end unlock→idle lock,
+  arming/stopping by the setting, the input hooks, and the five Settings
+  choices.
 
 ## 6. Wrong vs Correct
 

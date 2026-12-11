@@ -4,7 +4,7 @@
 //! for a forgotten one.
 
 use super::*;
-use crate::settings::{SettingsStore, ShelfUnlockGesture};
+use crate::settings::{SettingsStore, ShelfIdleLock, ShelfUnlockGesture};
 use crate::shelf::{LockConfig, ShelfStore, make_lock_config, verify_lock};
 use crate::shelf_lock::ShelfLockDialog;
 use gpui::{Modifiers, MouseButton};
@@ -634,4 +634,165 @@ fn the_settings_page_offers_the_three_unlock_gestures(cx: &mut TestAppContext) {
         settings(cx).shelf_unlock_gesture,
         ShelfUnlockGesture::Double
     );
+}
+
+/// Sets the idle auto-lock delay, as the Settings dropdown does. Unlike `set_gesture` this does
+/// not run the executor afterwards, so a test can look at the armed timer before it fires.
+fn set_idle(cx: &mut VisualTestContext, idle: ShelfIdleLock) {
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.shelf_idle_lock = idle, cx);
+        });
+    });
+}
+
+fn idle_armed(cx: &mut VisualTestContext) -> bool {
+    cx.update(|_, cx| ShelfStore::global(cx).read(cx).idle_armed_for_test())
+}
+
+fn idle_deadline(cx: &mut VisualTestContext) -> Option<Instant> {
+    cx.update(|_, cx| ShelfStore::global(cx).read(cx).idle_deadline_for_test())
+}
+
+fn last_input(cx: &mut VisualTestContext) -> Instant {
+    cx.update(|_, cx| ShelfStore::global(cx).read(cx).last_input_for_test())
+}
+
+/// The shelf's own parts of the idle auto-lock: an armed deadline moved by input, then the seal
+/// when it is reached (the test executor jumps its clock to the timer).
+#[gpui::test]
+fn input_moves_the_idle_deadline_and_the_shelf_waits_for_it(cx: &mut TestAppContext) {
+    let (_ws, _view, _fs, _shell, cx) = sealed(cx);
+    let idle = Duration::from_secs(180);
+    cx.update(|_, cx| {
+        ShelfStore::global(cx).update(cx, |s, cx| {
+            s.unlock(cx);
+            s.arm_idle(Some(idle), cx);
+        });
+    });
+    let first = idle_deadline(cx).expect("armed by unlocking");
+    assert!(!locked(cx));
+
+    // Input an minute in pushes the deadline forward by that minute; nothing fires early.
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.update(|_, cx| {
+        ShelfStore::global(cx).update(cx, |s, cx| s.note_input(Some(idle), cx));
+    });
+    let moved = idle_deadline(cx).expect("still armed");
+    assert!(moved > first, "input moved the deadline");
+    assert!(!locked(cx), "input keeps the shelf open");
+
+    // No more input: the test clock runs to the moved deadline and the shelf seals itself.
+    cx.executor().advance_clock(Duration::from_secs(240));
+    assert!(locked(cx), "the idle timer sealed the shelf");
+}
+
+/// The setting end to end through the workspace: unlocking with "3 minutes" arms the idle lock,
+/// and with no further input the shelf seals itself again, every item still held and hidden.
+#[gpui::test]
+fn an_unlocked_shelf_locks_itself_after_the_idle_time(cx: &mut TestAppContext) {
+    let (ws, _view, _fs, _shell, cx) = sealed(cx);
+    set_idle(cx, ShelfIdleLock::Min3);
+    pick(&ws, cx, t!("shelf.unlock").into_owned());
+    let open = wait_dialog(&ws, cx, true).expect("the dialog opens");
+    enter(&open, cx, "hunter2");
+    wait_dialog(&ws, cx, false);
+    // The timer waits the whole setting (minutes): jump the test clock onto it.
+    cx.executor().advance_clock(Duration::from_secs(3 * 60));
+    wait_state(cx, "the shelf to seal itself", |cx| locked(cx));
+    assert_eq!(items_on_shelf(cx), 2, "the items are held, hidden");
+    open_shelf(&ws, cx);
+    assert!(
+        cx.debug_bounds("shelf-locked").is_some(),
+        "the locked placeholder"
+    );
+    assert!(cx.debug_bounds("shelf-item-0").is_none(), "no item row");
+}
+
+/// With the setting off, unlocking arms nothing; turning it on arms the timer without firing it;
+/// turning it off again stops it before anything fires.
+#[gpui::test]
+fn the_setting_arms_and_stops_the_timer(cx: &mut TestAppContext) {
+    let (ws, _view, _fs, _shell, cx) = sealed(cx);
+    set_idle(cx, ShelfIdleLock::Off);
+    pick(&ws, cx, t!("shelf.unlock").into_owned());
+    let open = wait_dialog(&ws, cx, true).expect("the dialog opens");
+    enter(&open, cx, "hunter2");
+    wait_dialog(&ws, cx, false);
+    assert!(!locked(cx));
+    assert!(!idle_armed(cx), "off arms nothing");
+
+    set_idle(cx, ShelfIdleLock::Min10);
+    assert!(idle_armed(cx), "turning it on arms the timer");
+    assert!(!locked(cx), "arming is not firing");
+
+    set_idle(cx, ShelfIdleLock::Off);
+    assert!(!idle_armed(cx), "turning it off stops the timer");
+    cx.run_until_parked();
+    assert!(!locked(cx), "nothing left to fire");
+}
+
+/// Input in a window moves the last-input clock and, on a locked shelf, arms nothing.
+#[gpui::test]
+fn input_in_a_window_resets_the_idle_clock(cx: &mut TestAppContext) {
+    let (ws, _view, _fs, _shell, cx) = sealed(cx);
+    set_idle(cx, ShelfIdleLock::Min3);
+    assert!(!idle_armed(cx), "a locked shelf arms nothing");
+    let before = last_input(cx);
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.simulate_mouse_move(
+        gpui::point(gpui::px(300.), gpui::px(200.)),
+        None,
+        Modifiers::none(),
+    );
+    assert!(last_input(cx) > before, "mouse input moved the idle clock");
+    assert!(!idle_armed(cx));
+    let _ = ws;
+}
+
+/// The Settings page's Shelf group lists the five idle times and picking one sets the setting.
+#[gpui::test]
+fn the_settings_page_offers_the_idle_times(cx: &mut TestAppContext) {
+    use crate::popup::{Monitor, ScreenRect};
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\s", vec![file("a.txt", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\s");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\s"));
+    start(cx, &[(r"C:\s\a.txt", false)], Some("hunter2"));
+    let scale = cx.update(|window, _| window.scale_factor());
+    crate::popup::set_test_monitors(vec![Monitor {
+        bounds: ScreenRect::new(0, 0, 8000, 6000),
+        work: ScreenRect::new(0, 0, 8000, 6000),
+        scale,
+    }]);
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(3000.)));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    ws.update(cx, |ws, cx| {
+        ws.settings_category_for_test(&t!("settings.files"), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(settings(cx).shelf_idle_lock, ShelfIdleLock::Off, "off");
+
+    let button = cx
+        .debug_bounds("shelf-idle-lock")
+        .expect("the dropdown is drawn");
+    click_at(cx, button.center());
+    let popup = cx.update(|_, cx| crate::popup::open_popups(cx));
+    assert_eq!(popup.len(), 1, "the list opened in its own window");
+    let mut list = VisualTestContext::from_window(popup[0].into(), &cx.cx);
+    assert!(
+        list.debug_bounds("shelf-idle-lock-4").is_some(),
+        "all five choices are listed"
+    );
+    assert!(
+        list.debug_bounds("shelf-idle-lock-5").is_none(),
+        "no sixth choice"
+    );
+    let option = list
+        .debug_bounds("shelf-idle-lock-1")
+        .expect("3 minutes is listed");
+    click_at(&mut list, option.center());
+    assert_eq!(settings(cx).shelf_idle_lock, ShelfIdleLock::Min3);
 }

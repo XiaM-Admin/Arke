@@ -732,6 +732,8 @@ impl Workspace {
                         }
                         if right {
                             store.update(cx, crate::shelf::ShelfStore::unlock);
+                            // The idle auto-lock starts counting from this unlock.
+                            Self::shelf_rearm_idle(cx);
                             open.update(cx, crate::shelf_lock::ShelfLockDialog::finish);
                         } else {
                             open.update(cx, |dialog, cx| dialog.set_wrong(true, cx));
@@ -783,6 +785,29 @@ impl Workspace {
         self.shelf_lock = None;
         self.focus_active(window, cx);
         cx.notify();
+    }
+
+    /// The settings' idle delay after which an unlocked shelf locks itself, if asked for.
+    fn shelf_idle(cx: &mut Context<Self>) -> Option<std::time::Duration> {
+        SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .shelf_idle_lock
+            .duration()
+    }
+
+    /// Keyboard, mouse or wheel input in this window: the shelf's idle auto-lock counts from now,
+    /// so it never seals the shelf while the user is still there.
+    fn shelf_input(cx: &mut Context<Self>) {
+        let idle = Self::shelf_idle(cx);
+        crate::shelf::ShelfStore::global(cx).update(cx, |s, cx| s.note_input(idle, cx));
+    }
+
+    /// Arms (or stops) the shelf's idle auto-lock from the current settings: after unlocking and
+    /// after a settings change. A locked shelf, no password or the setting off stops it.
+    fn shelf_rearm_idle(cx: &mut Context<Self>) {
+        let idle = Self::shelf_idle(cx);
+        crate::shelf::ShelfStore::global(cx).update(cx, |s, cx| s.arm_idle(idle, cx));
     }
 
     #[cfg(test)]
@@ -1071,6 +1096,8 @@ impl Workspace {
             this.sync_accent_input(window, cx);
             this.start_from_settings(&store, window, cx);
             this.sync_nav_buttons(cx);
+            // The shelf's idle auto-lock follows the new delay (or stops when turned off).
+            Self::shelf_rearm_idle(cx);
             cx.notify();
         });
         // Saved workspaces show in the sidebar and Ctrl+T.
@@ -2635,6 +2662,8 @@ impl Workspace {
 
     /// Ctrl+1..8 switches to tab N, Ctrl+9 to the last tab, as in browsers.
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Any key is input: the shelf's idle auto-lock counts from now.
+        Self::shelf_input(cx);
         let ks = &event.keystroke;
         if !ks.modifiers.control || ks.modifiers.alt || ks.modifiers.shift {
             return;
@@ -3815,6 +3844,19 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::focus_prev_stop))
             .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
                 this.peek_pointer_moved(e, cx);
+                Self::shelf_input(cx);
+            }))
+            // Any input keeps the shelf's idle auto-lock from firing.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _: &MouseDownEvent, _, cx| Self::shelf_input(cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|_, _: &gpui::MouseUpEvent, _, cx| Self::shelf_input(cx)),
+            )
+            .on_scroll(cx.listener(|_, _: &gpui::ScrollEvent, _, cx| {
+                Self::shelf_input(cx);
             }))
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::open_command_palette))

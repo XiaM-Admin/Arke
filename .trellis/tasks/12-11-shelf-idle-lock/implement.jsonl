@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/arke-app/backend/settings-json.md", "reason": "设置枚举 serde 演进契约（snake_case、serde(other)、默认值、备份导入导出）"}
+{"file": ".trellis/spec/arke-app/backend/shelf-lock.md", "reason": "暂存架锁定契约与解锁手势先例；自动上锁即另一个 lock 调用方"}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "测试隔离与全量基线对比规则"}
+{"file": ".trellis/spec/arke-app/backend/directory-structure.md", "reason": "改动文件放置与模块约定"}

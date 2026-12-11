@@ -14,7 +14,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arke_core::Fs;
 use base64::Engine as _;
@@ -331,6 +331,10 @@ pub(crate) fn default_path() -> Option<PathBuf> {
 }
 
 /// The app-wide shelf, shared by every window and tab.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts: sealed, file read, items edited, password edited"
+)]
 pub(crate) struct ShelfStore {
     shelf: Shelf,
     /// The password, if one is set. Saved with the items.
@@ -351,6 +355,12 @@ pub(crate) struct ShelfStore {
     writer: Option<flume::Sender<(Vec<ShelfItem>, Option<LockConfig>)>>,
     save_task: Option<Task<()>>,
     check_task: Option<Task<()>>,
+    /// The last keyboard, mouse or wheel input in an Arke window: the idle auto-lock counts from it.
+    last_input: Instant,
+    /// When the armed idle auto-lock seals the shelf; `None` while none is armed.
+    idle_until: Option<Instant>,
+    /// The timer waiting for [`Self::idle_until`]; dropping it cancels the wait.
+    idle_task: Option<Task<()>>,
 }
 
 struct GlobalShelf(Entity<ShelfStore>);
@@ -361,7 +371,7 @@ impl ShelfStore {
     /// Creates the shelf and reads the file in the background. `None` keeps it in memory only
     /// (tests, benchmarks).
     pub(crate) fn init(path: Option<PathBuf>, cx: &mut App) -> Entity<Self> {
-        let store = cx.new(|_| Self {
+        let store = cx.new(|cx| Self {
             shelf: Shelf::default(),
             lock: None,
             locked: false,
@@ -373,6 +383,9 @@ impl ShelfStore {
             writer: None,
             save_task: None,
             check_task: None,
+            last_input: cx.background_executor().now(),
+            idle_until: None,
+            idle_task: None,
         });
         cx.set_global(GlobalShelf(store.clone()));
         let Some(path) = path else {
@@ -451,6 +464,7 @@ impl ShelfStore {
         self.lock = Some(config);
         if lock_now {
             self.locked = true;
+            self.stop_idle();
         }
         self.lock_edited = true;
         self.schedule_save(cx);
@@ -464,12 +478,14 @@ impl ShelfStore {
         }
         self.locked = false;
         self.lock_edited = true;
+        self.stop_idle();
         self.schedule_save(cx);
         cx.notify();
     }
 
     /// Seals the session until the password is entered again (it stays saved).
     pub(crate) fn lock(&mut self, cx: &mut Context<Self>) {
+        self.stop_idle();
         if self.lock.is_some() && !self.locked {
             self.locked = true;
             cx.notify();
@@ -492,8 +508,100 @@ impl ShelfStore {
         self.lock_edited = true;
         self.shelf.clear();
         self.edited = true;
+        self.stop_idle();
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    /// Keyboard, mouse or wheel input in an Arke window: the idle auto-lock counts from now, so
+    /// the armed timer waits longer instead of sealing the shelf early. `idle` is the settings'
+    /// delay (`None`: off, as without the setting).
+    pub(crate) fn note_input(&mut self, idle: Option<Duration>, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        self.last_input = now;
+        match (self.idle_until, idle) {
+            // Armed: the wait goes on, and its next look sees the new deadline. Arming a fresh
+            // timer on every mouse move would be work for nothing.
+            (Some(_), Some(idle)) => self.idle_until = Some(now + idle),
+            _ => self.arm_idle(idle, cx),
+        }
+    }
+
+    /// Arms the idle auto-lock, replacing one already waiting: it seals the shelf `idle` after the
+    /// last input, while a password is set and the shelf is open. `None`, a sealed shelf and no
+    /// password stop it.
+    pub(crate) fn arm_idle(&mut self, idle: Option<Duration>, cx: &mut Context<Self>) {
+        // Dropping the old timer cancels its wait.
+        self.stop_idle();
+        let Some(idle) = idle.filter(|_| !self.locked && self.lock.is_some()) else {
+            return;
+        };
+        self.idle_until = Some(self.last_input + idle);
+        self.idle_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let now = cx.background_executor().now();
+                let Ok(Some(left)) = this.update(cx, |store, _| store.idle_left(now)) else {
+                    return;
+                };
+                cx.background_executor().timer(left).await;
+                // Input may have moved the deadline while this timer waited: wait out the rest.
+                if !matches!(
+                    this.update(cx, |store, cx| store
+                        .idle_fired(cx.background_executor().now(), cx)),
+                    Ok(false)
+                ) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Stops the idle auto-lock: nothing is armed any more.
+    fn stop_idle(&mut self) {
+        self.idle_until = None;
+        self.idle_task = None;
+    }
+
+    /// How long the armed idle auto-lock still waits at `now`; `None`: it is done (sealed, or no
+    /// password to seal it with).
+    fn idle_left(&self, now: Instant) -> Option<Duration> {
+        if self.locked || self.lock.is_none() {
+            return None;
+        }
+        Some(self.idle_until?.saturating_duration_since(now))
+    }
+
+    /// The idle auto-lock's timer woke: seals the shelf once the delay is up. Says `false` when
+    /// newer input moved the deadline, so the timer waits the rest; `true` ends it.
+    fn idle_fired(&mut self, now: Instant, cx: &mut Context<Self>) -> bool {
+        let Some(left) = self.idle_left(now) else {
+            self.stop_idle();
+            return true;
+        };
+        if !left.is_zero() {
+            return false;
+        }
+        // Exactly like "Lock now": every window seals at once (the store is shared).
+        self.lock(cx);
+        true
+    }
+
+    /// Whether an idle auto-lock is waiting (the tests' way in: real delays are minutes).
+    #[cfg(test)]
+    pub(crate) const fn idle_armed_for_test(&self) -> bool {
+        self.idle_task.is_some()
+    }
+
+    /// When the armed idle auto-lock will seal the shelf, for the tests that move the deadline.
+    #[cfg(test)]
+    pub(crate) const fn idle_deadline_for_test(&self) -> Option<Instant> {
+        self.idle_until
+    }
+
+    /// When Arke last saw keyboard, mouse or wheel input (the tests check the input hooks).
+    #[cfg(test)]
+    pub(crate) const fn last_input_for_test(&self) -> Instant {
+        self.last_input
     }
 
     /// Adds items; returns how many were new. Sealed while locked.

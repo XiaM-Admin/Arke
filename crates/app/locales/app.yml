@@ -3972,6 +3972,62 @@ settings.shelf_unlock_gesture_triple:
   es: Triple clic
   pt-BR: Clique triplo
   ja: トリプルクリック
+settings.shelf_idle_lock:
+  en: "Lock the shelf when idle"
+  zh-TW: "閒置時自動鎖定暫存架"
+  zh-CN: "闲置时自动锁定暂存架"
+  de: "Ablage bei Inaktivität sperren"
+  es: "Bloquear la bandeja si hay inactividad"
+  pt-BR: "Bloquear a prateleira quando ociosa"
+  ja: "アイドル時にシェルフをロック"
+settings.shelf_idle_lock_desc:
+  en: "Lock an unlocked shelf after this long with no keyboard, mouse or wheel input in Arke; activity in other apps does not count"
+  zh-TW: "在 Arke 中沒有鍵盤、滑鼠或滾輪輸入這麼久後，重新鎖定已解鎖的暫存架；其他程式的操作不算"
+  zh-CN: "在 Arke 中没有键盘、鼠标或滚轮输入这么久后，重新锁定已解锁的暂存架；其他程序的操作不算"
+  de: "Sperrt eine entsperrte Ablage, wenn so lange keine Tastatur-, Maus- oder Rad-Eingabe in Arke erfolgt; Eingaben in anderen Apps zählen nicht"
+  es: "Bloquea una bandeja desbloqueada tras este tiempo sin teclado, ratón ni rueda en Arke; la actividad en otras aplicaciones no cuenta"
+  pt-BR: "Bloqueia uma prateleira desbloqueada após este tempo sem teclado, mouse ou roda no Arke; atividades em outros aplicativos não contam"
+  ja: "Arke 内でキーボード・マウス・ホイール入力がこれだけないと、ロック解除中のシェルフを再ロックします（他のアプリの操作は数えません）"
+settings.shelf_idle_lock_off:
+  en: "Off"
+  zh-TW: "關閉"
+  zh-CN: "关闭"
+  de: "Aus"
+  es: "Desactivado"
+  pt-BR: "Desativado"
+  ja: "オフ"
+settings.shelf_idle_lock_min3:
+  en: "3 minutes"
+  zh-TW: "3 分鐘"
+  zh-CN: "3 分钟"
+  de: "3 Minuten"
+  es: "3 minutos"
+  pt-BR: "3 minutos"
+  ja: "3 分"
+settings.shelf_idle_lock_min7:
+  en: "7 minutes"
+  zh-TW: "7 分鐘"
+  zh-CN: "7 分钟"
+  de: "7 Minuten"
+  es: "7 minutos"
+  pt-BR: "7 minutos"
+  ja: "7 分"
+settings.shelf_idle_lock_min10:
+  en: "10 minutes"
+  zh-TW: "10 分鐘"
+  zh-CN: "10 分钟"
+  de: "10 Minuten"
+  es: "10 minutos"
+  pt-BR: "10 minutos"
+  ja: "10 分"
+settings.shelf_idle_lock_min30:
+  en: "30 minutes"
+  zh-TW: "30 分鐘"
+  zh-CN: "30 分钟"
+  de: "30 Minuten"
+  es: "30 minutos"
+  pt-BR: "30 minutos"
+  ja: "30 分"
 menu.open_terminal:
   en: "Open in Terminal"
   zh-TW: "在終端機開啟"

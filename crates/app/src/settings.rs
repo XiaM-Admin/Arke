@@ -166,6 +166,35 @@ impl ShelfUnlockGesture {
     }
 }
 
+/// How long an unlocked shelf with a password stays open without any keyboard, mouse or wheel
+/// input in an Arke window before it locks itself again (off by default).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ShelfIdleLock {
+    Min3,
+    Min7,
+    Min10,
+    Min30,
+    /// Last: `serde(other)` is only allowed on the last unit variant, and unknown values fall here.
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+impl ShelfIdleLock {
+    /// Time without input after which the shelf locks itself; `None`: never, as without the
+    /// setting.
+    pub(crate) const fn duration(self) -> Option<Duration> {
+        match self {
+            Self::Min3 => Some(Duration::from_mins(3)),
+            Self::Min7 => Some(Duration::from_mins(7)),
+            Self::Min10 => Some(Duration::from_mins(10)),
+            Self::Min30 => Some(Duration::from_mins(30)),
+            Self::Off => None,
+        }
+    }
+}
+
 /// Dark, light, or follow the system.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -754,6 +783,9 @@ pub(crate) struct Settings {
     /// Clicks on the shelf's row while it is locked: one toggles it (off), two or three open its
     /// password dialog instead (`workspace_shelf.rs`).
     pub(crate) shelf_unlock_gesture: ShelfUnlockGesture,
+    /// Locks an unlocked shelf with a password again after this long without keyboard, mouse or
+    /// wheel input in Arke (off by default; `shelf.rs`, `ShelfStore`).
+    pub(crate) shelf_idle_lock: ShelfIdleLock,
     /// Compute folder sizes in the background (local disks only).
     pub(crate) folder_sizes: bool,
     /// Treat dot-prefixed items (`.git`, `.vscode`) as hidden.
@@ -956,6 +988,7 @@ impl Default for Settings {
             external_copy: String::new(),
             empty_double_click: EmptyDoubleClickAction::default(),
             shelf_unlock_gesture: ShelfUnlockGesture::default(),
+            shelf_idle_lock: ShelfIdleLock::default(),
             folder_sizes: true,
             hide_dotfiles: false,
             show_protected: false,
@@ -2006,6 +2039,62 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unknown.shelf_unlock_gesture, ShelfUnlockGesture::Off);
+    }
+
+    /// An open shelf stays open until the user asks for it to lock itself after a while.
+    #[test]
+    fn shelf_idle_lock_is_off_by_default() {
+        assert_eq!(
+            Settings::default().shelf_idle_lock,
+            ShelfIdleLock::Off,
+            "off unless asked for"
+        );
+        assert_eq!(
+            parse_settings(b"{}", Path::new("settings.json"))
+                .unwrap()
+                .shelf_idle_lock,
+            ShelfIdleLock::Off
+        );
+        assert_eq!(ShelfIdleLock::default().duration(), None, "no timer");
+    }
+
+    /// Every idle time round-trips through settings.json (and an exported backup) and means the
+    /// minutes it says; a value this version doesn't know (one added later) falls back to off
+    /// instead of failing the whole file.
+    #[test]
+    fn shelf_idle_lock_changes_round_trip() {
+        use ShelfIdleLock::*;
+        for (idle, key, minutes) in [
+            (Min3, "min3", 3),
+            (Min7, "min7", 7),
+            (Min10, "min10", 10),
+            (Min30, "min30", 30),
+            (Off, "off", 0),
+        ] {
+            let json = format!(r#"{{"shelf_idle_lock": "{key}"}}"#);
+            let s = parse_settings(json.as_bytes(), Path::new("settings.json")).unwrap();
+            assert_eq!(s.shelf_idle_lock, idle, "{key} is read back");
+            assert_eq!(
+                idle.duration(),
+                (minutes > 0).then(|| Duration::from_secs(minutes * 60)),
+                "{key} waits that long"
+            );
+            let saved = serde_json::to_value(&s).unwrap();
+            assert_eq!(saved["shelf_idle_lock"], key, "{key} is saved back");
+            assert_eq!(
+                parse_export(&export_json(&s).unwrap())
+                    .unwrap()
+                    .shelf_idle_lock,
+                idle,
+                "{key} goes through a backup"
+            );
+        }
+        let unknown = parse_settings(
+            br#"{"shelf_idle_lock": "min45"}"#,
+            Path::new("settings.json"),
+        )
+        .unwrap();
+        assert_eq!(unknown.shelf_idle_lock, ShelfIdleLock::Off);
     }
 
     /// The file list keeps opening Ctrl+double-clicked folders in the background unless the user

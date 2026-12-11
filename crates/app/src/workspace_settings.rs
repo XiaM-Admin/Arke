@@ -31,8 +31,8 @@ use crate::keynav::KeyStop;
 use crate::scrollbar::ScrollbarDrag;
 use crate::settings::{
     Accent, CtrlDoubleClickTab, DarkShade, Density, EmptyDoubleClickAction, FolderOrder, Language,
-    LastTabAction, Material, NavScope, NewTabAction, Settings, SettingsStore, ShelfUnlockGesture,
-    SortBy, StartLocation, TabLayout, ThemeMode, Tint,
+    LastTabAction, Material, NavScope, NewTabAction, Settings, SettingsStore, ShelfIdleLock,
+    ShelfUnlockGesture, SortBy, StartLocation, TabLayout, ThemeMode, Tint,
 };
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{self, UiFont as _};
@@ -2027,31 +2027,51 @@ impl Workspace {
         ));
         files.push(group(
             Some(t!("settings.group_shelf")),
-            vec![card(
-                Icon::Shelf,
-                t!("settings.shelf_unlock_gesture"),
-                Some(t!("settings.shelf_unlock_gesture_desc")),
-                choice(
-                    "shelf-unlock-gesture",
-                    &[
-                        (
-                            ShelfUnlockGesture::Off,
-                            t!("settings.shelf_unlock_gesture_off"),
-                        ),
-                        (
-                            ShelfUnlockGesture::Double,
-                            t!("settings.shelf_unlock_gesture_double"),
-                        ),
-                        (
-                            ShelfUnlockGesture::Triple,
-                            t!("settings.shelf_unlock_gesture_triple"),
-                        ),
-                    ],
-                    s.shelf_unlock_gesture,
-                    |st, v| st.shelf_unlock_gesture = v,
-                    ui,
+            vec![
+                card(
+                    Icon::Shelf,
+                    t!("settings.shelf_unlock_gesture"),
+                    Some(t!("settings.shelf_unlock_gesture_desc")),
+                    choice(
+                        "shelf-unlock-gesture",
+                        &[
+                            (
+                                ShelfUnlockGesture::Off,
+                                t!("settings.shelf_unlock_gesture_off"),
+                            ),
+                            (
+                                ShelfUnlockGesture::Double,
+                                t!("settings.shelf_unlock_gesture_double"),
+                            ),
+                            (
+                                ShelfUnlockGesture::Triple,
+                                t!("settings.shelf_unlock_gesture_triple"),
+                            ),
+                        ],
+                        s.shelf_unlock_gesture,
+                        |st, v| st.shelf_unlock_gesture = v,
+                        ui,
+                    ),
                 ),
-            )],
+                card(
+                    Icon::Lock,
+                    t!("settings.shelf_idle_lock"),
+                    Some(t!("settings.shelf_idle_lock_desc")),
+                    choice(
+                        "shelf-idle-lock",
+                        &[
+                            (ShelfIdleLock::Off, t!("settings.shelf_idle_lock_off")),
+                            (ShelfIdleLock::Min3, t!("settings.shelf_idle_lock_min3")),
+                            (ShelfIdleLock::Min7, t!("settings.shelf_idle_lock_min7")),
+                            (ShelfIdleLock::Min10, t!("settings.shelf_idle_lock_min10")),
+                            (ShelfIdleLock::Min30, t!("settings.shelf_idle_lock_min30")),
+                        ],
+                        s.shelf_idle_lock,
+                        |st, v| st.shelf_idle_lock = v,
+                        ui,
+                    ),
+                ),
+            ],
         ));
         search::page(SORTING);
         let sorting = regroup(
