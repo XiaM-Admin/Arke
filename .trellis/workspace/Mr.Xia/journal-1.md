@@ -919,3 +919,26 @@ Quick Look's video playback stopped rebuilding the window under a card that cove
 ### Status
 
 [OK] **Completed**
+
+
+## Session 32: Shelf unlock click gesture setting
+<!-- trellis-session: v=2 fp=1cad47ba887d88d0 -->
+
+**Date**: 2026-12-11
+**Task**: Shelf unlock click gesture setting
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+新增可选设置：锁定暂存架的解锁点击手势。Settings 增加 ShelfUnlockGesture{Double,Triple,Off}（serde snake_case、serde(other) 回退 Off、默认关）；设置页 Files→Shelf 小节三选一下拉（关闭/双击/三击）；开启后锁定行单击完全无反应，双击/三击达到次数直接弹密码对话框（不展开占位）；键盘/读屏、右键“解锁…”菜单、占位解锁按钮、窄轨均豁免；对话框 veil 忽略 click_count>1 的尾击，避免开框手势把自己关掉。7 语言 6 新键。验证：暂存架 40 测试、Settings 77 测试全绿；全量 2004 过/13 失败与上轮基线逐名一致（环境/既有）；fmt/clippy 干净。spec shelf-lock.md 增补手势契约。定向提交 b56550c（app.yml 经 hunk 过滤，未混入 Excel 在途改动）。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b56550c` | feat(shelf): optional double or triple click to start unlocking |
+
+### Status
+
+[OK] **Completed**
