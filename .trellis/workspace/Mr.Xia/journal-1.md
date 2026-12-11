@@ -846,6 +846,15 @@ Text Quick Look gained selection, copy, find, in-place editing with IME and save
 
 Quick Look's video playback stopped rebuilding the window under a card that covers it, coalesces frame bursts, and gives a video's frames one GPU texture instead of a new one each frame; spec media-hosts.md records the per-frame UI contract.
 
+### Main Changes
+
+- `Explorer::look_fills_window` (theater/fullscreen with a card up, false while the card fades out) leaves `list_body` and `render_preview_appearing` unbuilt; `#file-list` (focus and ~40 key handlers), the paper and the toasts stay, so keys, scroll and toasts survive the mode
+- `MediaCache::keep` / `Pins::keep` copy a hidden view's last wishes into the frame (`Wishes: Clone`), so its thumbnails are pinned rather than evicted while the card is up
+- `consume_video_events` drains the channel per wakeup and builds only the newest frame of a batch; the rest are dropped before any copy or upload, and one batch is one `cx.notify`
+- `DirectXAtlasTextures::push_texture` gives a tile of 1 MP or more a texture two tiles tall (with a one-tile fallback if the allocator refuses), and `VideoView::previous` keeps the frame before `live` for one more frame: consecutive video frames alternate in one texture instead of the driver creating and freeing a ~15 MB texture per frame
+- The first attempt skipped the whole paper and lost the list's focus, which took every key with it (the second `T` did nothing); `t_fills_the_window_and_gives_the_card_back` caught it, so the list's own element stays
+- media-hosts.md records the contract; the task dir holds prd/design/implement
+
 ### Git Commits
 
 | Hash | Message |
@@ -853,6 +862,13 @@ Quick Look's video playback stopped rebuilding the window under a card that cove
 | `3286062` | fix(preview): stop a long Quick Look video from stalling the window |
 | `f6e7965` | docs(trellis): record the Quick Look video stutter fix |
 | `62d5236` | chore(task): archive 12-11-quick-look-video-stutter |
+
+### Testing
+
+- [OK] `cargo check -p arke-app --all-targets` and `cargo check -p gpui-pre-windows` clean (only the pre-existing `vlc.rs` `as`-cast warnings); clippy reports nothing in the touched app files
+- [OK] `cargo test -p arke-app --bins -- tests::preview_video media_budget`: 112 passed, including `theater_stops_building_the_list_it_hides` (rows absent in theater, back in the plain card) and `a_view_kept_without_drawing_keeps_its_wishes` (pins survive a kept view)
+- [--] `test_video_frames_share_the_texture_they_alternate_in` (WARP) cannot run here: the `gpui-pre-windows` test target fails to compile with a pre-existing `#[test]` recursion-limit error in `directx_renderer.rs`; the atlas change therefore ships with a one-tile fallback
+- [--] No real-window measurement: `ARKE_FRAME_LOG` run against the 16-hour 1080p30 sample needs the main desktop, which was not authorised this session
 
 ### Status
 
