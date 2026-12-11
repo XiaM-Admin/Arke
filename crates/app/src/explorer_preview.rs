@@ -89,10 +89,10 @@ use crate::text_input::TextInput;
 use crate::theme::{self, UiFont as _};
 use crate::video_positions::RESUME_MIN_MS;
 pub(crate) use pdf_pane::RenderedPage;
-#[cfg(test)]
-pub(crate) use text::take_built_rows_for_test;
 use text::{Reader, TextHead, TextSource};
 pub(crate) use text::{TextDoc, TextUpdate};
+#[cfg(test)]
+pub(crate) use text::{take_built_rows_for_test, take_decor_for_test};
 
 /// Delay after the cursor stops before reading, so holding an arrow key doesn't read every row. The
 /// test clock doesn't advance on its own, so tests skip the delay.
@@ -6536,7 +6536,9 @@ impl Explorer {
         } else {
             return;
         };
-        let max = (self.look_area().height - view.size.height).max(Pixels::ZERO);
+        // The text's own scroll range, not the stage's: the stage is the viewport, so its height
+        // says nothing about how far the text can scroll.
+        let max = self.look_scroll.max_offset().y.max(Pixels::ZERO);
         self.look_scroll
             .set_offset(point(offset.x, (-want).clamp(-max, Pixels::ZERO)));
         cx.notify();

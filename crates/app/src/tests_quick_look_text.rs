@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::explorer::PreviewBody;
+use crate::explorer::take_decor_for_test;
 use gpui::{EntityInputHandler, Modifiers, MouseButton, px};
 
 /// Quick Look open on `a.txt` in `C:\q`, holding `body`.
@@ -71,6 +72,25 @@ fn ctrl_a_selects_the_text_and_ctrl_c_copies_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_selection_is_painted_over_the_text(cx: &mut TestAppContext) {
+    let (_view, cx) = text_look(cx, "hello\nworld");
+    take_decor_for_test();
+    cx.simulate_keystrokes("ctrl-a");
+    cx.run_until_parked();
+    let text = cx.debug_bounds("preview-text").expect("text drawn");
+    let (quads, x, y) = take_decor_for_test();
+    assert!(quads > 0, "the selection draws quads");
+    assert!(
+        x >= f32::from(text.left()) && x < f32::from(text.right()),
+        "the selection starts at the text, not the window: x {x} in {text:?}"
+    );
+    assert!(
+        y >= f32::from(text.top()) && y < f32::from(text.bottom()),
+        "the selection sits in the text, not the window: y {y} in {text:?}"
+    );
+}
+
+#[gpui::test]
 fn dragging_over_the_text_selects_it(cx: &mut TestAppContext) {
     let (view, cx) = text_look(cx, "alpha beta\ngamma delta");
     let text = cx.debug_bounds("preview-text").expect("the text drawn");
@@ -87,6 +107,36 @@ fn dragging_over_the_text_selects_it(cx: &mut TestAppContext) {
     assert!(
         "alpha beta".contains(copied.lines().next().unwrap_or("")),
         "the first line of the selection: {copied:?}"
+    );
+}
+
+#[gpui::test]
+fn clicking_a_line_while_scrolled_keeps_the_text_in_place(cx: &mut TestAppContext) {
+    let body: String = (0..100).map(|ix| format!("line {ix:03}\n")).collect();
+    let (view, cx) = text_look(cx, &body);
+    // Down far enough that line 6 sits inside the top margin of the view.
+    view.update(cx, |v, _| {
+        v.look_scroll.set_offset(gpui::point(px(0.), px(-100.)))
+    });
+    cx.run_until_parked();
+    let line = cx.debug_bounds("preview-line-6").expect("line 6 drawn");
+    // Debug bounds are content coordinates; the view is scrolled down 100 px, so the row sits
+    // 100 px higher on screen.
+    let at =
+        line.origin - gpui::point(px(0.), px(100.)) + gpui::point(px(90.), line.size.height / 2.);
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let (head, y) = view.update(cx, |v, _| {
+        (
+            v.look_text_sel.map(|sel| sel.head.line),
+            f32::from(v.look_scroll.offset().y),
+        )
+    });
+    assert_eq!(head, Some(6), "the click lands on the line under it");
+    assert!(
+        y < -50.,
+        "the view stays where it was, not back at the top (offset {y})"
     );
 }
 

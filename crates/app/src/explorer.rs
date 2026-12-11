@@ -113,7 +113,7 @@ pub(crate) use preview::PreviewBody;
 #[cfg(test)]
 pub(crate) use preview::VideoUiState;
 #[cfg(test)]
-pub(crate) use preview::{Saved, saved_since, take_built_rows_for_test};
+pub(crate) use preview::{Saved, saved_since, take_built_rows_for_test, take_decor_for_test};
 pub(crate) use top_bar::TitleLayout;
 
 pub(crate) use ops::commit_problem;

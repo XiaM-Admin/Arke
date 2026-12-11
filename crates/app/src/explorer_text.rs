@@ -207,12 +207,20 @@ impl TextDecor<'_> {
 thread_local! {
     /// Line rows built since the last [`take_built_rows_for_test`]: every one is shaped.
     static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The last decor pass: `(quads, first x, first y)` in window coordinates.
+    static DECOR: std::cell::Cell<(usize, f32, f32)> = const { std::cell::Cell::new((0, 0., 0.)) };
 }
 
 /// Tests: line rows built (and so shaped) since the last call.
 #[cfg(test)]
 pub(crate) fn take_built_rows_for_test() -> usize {
     BUILT.with(|built| built.replace(0))
+}
+
+/// Tests: the last decor pass's quad count and first quad origin, in window coordinates.
+#[cfg(test)]
+pub(crate) fn take_decor_for_test() -> (usize, f32, f32) {
+    DECOR.with(|decor| decor.replace((0, 0., 0.)))
 }
 
 /// A line's text and highlight ranges, cloned out of the document for a frame.
@@ -1884,7 +1892,9 @@ pub(super) fn text_pos_at(
             &len,
         );
     }
-    let content = pos - view.origin + scroll.offset();
+    // `offset` is the content's offset from the viewport (negative when scrolled down), so it is
+    // subtracted, not added: a point 100 px down the viewport is 100 px further into the content.
+    let content = pos - view.origin - scroll.offset();
     let row = ((content.y - look.pad()).max(Pixels::ZERO) / line_h).floor() as u64;
     let line = {
         let layout = layout.borrow();
@@ -2074,6 +2084,10 @@ fn decor_canvas(
             if text.is_empty() && decor.caret.is_none() {
                 return quads;
             }
+            // `paint_quad` takes window coordinates; the quads below are laid out from the row's
+            // top-left, so every one is shifted by the row's origin.
+            let ox = bounds.origin.x;
+            let oy = bounds.origin.y;
             let text_w = (bounds.size.width - text_x - right).max(px(1.));
             let style = window.text_style();
             let font_size = style.font_size.to_pixels(window.rem_size());
@@ -2146,7 +2160,7 @@ fn decor_canvas(
                     }
                     quads.push(fill(
                         Bounds::new(
-                            point(text_x + x1, line_h * row as f32),
+                            point(ox + text_x + x1, oy + line_h * row as f32),
                             size(x2 - x1, line_h),
                         ),
                         selection,
@@ -2177,7 +2191,7 @@ fn decor_canvas(
                     }
                     quads.push(fill(
                         Bounds::new(
-                            point(text_x + p1.x, line_h * row as f32),
+                            point(ox + text_x + p1.x, oy + line_h * row as f32),
                             size(p2.x - p1.x, line_h),
                         ),
                         hit_color,
@@ -2190,13 +2204,22 @@ fn decor_canvas(
                     let row = (f32::from(pos.y) / f32::from(line_h)).round();
                     quads.push(fill(
                         Bounds::new(
-                            point(text_x + pos.x, line_h * row + px(1.)),
+                            point(ox + text_x + pos.x, oy + line_h * row + px(1.)),
                             size(px(1.5), line_h - px(2.)),
                         ),
                         theme::signal(),
                     ));
                 }
             }
+            #[cfg(test)]
+            DECOR.with(|last| {
+                let first = quads.first();
+                last.set((
+                    quads.len(),
+                    first.map_or(0., |quad| f32::from(quad.bounds.origin.x)),
+                    first.map_or(0., |quad| f32::from(quad.bounds.origin.y)),
+                ));
+            });
             quads
         },
         |_, quads: Vec<PaintQuad>, window, _| {
