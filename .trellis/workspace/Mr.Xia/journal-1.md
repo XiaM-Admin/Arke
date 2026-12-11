@@ -873,3 +873,26 @@ Quick Look's video playback stopped rebuilding the window under a card that cove
 ### Status
 
 [OK] **Completed**
+
+
+## Session 30: Shelf lock with password
+<!-- trellis-session: v=2 fp=978ab2c9d79a5b60 -->
+
+**Date**: 2026-12-11
+**Task**: Shelf lock with password
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+暂存架密码锁落地上线：UI 门禁（shelf.json v2 增加加盐迭代 SHA-256 lock 字段，路径仍明文），每次启动即锁定，会话内解锁全窗口共享；五模式密码对话框（解锁/设置/修改/移除/忘记重置），锁定态完全密封（条目/数量/复制移动清空/拖出全部隐藏，拖入与 Ctrl+Shift+A 拒绝并提示）；7 语言文案 + lock.svg 图标。修复加载期竞态（edited 与 lock_edited 分离、加载前不写盘）。验证：shelf 相关 31 测试全绿；全量 1995 过/13 失败均为环境或既有基线（中文排序 locale、DNS、81146fc 起的 i18n 守卫、串行态抖动，单独复跑 11 项通过）。工作区混有 Excel 压缩在途任务，提交经 hunk 级过滤仅含本任务 26 文件。spec 新增 arke-app/backend/shelf-lock.md。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `363d90d` | feat(shelf): lock the shelf behind a password |
+
+### Status
+
+[OK] **Completed**
