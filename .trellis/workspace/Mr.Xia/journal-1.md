@@ -942,3 +942,26 @@ Quick Look's video playback stopped rebuilding the window under a card that cove
 ### Status
 
 [OK] **Completed**
+
+
+## Session 33: Shelf idle auto-lock setting
+<!-- trellis-session: v=2 fp=bf55f041f557471a -->
+
+**Date**: 2026-12-11
+**Task**: Shelf idle auto-lock setting
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+新增可选设置：暂存架闲置自动上锁。Settings 增加 ShelfIdleLock{Min3,Min7,Min10,Min30,Off}（serde snake_case、serde(other) 回退 Off、默认关）；设置页 Shelf 分组新增下拉（关闭/3/7/10/30 分钟）。ShelfStore 维护 last_input+idle_until 截止时间与单一定时任务：解锁即武装，任意 Arke 窗口键鼠/滚轮输入后移截止时间，到点与“立即锁定”相同地封存全部窗口；手动上锁/移除密码/重置/关闭设置均撤销计时；Workspace 根节点挂输入钩子并观察 SettingsStore 变更重新武装。测试利用 GPUI 虚拟时钟 advance_clock 确定性验证（到点自锁、输入推迟、设置开关、输入钩子、设置页五项、settings round-trip）；shelf 47 测试、settings 80 测试全绿；全量 2011/13/48 与基线名单一致（均环境性）。spec shelf-lock.md 增补闲置契约。提交 ea68aa9（工作区干净，无需 hunk 过滤）。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ea68aa9` | feat(shelf): optional idle auto-lock after 3, 7, 10 or 30 minutes |
+
+### Status
+
+[OK] **Completed**
