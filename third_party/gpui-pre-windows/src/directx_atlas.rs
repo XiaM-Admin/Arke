@@ -15,6 +15,10 @@ use gpui::{
 
 pub(crate) struct DirectXAtlas(Mutex<AtlasState<DirectXAtlasTextures>>);
 
+/// A tile at least this large is a picture rather than a glyph or a thumbnail: it may arrive
+/// again next frame (see the texture sizing in `DirectXAtlasTextures::push_texture`).
+const BIG_TILE_PIXELS: u64 = 1024 * 1024;
+
 struct DirectXAtlasTextures {
     device: ID3D11Device,
     device_context: ID3D11DeviceContext,
@@ -152,7 +156,12 @@ impl DirectXAtlasTextures {
             }
         }
 
-        let texture = self.push_texture(size, texture_kind)?;
+        let texture = self.push_texture(size, texture_kind, true)?;
+        if let Some(tile) = texture.allocate(size) {
+            return Some(tile);
+        }
+        // The tall texture would not take it: one tile's worth is what has always worked.
+        let texture = self.push_texture(size, texture_kind, false)?;
         texture.allocate(size)
     }
 
@@ -160,6 +169,7 @@ impl DirectXAtlasTextures {
         &mut self,
         min_size: Size<DevicePixels>,
         kind: AtlasTextureKind,
+        tall: bool,
     ) -> Option<&mut DirectXAtlasTexture> {
         const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
             width: DevicePixels(1024),
@@ -172,6 +182,19 @@ impl DirectXAtlasTextures {
             height: DevicePixels(16384),
         };
         let size = min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE);
+        // A video hands the atlas a whole new picture every frame, and the one it replaced is
+        // still on screen until the frame that drew it is over: two tiles are in the air at once.
+        // A texture with room for one leaves the second nowhere to go, and the driver then has to
+        // create a texture and free another for every frame of playback. A large tile gets a
+        // texture tall enough for two, so the two take turns in it instead.
+        let size = if tall && size.width.0 as u64 * size.height.0 as u64 >= BIG_TILE_PIXELS {
+            Size {
+                width: size.width,
+                height: DevicePixels(size.height.0.saturating_mul(2).min(MAX_ATLAS_SIZE.height.0)),
+            }
+        } else {
+            size
+        };
         let pixel_format;
         let bind_flag;
         let bytes_per_pixel;
@@ -416,5 +439,54 @@ mod tests {
 
         let tile_b = insert_tile(&atlas, big_key_b, big);
         assert_eq!(tile_b.texture_id, keeper_tile.texture_id);
+    }
+
+    /// A video's frames: one tile inserted while the frame before it is still on screen, then the
+    /// old one removed, then the next frame. All of them must land in one texture: a texture per
+    /// frame means the driver creates one and frees another for every frame of playback.
+    #[test]
+    fn test_video_frames_share_the_texture_they_alternate_in() {
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+
+        // A 1080p frame on a 1440p window, as Quick Look decodes it.
+        let frame_px = Size {
+            width: DevicePixels(2560),
+            height: DevicePixels(1440),
+        };
+        let live_textures = || {
+            let atlas = atlas.0.lock();
+            atlas
+                .backend
+                .polychrome_textures
+                .textures
+                .iter()
+                .flatten()
+                .count()
+        };
+
+        let first = insert_tile(&atlas, make_image_key(1), frame_px);
+        let second = insert_tile(&atlas, make_image_key(2), frame_px);
+        assert_eq!(
+            second.texture_id, first.texture_id,
+            "the frame that replaced the first landed in another texture"
+        );
+
+        atlas.remove(&make_image_key(1));
+        let third = insert_tile(&atlas, make_image_key(3), frame_px);
+        assert_eq!(
+            third.texture_id, second.texture_id,
+            "the next frame had to make a texture of its own"
+        );
+        assert_eq!(live_textures(), 1, "one texture runs the whole video");
+
+        // Ten seconds of 30 fps later: still the same one, with the two frames trading places.
+        for image_id in 4..=304 {
+            atlas.remove(&make_image_key(image_id - 2));
+            let next = insert_tile(&atlas, make_image_key(image_id), frame_px);
+            assert_eq!(next.texture_id, first.texture_id);
+        }
+        assert_eq!(live_textures(), 1, "no texture was left behind either");
     }
 }

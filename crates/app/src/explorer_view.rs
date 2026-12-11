@@ -1976,6 +1976,13 @@ impl Explorer {
     /// List content: rows, tiles, search results, or the empty/loading state.
     #[allow(clippy::too_many_lines, reason = "one match over every list state")]
     fn list_body(&mut self, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        // A card that fills the window covers the whole list. It is not built then: a playing
+        // video repaints at the video's own frame rate, and every row rebuilt under the card is
+        // work nobody sees — the stutter a long video drags the window into. The list's own
+        // element (its focus and key handlers) still exists around this.
+        if self.look_fills_window() {
+            return div().flex_1().min_h_0().into_any_element();
+        }
         let message = |text: SharedString| {
             div()
                 .flex_1()
@@ -3885,8 +3892,17 @@ impl Render for Explorer {
         crate::a11y::sync(window);
         // What the lists below ask of the media cache this frame replaces what they asked before.
         let (window_id, view) = (window.window_handle().window_id(), cx.entity_id());
-        self.media
-            .update(cx, |m, cx| m.drawing(window_id, view, cx));
+        // A card that fills the window hides the list and the preview pane under it (see
+        // `look_fills_window`): those are not built, and what they wanted last frame stays wanted,
+        // so the thumbnails are still decoded when the card goes.
+        let filled = self.look_fills_window();
+        self.media.update(cx, |m, cx| {
+            if filled {
+                m.keep(window_id, view, cx);
+            } else {
+                m.drawing(window_id, view, cx);
+            }
+        });
         self.before_render(window, cx);
         let searching = self.search_box_state(window, cx) == layout::SearchBox::Typing;
         div()
@@ -4078,6 +4094,11 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // Under a card that fills the window (see `look_fills_window`): not built, and what it
+        // showed stays decoded from the wishes of its last frame.
+        if self.look_fills_window() {
+            return None;
+        }
         let pane = self.render_preview_pane(cx)?;
         let description = crate::a11y::active()
             .then(|| self.preview_a11y_description())

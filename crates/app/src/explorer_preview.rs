@@ -495,6 +495,11 @@ pub(crate) struct VideoView {
     pub(crate) poster: Option<Arc<RenderImage>>,
     /// The player's latest frame.
     pub(crate) live: Option<Arc<RenderImage>>,
+    /// The frame `live` replaced, held for one more frame. The atlas keeps the picture being
+    /// played until the frame that drew it is over, so a second picture is always in flight; the
+    /// one let go first takes its GPU texture with it, and the driver would then create a
+    /// texture and free another for every frame of a video.
+    pub(crate) previous: Option<Arc<RenderImage>>,
     /// The file's own size and length, once the host reported them.
     pub(crate) meta: Option<VideoMeta>,
     pub(crate) state: VideoUiState,
@@ -521,6 +526,7 @@ impl VideoView {
         Self {
             poster,
             live: None,
+            previous: None,
             meta: None,
             state: VideoUiState::Starting,
             position_ms: 0,
@@ -540,7 +546,10 @@ impl VideoView {
 
     /// Gives both pictures back to the GPU atlas.
     fn drop_images(self, cx: &mut gpui::App) {
-        for image in [self.live, self.poster].into_iter().flatten() {
+        for image in [self.live, self.previous, self.poster]
+            .into_iter()
+            .flatten()
+        {
             crate::media::drop_image_later(image, cx);
         }
     }
@@ -2322,10 +2331,39 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         cx.spawn(async move |this, cx| {
-            while let Ok(event) = events.recv_async().await {
+            // Events handled together: a long video's frames arrive faster than the window paints
+            // when it is behind, and every frame handled is a whole picture copied out of the
+            // shared memory and uploaded to the GPU. Only the newest one can still be seen, so
+            // the rest of a burst is let go before any of it is built.
+            let mut batch: Vec<VideoEvent> = Vec::new();
+            while let Ok(first) = events.recv_async().await {
+                batch.push(first);
+                while let Ok(event) = events.try_recv() {
+                    batch.push(event);
+                }
+                let batch = std::mem::take(&mut batch);
                 let keep = this
                     .update(cx, |this, cx| {
-                        this.handle_video_event(generation, event, cx)
+                        let newest = batch
+                            .iter()
+                            .rposition(|event| matches!(event, VideoEvent::Frame { .. }));
+                        let mut keep = true;
+                        for (index, event) in batch.into_iter().enumerate() {
+                            if Some(index) != newest
+                                && matches!(event, VideoEvent::Frame { .. })
+                            {
+                                // Replaced before it was ever painted.
+                                if let VideoEvent::Frame { image, .. } = event {
+                                    crate::media::drop_image_later(image, cx);
+                                }
+                                continue;
+                            }
+                            keep = this.handle_video_event(generation, event, cx);
+                            if !keep {
+                                break;
+                            }
+                        }
+                        keep
                     })
                     .unwrap_or(false);
                 if !keep {
@@ -2539,7 +2577,10 @@ impl Explorer {
                     if view.state == VideoUiState::Starting {
                         view.state = VideoUiState::Playing;
                     }
-                    view.live.replace(image)
+                    // One frame back is kept alive on purpose (see `VideoView::previous`): only
+                    // the frame before that is let go here.
+                    let replaced = view.live.replace(image);
+                    std::mem::replace(&mut view.previous, replaced)
                 } else {
                     crate::media::drop_image_later(image, cx);
                     None
@@ -5622,6 +5663,20 @@ impl Explorer {
                 Rc::clone(&self.pane_info_scroll.1),
             ))
             .into_any_element()
+    }
+
+    /// Whether Quick Look's card is the whole window ([`LookMode::immersive`]) with a card up: an
+    /// opaque layer over the pane's paper, the tab strip and the frame's sidebar. Drawn as it is,
+    /// a playing video repaints the window at the video's frame rate with everything under the
+    /// card rebuilt first — the file list most of all — which is what makes a long video drag the
+    /// whole window down. What the card covers and nothing else needs is skipped while this
+    /// holds: the list's rows ([`crate::explorer`]) and the preview pane, not the shells they sit
+    /// in (see `Explorer::list_body`).
+    pub(crate) const fn look_fills_window(&self) -> bool {
+        // While the card is on its way out the veil fades to the list behind it, so the list has
+        // to be there: `quick_look` is already false then, and `closing_quick_look` is what marks
+        // the fade.
+        self.quick_look && self.preview.is_some() && self.look_mode.immersive()
     }
 
     /// Quick Look: a large card over the dimmed window. Images and PDFs sit edge to edge on a

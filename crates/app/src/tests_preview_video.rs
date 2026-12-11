@@ -2916,6 +2916,40 @@ fn t_fills_the_window_and_gives_the_card_back(cx: &mut TestAppContext) {
     );
 }
 
+/// A card that fills the window hides the list and the preview pane, so while it is up neither is
+/// built: a playing video repaints the window at its own frame rate, and every row rebuilt under
+/// the card is work nobody sees — what made a long video drag the whole window down.
+#[gpui::test]
+fn theater_stops_building_the_list_it_hides(cx: &mut TestAppContext) {
+    let (view, cx, _shell) = controls_shown(cx);
+    pointer_onto_card(cx);
+    assert!(
+        cx.debug_bounds("row-0").is_some(),
+        "the plain card sits over the list"
+    );
+    assert!(
+        cx.debug_bounds("paper").is_some(),
+        "and the list's paper is around it"
+    );
+    cx.simulate_keystrokes("t");
+    assert_eq!(look_mode(&view, cx), LookMode::Theater);
+    assert!(cx.debug_bounds("quick-look").is_some(), "the card is up");
+    assert!(
+        cx.debug_bounds("row-0").is_none(),
+        "the rows under it are not built"
+    );
+    assert!(
+        cx.debug_bounds("paper").is_some(),
+        "the paper and the list's own element stay: the keys go to the list"
+    );
+    cx.simulate_keystrokes("t");
+    assert_eq!(look_mode(&view, cx), LookMode::Normal);
+    assert!(
+        cx.debug_bounds("row-0").is_some(),
+        "the plain card brings the list back"
+    );
+}
+
 /// In theater the card is the window, so the header is its title bar: the icon/name part is a
 /// caption drag area, the buttons beside it are not, and the normal card and fullscreen stay
 /// client-only.

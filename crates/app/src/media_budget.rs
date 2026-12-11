@@ -171,6 +171,7 @@ impl<K: Clone + Eq + Hash, V> Decoded<K, V> {
 }
 
 /// What one view wants: the lists it asked for during its last frame, in the order asked.
+#[derive(Clone)]
 struct Wishes<K, W> {
     /// The window it drew in last, once known.
     window: Option<W>,
@@ -247,6 +248,21 @@ impl<K: Clone + Eq + Hash, C: Copy + Eq + Hash, W: Copy + Eq> Pins<K, C, W> {
     /// `view` draws in `window` this frame: what it asks for until the frame ends replaces what it
     /// wanted before, and asking for nothing unpins all of it.
     pub(crate) fn drawing(&mut self, window: W, view: C) {
+        self.mark_drawn(window, view);
+    }
+
+    /// `view` drew in `window` without asking for anything: it is still there (under a card that
+    /// fills the window), only hidden, so its wishes stay exactly as they were. Unlike
+    /// [`Self::drawing`] followed by nothing, this keeps its list's pictures decoded.
+    pub(crate) fn keep(&mut self, window: W, view: C) {
+        let previous = self.views.get(&view).cloned();
+        if let Some(previous) = previous {
+            *self.frame_view(view) = previous;
+        }
+        self.mark_drawn(window, view);
+    }
+
+    fn mark_drawn(&mut self, window: W, view: C) {
         self.frame_view(view).window = Some(window);
         if let Some(frame) = &mut self.frame
             && !frame.windows.contains(&window)
@@ -570,6 +586,24 @@ mod tests {
         p.drawing(1, 'b');
         assert!(p.end_frame());
         assert!(pinned(&p).is_empty());
+    }
+
+    #[test]
+    fn a_view_kept_without_drawing_keeps_its_wishes() {
+        let mut p = P::default();
+        draw(&mut p, 1, 'a', &[1, 2]);
+        assert!(p.end_frame());
+        // Quick Look fills the window: the list is still there, only hidden under the card, so
+        // nothing is asked again and nothing is let go.
+        for _ in 0..3 {
+            p.keep(1, 'a');
+            assert!(!p.end_frame(), "a kept view changes nothing");
+        }
+        assert_eq!(pinned(&p), [1, 2], "its pictures stay decoded");
+        // The card goes and the list asks for something else: the kept pictures are let go.
+        draw(&mut p, 1, 'a', &[3]);
+        assert!(p.end_frame());
+        assert_eq!(pinned(&p), [3]);
     }
 
     #[test]

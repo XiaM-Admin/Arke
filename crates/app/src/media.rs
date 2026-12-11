@@ -838,6 +838,14 @@ impl MediaStore {
         self.pins.drawing(window, view);
     }
 
+    /// `view` is there but draws nothing this frame (a Quick Look card fills the window and hides
+    /// its list): what it wanted before stays wanted, so the pictures it had decoded are still
+    /// there when it draws again, and none is evicted for a frame that showed nothing.
+    pub(crate) fn keep(&mut self, window: WindowId, view: EntityId, cx: &mut Context<Self>) {
+        self.open_frame(cx);
+        self.pins.keep(window, view);
+    }
+
     /// Items `view`'s main list needs now (in priority order); it may ask several times per frame
     /// (one list per group). Already cached ones are skipped; ones with a compressed copy in memory
     /// are decoded right away while that stays within a few milliseconds, so scrolling back shows
