@@ -442,6 +442,101 @@ fn shelf_collects_items_and_copies_or_moves_them(cx: &mut TestAppContext) {
     }
 }
 
+/// One click on a shelf item goes to its folder with it selected; the second click of a double
+/// click opens Quick Look on the file in the same go. Folders only reveal.
+#[gpui::test]
+fn a_shelf_item_double_click_opens_quick_look(cx: &mut TestAppContext) {
+    /// One press and release on a shelf item; `click_count` is what a repeated click reports
+    /// (2 for the second click of a double click).
+    fn click_item(cx: &mut VisualTestContext, selector: &'static str, click_count: usize) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+        let at = cx
+            .debug_bounds(selector)
+            .expect("the item is drawn")
+            .center();
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+        cx.run_until_parked();
+    }
+    fn refresh(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+    }
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\one", vec![file("a.txt", 5)]);
+    fs.set_content(Path::new(r"C:\one\a.txt"), b"hello".to_vec());
+    fs.insert_dir(r"C:\one\sub", vec![]);
+    fs.insert_dir(r"C:\two", vec![file("b.txt", 1)]);
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::new(FakeShell::default()), r"C:\two");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\two"));
+    // A folder and a file from another folder on the shelf.
+    cx.update(|_, cx| {
+        ShelfStore::global(cx).update(cx, |s, cx| {
+            s.add(
+                [
+                    (PathBuf::from(r"C:\one\sub"), true),
+                    (PathBuf::from(r"C:\one\a.txt"), false),
+                ],
+                cx,
+            );
+        });
+    });
+    ws.update(cx, Workspace::toggle_shelf_for_test);
+    refresh(cx);
+
+    // One click reveals: the item's folder shows with it selected, and no preview opens.
+    click_item(cx, "shelf-item-1", 1);
+    wait_until(cx, &view, "revealed", loaded(r"C:\one"));
+    assert_eq!(view.update(cx, |v, _| selected_names(v)), ["a.txt"]);
+    assert!(
+        !view.update(cx, |v, _| v.quick_look),
+        "one click shows no preview"
+    );
+
+    // The second click of a double click opens Quick Look on the file.
+    click_item(cx, "shelf-item-1", 1);
+    click_item(cx, "shelf-item-1", 2);
+    refresh(cx);
+    assert!(
+        view.update(cx, |v, _| v.quick_look),
+        "the double click opens Quick Look"
+    );
+    wait_until(cx, &view, "preview of a.txt", |v| {
+        v.preview
+            .as_ref()
+            .is_some_and(|p| p.entry.name.as_ref() == "a.txt")
+    });
+
+    // Space closes it again.
+    cx.simulate_keystrokes("space");
+    assert!(!view.update(cx, |v, _| v.quick_look));
+
+    // A folder's double click only reveals: there is nothing to preview.
+    click_item(cx, "shelf-item-0", 1);
+    click_item(cx, "shelf-item-0", 2);
+    wait_until(cx, &view, "the folder selected", |v| {
+        selected_names(v) == ["sub"]
+    });
+    assert!(
+        !view.update(cx, |v, _| v.quick_look),
+        "a folder has no preview"
+    );
+}
+
 /// Items that disappear stay on the shelf, marked missing, and aren't copied.
 #[gpui::test]
 fn missing_shelf_items_are_marked_and_skipped(cx: &mut TestAppContext) {

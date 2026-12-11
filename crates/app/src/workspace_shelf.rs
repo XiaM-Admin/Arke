@@ -2,8 +2,8 @@
 //!
 //! - The Shelf row is always there: drop files on it (from Arke or Windows) to add them, click it
 //!   to show or hide the items. Its menu has "Copy here", "Move here" and "Clear shelf".
-//! - Each item shows its name and folder; click goes to it, drag copies it out (Shift moves), the
-//!   x removes it. Missing items are dimmed.
+//! - Each item shows its name and folder; click goes to it, double click opens Quick Look on a
+//!   file, drag copies it out (Shift moves), the x removes it. Missing items are dimmed.
 //! - "Copy here" / "Move here" act on the active tab's folder.
 
 use std::path::{Path, PathBuf};
@@ -111,7 +111,7 @@ impl Workspace {
             }
             SidebarAction::ShelfReveal(path) => {
                 if !locked {
-                    self.reveal_from_shelf(path.clone(), window, cx);
+                    self.reveal_from_shelf(path.clone(), false, window, cx);
                 }
             }
             SidebarAction::ShelfUnlock => self.open_shelf_lock(
@@ -139,14 +139,25 @@ impl Workspace {
         }
     }
 
-    /// Goes to an item's folder in the active tab and selects it.
-    fn reveal_from_shelf(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// Goes to an item's folder in the active tab and selects it. With `look`, Quick Look opens
+    /// on it once the folder is listed (a double click on the item).
+    fn reveal_from_shelf(
+        &mut self,
+        path: PathBuf,
+        look: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return;
         };
         let (parent, name) = (parent.to_path_buf(), name.to_string_lossy().into_owned());
         self.active_view().update(cx, |e, cx| {
-            e.navigate_selecting(parent, arke_core::NavKind::New, Some(name.into()), cx);
+            if look {
+                e.navigate_selecting_look(parent, arke_core::NavKind::New, Some(name.into()), cx);
+            } else {
+                e.navigate_selecting(parent, arke_core::NavKind::New, Some(name.into()), cx);
+            }
         });
         self.focus_active(window, cx);
     }
@@ -553,6 +564,8 @@ impl Workspace {
         let name = file_name(&path);
         let folder = folder_name(&path);
         let missing = item.missing;
+        // A double click previews files only; a folder (or a missing item) has nothing to show.
+        let previewable = !missing && !item.is_dir;
         let tip = if missing {
             t!("shelf.missing", path = path.display()).into_owned()
         } else {
@@ -655,8 +668,13 @@ impl Workspace {
                     })),
             )
             .tooltip(tooltip_text(tip))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.reveal_from_shelf(reveal.clone(), window, cx);
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.reveal_from_shelf(
+                    reveal.clone(),
+                    previewable && event.click_count() >= 2,
+                    window,
+                    cx,
+                );
             }))
             .on_mouse_down(
                 MouseButton::Right,

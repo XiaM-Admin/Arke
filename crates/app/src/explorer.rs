@@ -721,6 +721,8 @@ struct PendingNav {
     folder_view: folder_view::PendingView,
     /// Arriving starts the history over (the drive the folder was on is gone).
     fresh: bool,
+    /// Open Quick Look on the selected item once listed (a shelf item's double click).
+    look: bool,
 }
 
 #[derive(Default, Clone, Copy, Debug)]
@@ -1863,6 +1865,19 @@ impl Explorer {
         select: Vec<Arc<str>>,
         cx: &mut Context<Self>,
     ) {
+        self.navigate_selecting_all_look(path, kind, select, false, cx);
+    }
+
+    /// [`Self::navigate_selecting_all`]; with `look`, Quick Look opens on the selected item once
+    /// the folder is listed (a shelf item's double click).
+    fn navigate_selecting_all_look(
+        &mut self,
+        path: PathBuf,
+        kind: NavKind,
+        select: Vec<Arc<str>>,
+        look: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.cancel_typeahead();
         // Remote URLs in one spelling (`Path::join` adds backslashes), so history and the
         // sidebar compare them right.
@@ -1872,7 +1887,19 @@ impl Explorer {
             cx.emit(ExplorerEvent::LockedNav { path, select });
             return;
         }
-        self.go_to(path, kind, select, cx);
+        self.go_to(path, kind, select, look, cx);
+    }
+
+    /// [`Self::navigate_selecting`], opening Quick Look on the item once its folder is listed
+    /// (a shelf item's double click).
+    pub(crate) fn navigate_selecting_look(
+        &mut self,
+        path: PathBuf,
+        kind: NavKind,
+        select: Option<Arc<str>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate_selecting_all_look(path, kind, select.into_iter().collect(), true, cx);
     }
 
     /// The pane keeps its folder and `path` is another one.
@@ -1956,7 +1983,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         let path = arke_core::remote::canonical(path);
-        self.go_to(path, kind, Vec::new(), cx);
+        self.go_to(path, kind, Vec::new(), false, cx);
     }
 
     fn go_to(
@@ -1964,6 +1991,7 @@ impl Explorer {
         path: PathBuf,
         kind: NavKind,
         select: Vec<Arc<str>>,
+        look: bool,
         cx: &mut Context<Self>,
     ) {
         self.cancel_typeahead();
@@ -2013,6 +2041,7 @@ impl Explorer {
             select,
             folder_view,
             fresh: false,
+            look,
         });
         self.loading_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LOADING_DELAY).await;
@@ -2701,7 +2730,7 @@ impl Explorer {
                 if let Some(pending) = self.pending.take_if(|p| p.generation == generation) {
                     let folder_view = pending.folder_view;
                     let kind = pending.kind;
-                    let stepped = self.commit_navigation(pending, &path, sorted_by);
+                    let stepped = self.commit_navigation(pending, &path, sorted_by, cx);
                     self.folder_view_on_commit(folder_view, cx);
                     cx.emit(ExplorerEvent::Navigated {
                         path: path.clone(),
@@ -3025,7 +3054,13 @@ impl Explorer {
     }
 
     /// Returns whether the history recorded a step (a new folder, not back, forward or refresh).
-    fn commit_navigation(&mut self, pending: PendingNav, path: &Path, sorted_by: SortSpec) -> bool {
+    fn commit_navigation(
+        &mut self,
+        pending: PendingNav,
+        path: &Path,
+        sorted_by: SortSpec,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.failed = None;
         let previous = self.model.as_ref().map(|m| m.path.clone());
         // Where the pane was: the page over it, else the folder.
@@ -3044,6 +3079,7 @@ impl Explorer {
                 self.page = None;
             }
         }
+        let mut selected = false;
         if pending.kind != NavKind::Refresh {
             // Going up selects the folder we came from; "Open file location" selects the given
             // item.
@@ -3063,6 +3099,7 @@ impl Explorer {
                 let first = Arc::clone(&keep[0]);
                 self.selection.select_names(keep);
                 self.selection.set_cursor_name(Some(first));
+                selected = true;
             }
             self.cursor = None;
             self.tree_clear();
@@ -3076,6 +3113,11 @@ impl Explorer {
         self.filtered = None;
         self.show_loading = false;
         self.loading_task = None;
+        // The item a shelf double click asked for is listed and selected: Quick Look opens on
+        // it, and the render that follows starts the preview for it.
+        if pending.look && selected && !self.quick_look {
+            self.toggle_quick_look_now(cx);
+        }
         stepped
     }
 
