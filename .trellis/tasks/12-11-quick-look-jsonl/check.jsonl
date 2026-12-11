@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "app-level validation expectations"}
+{"file": ".trellis/spec/arke-core/backend/quality-guidelines.md", "reason": "core checks and test isolation"}

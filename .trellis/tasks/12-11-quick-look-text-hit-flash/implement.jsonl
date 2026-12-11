@@ -1,0 +1,3 @@
+{"file": "crates/app/src/explorer_text.rs", "reason": "Selection/caret/find decor painting and text_pos_at coordinate mapping live here."}
+{"file": "crates/app/src/explorer_preview.rs", "reason": "Mouse hit handling and text_reveal scrolling live here."}
+{"file": "crates/app/src/tests_quick_look_text.rs", "reason": "Regression tests for painted selection and click-while-scrolled."}

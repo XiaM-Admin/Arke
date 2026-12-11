@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/arke-app/backend/quick-look-text.md", "reason": "Coordinate rules and expected selection/edit behavior."}
+{"file": "crates/app/src/tests_quick_look_text.rs", "reason": "Acceptance regressions to run."}

@@ -2349,9 +2349,7 @@ impl Explorer {
                             .rposition(|event| matches!(event, VideoEvent::Frame { .. }));
                         let mut keep = true;
                         for (index, event) in batch.into_iter().enumerate() {
-                            if Some(index) != newest
-                                && matches!(event, VideoEvent::Frame { .. })
-                            {
+                            if Some(index) != newest && matches!(event, VideoEvent::Frame { .. }) {
                                 // Replaced before it was ever painted.
                                 if let VideoEvent::Frame { image, .. } = event {
                                     crate::media::drop_image_later(image, cx);
