@@ -11062,11 +11062,44 @@ impl Explorer {
         ))
     }
 
-    /// Ctrl+wheel in Quick Look: `notches` (positive = in) zoom an image around `at`, or step the
-    /// document zoom once per whole notch.
+    /// The PDF page's sheet on the stage: its top-left relative to the stage and its size, at
+    /// the current zoom (tests).
+    #[cfg(test)]
+    pub(crate) fn pdf_page_origin_for_test(&self) -> Option<(Point<Pixels>, gpui::Size<Pixels>)> {
+        let PreviewBody::Pdf(view) = self.preview.as_ref().map(|preview| &preview.body)? else {
+            return None;
+        };
+        let stage = self.look_area();
+        let area = self.look_page_area();
+        let page = fit_rect(
+            Bounds::new(Point::default(), self.look_pdf_area()),
+            view.render.width,
+            view.render.height,
+        )
+        .size;
+        let origin = if self.doc_zoom() > 1. {
+            let offset = self.look_scroll.offset();
+            let content_w = (page.width + pdf_pad() * 2.).max(stage.width);
+            point(
+                offset.x + (content_w - page.width) / 2.,
+                offset.y + pdf_pad(),
+            )
+        } else {
+            point(
+                pdf_pad() + (area.width - page.width) / 2.,
+                pdf_pad() + (area.height - page.height) / 2.,
+            )
+        };
+        Some((origin, page))
+    }
+
+    /// Ctrl+wheel in Quick Look: `notches` (positive = in) zoom an image around `at` (window
+    /// coordinates), or step the document zoom once per whole notch. A PDF page zooms around the
+    /// page point under the pointer, `at` relative to the stage.
     fn look_zoom_wheel(
         &mut self,
         at: Point<Pixels>,
+        stage: Bounds<Pixels>,
         notches: f32,
         scale: f32,
         cx: &mut Context<Self>,
@@ -11089,23 +11122,84 @@ impl Explorer {
         if whole != 0. {
             self.zoom.wheel -= whole;
             // A wheel never sends anywhere near i32's range; the steps are clamped anyway.
-            self.step_doc_zoom(whole.clamp(-16., 16.) as i32, cx);
+            let at = at - stage.origin;
+            self.step_doc_zoom(whole.clamp(-16., 16.) as i32, at, cx);
         }
     }
 
     /// Moves the document zoom `steps` steps (clamped to the body's ladder, [`DOC_ZOOMS`] or
-    /// [`PDF_ZOOMS`]).
-    fn step_doc_zoom(&mut self, steps: i32, cx: &mut Context<Self>) {
+    /// [`PDF_ZOOMS`]). A PDF page keeps the page point under `at` (relative to the stage) in
+    /// place, so the wheel zooms around the pointer rather than the page's top-left corner.
+    fn step_doc_zoom(&mut self, steps: i32, at: Point<Pixels>, cx: &mut Context<Self>) {
         let last = self.doc_zooms().len() - 1;
         let next = self
             .zoom
             .doc
             .saturating_add_signed(steps as isize)
             .min(last);
-        if next != self.zoom.doc {
-            self.zoom.doc = next;
-            cx.notify();
+        if next == self.zoom.doc {
+            return;
         }
+        let page_px = match self.preview.as_ref().map(|p| &p.body) {
+            Some(PreviewBody::Pdf(view)) => Some((view.render.width, view.render.height)),
+            _ => None,
+        };
+        if let Some((width, height)) = page_px {
+            let stage = self.look_area();
+            let area = gpui::size(
+                (stage.width - pdf_pad() * 2.).max(px(1.)),
+                (stage.height - pdf_pad() - pdf_pad_bottom()).max(px(1.)),
+            );
+            let page = |zoom: f32| {
+                fit_rect(
+                    Bounds::new(
+                        Point::default(),
+                        gpui::size(area.width * zoom, area.height * zoom),
+                    ),
+                    width,
+                    height,
+                )
+                .size
+            };
+            let before = page(self.doc_zoom());
+            // The page's top-left on the stage before the step: centered while fitted (at
+            // 100% or below), in the scroll view above it.
+            let origin = if self.doc_zoom() > 1. {
+                let offset = self.look_scroll.offset();
+                let content_w = (before.width + pdf_pad() * 2.).max(stage.width);
+                point(
+                    offset.x + (content_w - before.width) / 2.,
+                    offset.y + pdf_pad(),
+                )
+            } else {
+                point(
+                    pdf_pad() + (area.width - before.width) / 2.,
+                    pdf_pad() + (area.height - before.height) / 2.,
+                )
+            };
+            let fx = ((at.x - origin.x) / before.width.max(px(1.))).clamp(0., 1.);
+            let fy = ((at.y - origin.y) / before.height.max(px(1.))).clamp(0., 1.);
+            let after = page(self.doc_zooms()[next]);
+            if self.doc_zooms()[next] > 1. {
+                let content_w = (after.width + pdf_pad() * 2.).max(stage.width);
+                let content_h = after.height + pdf_pad() + pdf_pad_bottom();
+                let max = point(
+                    (content_w - stage.width).max(px(0.)),
+                    (content_h - stage.height).max(px(0.)),
+                );
+                let offset = point(
+                    (at.x - after.width * fx - (content_w - after.width) / 2.)
+                        .clamp(-max.x, px(0.)),
+                    (at.y - after.height * fy - pdf_pad()).clamp(-max.y, px(0.)),
+                );
+                self.look_scroll.set_offset(offset);
+            } else {
+                // Back at fit the page is centered; any scroll position is gone.
+                self.look_scroll.set_offset(point(px(0.), px(0.)));
+            }
+        }
+        self.zoom.doc = next;
+        cx.notify();
     }
 
     /// Ctrl+= / Ctrl+- (`Some(±1)`) and Ctrl+0 (`None`) while Quick Look is open; otherwise the
@@ -11136,7 +11230,11 @@ impl Explorer {
                 let center = self.zoom.view.get().center();
                 self.wheel_zoom(center, steps as f32, window.scale_factor(), cx);
             }
-            Some(steps) => self.step_doc_zoom(steps, cx),
+            Some(steps) => {
+                let stage = self.look_area();
+                let at = point(stage.width / 2., stage.height / 2.);
+                self.step_doc_zoom(steps, at, cx);
+            }
             None if image => {
                 self.zoom.on = false;
                 cx.notify();
@@ -11233,7 +11331,13 @@ impl Explorer {
                             return false;
                         }
                         if e.modifiers.control {
-                            this.look_zoom_wheel(e.position, delta.y / (line * 3.), scale, cx);
+                            this.look_zoom_wheel(
+                                e.position,
+                                bounds,
+                                delta.y / (line * 3.),
+                                scale,
+                                cx,
+                            );
                             return true;
                         }
                         this.look_wheel_pages(delta, cx)

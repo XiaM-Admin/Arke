@@ -40,19 +40,29 @@ fn long_text(cx: &mut TestAppContext) -> (Entity<Explorer>, &mut VisualTestConte
     (view, cx)
 }
 
+/// The wheel over Quick Look's stage at `position`: `lines` (negative = down), with `modifiers`.
+fn wheel_at(
+    cx: &mut VisualTestContext,
+    position: gpui::Point<Pixels>,
+    lines: f32,
+    modifiers: Modifiers,
+) {
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0., lines)),
+        modifiers,
+        ..ScrollEvent::default()
+    });
+    cx.run_until_parked();
+}
+
 /// The wheel over Quick Look's stage: `lines` (negative = down), with `modifiers`.
 fn wheel(cx: &mut VisualTestContext, lines: f32, modifiers: Modifiers) {
     let center = cx
         .debug_bounds("ql-stage")
         .expect("Quick Look should be drawn")
         .center();
-    cx.simulate_event(ScrollEvent {
-        position: center,
-        delta: ScrollDelta::Lines(point(0., lines)),
-        modifiers,
-        ..ScrollEvent::default()
-    });
-    cx.run_until_parked();
+    wheel_at(cx, center, lines, modifiers);
 }
 
 fn ctrl() -> Modifiers {
@@ -193,6 +203,52 @@ fn wheel_turns_pdf_pages_after_scrolling_them(cx: &mut TestAppContext) {
         view.update(cx, |v, _| v.look_scroll.offset().y),
         px(0.),
         "the next page starts at its top"
+    );
+}
+
+/// Ctrl+wheel zooms a PDF page around the pointer: the page point under it stays where it was
+/// instead of every step resetting the view to the page's top-left corner.
+#[gpui::test]
+fn ctrl_wheel_zooms_pdf_around_the_pointer(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![file("a.pdf", 100)]);
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\p");
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "page 0", |v| pdf_page(v) == Some(0));
+    cx.run_until_parked();
+
+    let stage = cx.debug_bounds("ql-stage").expect("the stage is drawn");
+    // A point inside the page, a third of the way in from its top-left corner.
+    let (origin, page) = view
+        .update(cx, |v, _| v.pdf_page_origin_for_test())
+        .expect("a PDF page");
+    let at = stage.origin + origin + point(page.width * 0.3, page.height * 0.3);
+    let fraction = |cx: &mut VisualTestContext| {
+        let (origin, page) = view
+            .update(cx, |v, _| v.pdf_page_origin_for_test())
+            .expect("a PDF page");
+        let local = at - stage.origin;
+        point(
+            (local.x - origin.x) / page.width,
+            (local.y - origin.y) / page.height,
+        )
+    };
+    let before = fraction(cx);
+    assert!(
+        (before.x - 0.3).abs() < 0.01 && (before.y - 0.3).abs() < 0.01,
+        "the page point under the pointer starts at {before:?}"
+    );
+
+    // Several notches in one go, until the page is wider and taller than the stage: keeping the
+    // point under the pointer is only possible in a direction with room to scroll.
+    wheel_at(cx, at, 21., ctrl());
+    assert!(view.update(cx, |v, _| v.doc_zoom()) > 2.5);
+    let after = fraction(cx);
+    assert!(
+        (after.x - before.x).abs() < 0.01 && (after.y - before.y).abs() < 0.01,
+        "the page point under the pointer must stay: before {before:?}, after {after:?}"
     );
 }
 
@@ -405,12 +461,16 @@ fn dragging_pans_a_zoomed_pdf(cx: &mut TestAppContext) {
         point(px(0.), px(0.))
     );
 
-    // Zoomed in, the page is taller than the stage: dragging it up shows its lower part.
+    // Zoomed in, the page is taller than the stage: dragging it up shows its lower part. The
+    // wheel aimed at the stage's center panned the page to keep that point; start from the top.
     wheel(cx, 3., ctrl());
     wheel(cx, 3., ctrl());
     wheel(cx, 3., ctrl());
     let max = view.update(cx, |v, _| v.look_scroll.max_offset());
     assert!(max.y > px(0.), "the page should be scrollable, max {max:?}");
+    view.update(cx, |v, _| {
+        v.look_scroll.set_offset(point(px(0.), px(0.)));
+    });
     cx.run_until_parked();
 
     cx.simulate_mouse_down(stage, MouseButton::Left, Modifiers::none());
