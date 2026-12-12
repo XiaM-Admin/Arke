@@ -655,6 +655,10 @@ pub(crate) struct Settings {
     /// "Open in Terminal" program: a command line with `{dir}` (`external.rs`). Empty: the
     /// shell's default — Windows Terminal, then PowerShell.
     pub(crate) terminal_program: String,
+    /// Files with these extensions preview as plain text, in the preview pane and Quick Look: a
+    /// comma, semicolon or whitespace separated list (`filetype::parse_extension_list`). Empty:
+    /// only the built-in text kinds.
+    pub(crate) custom_text_extensions: String,
     /// Ctrl+T searches the whole PC. Needs an index, off by default.
     pub(crate) global_search: bool,
     /// "This PC" search asks voidtools Everything for its results when it is installed and
@@ -932,6 +936,7 @@ impl Default for Settings {
             external_preview: String::new(),
             keep_quick_look_on_blur: true,
             terminal_program: String::new(),
+            custom_text_extensions: String::new(),
             global_search: false,
             search_use_everything: true,
             search_network: Vec::new(),
@@ -2317,6 +2322,30 @@ mod tests {
         // A file from before the key: empty, which is the built-in terminal.
         std::fs::write(&path, br#"{"pinned":[]}"#).unwrap();
         assert!(load(&path).unwrap().terminal_program.is_empty());
+    }
+
+    /// The custom text extension list is a plain string: empty by default, kept through a save and
+    /// through an export/import. Old files without the key get the empty default.
+    #[test]
+    fn custom_text_extensions_round_trip() {
+        let list = "xyz, logx";
+        assert!(Settings::default().custom_text_extensions.is_empty());
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let path = tmp_dir.path().join("settings.json");
+        let s = Settings {
+            custom_text_extensions: list.to_owned(),
+            ..Settings::default()
+        };
+        save(&path, &s).unwrap();
+        assert_eq!(load(&path).unwrap().custom_text_extensions, list);
+        let exported = export_json(&s).unwrap();
+        assert_eq!(
+            parse_export(&exported).unwrap().custom_text_extensions,
+            list
+        );
+        // A file from before the key: empty, which keeps the built-in kinds only.
+        std::fs::write(&path, br#"{"pinned":[]}"#).unwrap();
+        assert!(load(&path).unwrap().custom_text_extensions.is_empty());
     }
 
     /// Where the video controls were dragged to is written to the file and read back; a file from

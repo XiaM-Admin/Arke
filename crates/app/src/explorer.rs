@@ -956,6 +956,8 @@ pub(crate) struct Explorer {
     /// `None` if sizes weren't used.
     size_order: Option<(Gen, u64, u64)>,
     show_hidden: bool,
+    /// Extensions the user previews as plain text (settings, as typed there).
+    custom_text_extensions: String,
     /// Hidden-rules version the list was built with.
     hidden_rules: u32,
     hidden_count: usize,
@@ -1548,6 +1550,7 @@ impl Explorer {
             type_order: None,
             size_order: None,
             show_hidden: settings.read(cx).settings.show_hidden,
+            custom_text_extensions: settings.read(cx).settings.custom_text_extensions.clone(),
             hidden_rules: arke_core::entry::hidden_rules_version(),
             hidden_count: 0,
             selection: Selection::default(),
@@ -4091,6 +4094,28 @@ impl Explorer {
             self.preview_cue.fire();
         }
         self.preview_pane = settings.preview_pane;
+        let custom_text_extensions = settings.custom_text_extensions.clone();
+        if custom_text_extensions != self.custom_text_extensions {
+            let before = arke_core::filetype::parse_extension_list(&self.custom_text_extensions);
+            let after = arke_core::filetype::parse_extension_list(&custom_text_extensions);
+            self.custom_text_extensions = custom_text_extensions;
+            // Only a preview whose file changed sides (plain text now, or no longer) is read
+            // again: typing into the list doesn't reload the preview on every keystroke.
+            let switched = self.preview.as_ref().is_some_and(|preview| {
+                let extension = preview.entry.extension();
+                before.iter().any(|listed| listed == extension)
+                    != after.iter().any(|listed| listed == extension)
+            });
+            if switched
+                && let Some((path, entry)) = self
+                    .preview
+                    .as_ref()
+                    .map(|preview| (preview.path.clone(), preview.entry.clone()))
+            {
+                let pdf_target = self.pdf_target();
+                self.start_preview(path, entry, pdf_target, cx);
+            }
+        }
         self.show_extensions = settings.show_extensions;
         self.show_checkboxes = settings.show_checkboxes;
         if self.group_rows != settings.group_rows {

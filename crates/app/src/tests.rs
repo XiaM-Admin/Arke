@@ -3069,6 +3069,44 @@ fn terminal_program_field_saves_what_is_typed(cx: &mut TestAppContext) {
     assert_eq!(saved(cx), typed);
 }
 
+/// The Files page's custom text extensions field shows the setting, and what is typed is saved
+/// normalized: lowercase, dotless, each listed once.
+#[gpui::test]
+fn custom_text_extensions_field_saves_normalized(cx: &mut TestAppContext) {
+    use crate::settings::SettingsStore;
+    use gpui::Focusable;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::new(FakeShell::default()), r"C:\o");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\o"));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    let input = ws
+        .update(cx, |ws, _| ws.custom_text_input_for_test())
+        .expect("settings page should have a custom text extensions field");
+    assert_eq!(input.update(cx, |i, _| i.text().to_string()), "");
+    // The field is on the Files page: show it before typing into it.
+    ws.update(cx, |ws, cx| {
+        ws.settings_category_for_test(&t!("settings.files"), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let handle = input.focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    cx.simulate_input("XYZ, .Logx logx");
+    cx.run_until_parked();
+    let saved = cx.update(|_, cx| {
+        SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .custom_text_extensions
+            .clone()
+    });
+    assert_eq!(saved, "xyz, logx");
+}
+
 /// Map network drive: Arke's dialog collects folder, letter and credentials and connects in the
 /// background. Failures show in the dialog for editing; it closes only on success. The password
 /// never appears in debug output.
@@ -7243,6 +7281,61 @@ fn space_opens_quick_look_with_text_preview(cx: &mut TestAppContext) {
     // During type-to-select, space is part of the name.
     cx.simulate_keystrokes("a space");
     assert!(!view.update(cx, |v, _| v.quick_look));
+}
+
+/// Extensions listed in Settings › Files › Custom text extensions preview as plain text, ahead
+/// of every built-in kind: Markdown is not rendered and an image suffix is read as text too.
+#[gpui::test]
+fn custom_text_extensions_preview_as_plain_text(cx: &mut TestAppContext) {
+    use crate::settings::SettingsStore;
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        r"C:\q",
+        vec![file("a.xyz", 17), file("b.md", 12), file("c.png", 15)],
+    );
+    fs.set_content(Path::new(r"C:\q\a.xyz"), b"hello custom text".to_vec());
+    fs.set_content(Path::new(r"C:\q\b.md"), b"# Title\ntext".to_vec());
+    fs.set_content(Path::new(r"C:\q\c.png"), b"plain png bytes".to_vec());
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\q");
+    wait_until(cx, &view, "load", loaded(r"C:\q"));
+    cx.simulate_keystrokes("down space");
+    // .xyz is not a built-in text kind: with no list it has nothing to preview.
+    wait_until(cx, &view, "unknown extension", |v| {
+        v.preview.as_ref().is_some_and(|p| {
+            p.entry.name.as_ref() == "a.xyz"
+                && matches!(p.body, crate::explorer::PreviewBody::Nothing)
+        })
+    });
+    // The settings observer re-reads a preview whose file the edited list now covers, without
+    // the selection moving.
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.custom_text_extensions = "XYZ, .md png".to_owned(), cx);
+        });
+    });
+    cx.run_until_parked();
+    wait_until(cx, &view, "custom extension", |v| {
+        matches!(
+            v.preview.as_ref().map(|p| &p.body),
+            Some(body) if body.text().is_some_and(|t| t.contains("custom text"))
+        )
+    });
+    // .md listed as text is plain text, not a Markdown document.
+    cx.simulate_keystrokes("down");
+    wait_until(cx, &view, "Markdown as text", |v| {
+        matches!(
+            v.preview.as_ref().map(|p| &p.body),
+            Some(body) if body.text().is_some_and(|t| t.contains("# Title"))
+        )
+    });
+    // .png would go to the image decoder; the list wins and reads the bytes as text.
+    cx.simulate_keystrokes("down");
+    wait_until(cx, &view, "image suffix as text", |v| {
+        matches!(
+            v.preview.as_ref().map(|p| &p.body),
+            Some(body) if body.text().is_some_and(|t| t.contains("plain png bytes"))
+        )
+    });
 }
 
 /// Quick Look owns the wheel while open (the list underneath doesn't scroll), and once it's

@@ -113,6 +113,19 @@ pub fn file_kind(entry: &Entry) -> FileKind {
     kind_for_extension(entry.extension())
 }
 
+/// Splits a user-entered list of extensions (separated by commas, semicolons or whitespace) into
+/// the form [`kind_for_extension`] takes: lowercase, no dot, each listed once, in input order.
+pub fn parse_extension_list(input: &str) -> Vec<String> {
+    let mut extensions: Vec<String> = Vec::new();
+    for item in input.split(|c: char| matches!(c, ',' | ';' | '，' | '；') || c.is_whitespace()) {
+        let extension = item.trim_matches('.').to_ascii_lowercase();
+        if !extension.is_empty() && !extensions.contains(&extension) {
+            extensions.push(extension);
+        }
+    }
+    extensions
+}
+
 /// Only these ask the system for an icon (for apps, shortcuts and icon files the icon is the
 /// content).
 pub fn wants_system_icon(entry: &Entry) -> bool {
@@ -293,6 +306,21 @@ mod tests {
         assert_eq!(file_kind(&file(".gitignore", 1)), FileKind::Other);
         let dir = Entry::new("src.rs", EntryKind::Dir, 0, None, 0);
         assert_eq!(file_kind(&dir), FileKind::Folder);
+    }
+
+    #[test]
+    fn parses_a_user_extension_list() {
+        assert!(parse_extension_list("").is_empty());
+        assert!(parse_extension_list(" , ; ").is_empty());
+        assert_eq!(parse_extension_list("xyz"), ["xyz"]);
+        assert_eq!(parse_extension_list(".XYZ"), ["xyz"]);
+        assert_eq!(
+            parse_extension_list("xyz, .Logx logx;foo，bar；baz"),
+            ["xyz", "logx", "foo", "bar", "baz"]
+        );
+        // Duplicates collapse in input order; a bare dot or trailing dot adds nothing.
+        assert_eq!(parse_extension_list("a, A, .a, b"), ["a", "b"]);
+        assert_eq!(parse_extension_list("..tar.gz."), ["tar.gz"]);
     }
 
     #[test]

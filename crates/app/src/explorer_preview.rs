@@ -1266,11 +1266,16 @@ fn markdown_preview(text: &str) -> PreviewData {
 }
 
 /// Read and decode on a background thread.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one parameter per value the background read was started with"
+)]
 fn load(
     fs: &dyn Fs,
     shell: &dyn Shell,
     path: &Path,
     entry: &Entry,
+    custom_text: &str,
     show_hidden: bool,
     sort: arke_core::SortSpec,
     pdf_target: (u32, u32),
@@ -1280,6 +1285,15 @@ fn load(
     let size = entry.size;
     if entry.is_dir_like() {
         return load_folder(fs, path, show_hidden, sort);
+    }
+    // A user-listed extension wins over every built-in kind below, so a custom suffix can turn
+    // an image, an archive or Markdown into plain text (and unknown files into something shown).
+    if !custom_text.trim().is_empty()
+        && arke_core::filetype::parse_extension_list(custom_text)
+            .into_iter()
+            .any(|extension| extension == entry.extension())
+    {
+        return load_text(fs, shell, path, false);
     }
     if let Some(office) = arke_core::office::office_kind(&entry.name) {
         return load_office(fs, path, size, office, 0);
@@ -1349,45 +1363,53 @@ fn load(
                 .and_then(crate::media::to_render_image);
             PreviewData::VideoPoster { poster }
         }
-        FileKind::Text | FileKind::Code => {
-            let Ok(bytes) = fs.read_head(path, TEXT_HEAD) else {
-                return PreviewData::Nothing;
-            };
-            // Detect the encoding (legacy code pages like Big5 go to the system decoder); skip
-            // binary-looking files.
-            let decode = |bytes: &[u8]| shell.decode_ansi(bytes);
-            let Some((text, encoding)) = decode_text(&bytes, &decode) else {
-                return PreviewData::Nothing;
-            };
-            if is_markdown(path) {
-                return markdown_preview(&text);
-            }
-            let lang = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .and_then(arke_core::highlight::lang_for);
-            let marks = lang.map_or_default(|lang| arke_core::highlight::highlight(&text, lang));
-            // A local file may go on past its head: the rest is read as it is scrolled to. A
-            // file on a server or a network share is read only this far, as before: indexing
-            // would read all of it over the network.
-            let more = bytes.len() as u64 >= TEXT_HEAD
-                && !arke_core::remote::is_remote(path)
-                && !arke_core::fs::is_network_path(path);
-            PreviewData::Text(TextHead {
-                lines: split_lines(&text, &marks),
-                encoding,
-                source: more.then(|| TextSource {
-                    path: path.to_path_buf(),
-                    first: arke_core::text::bom_len(&bytes) as u64,
-                    encoding,
-                    lang,
-                }),
-                bom: arke_core::text::bom_len(&bytes) > 0,
-                eol: text::eol_of(&text),
-            })
-        }
+        FileKind::Text | FileKind::Code => load_text(fs, shell, path, true),
         _ => PreviewData::Nothing,
     }
+}
+
+/// Read a file as text for the preview. `rich` is the built-in behavior of the text kinds:
+/// Markdown pages and syntax highlighting by extension. An extension the user listed as text
+/// loads as plain text instead (no Markdown, no highlighting).
+fn load_text(fs: &dyn Fs, shell: &dyn Shell, path: &Path, rich: bool) -> PreviewData {
+    let Ok(bytes) = fs.read_head(path, TEXT_HEAD) else {
+        return PreviewData::Nothing;
+    };
+    // Detect the encoding (legacy code pages like Big5 go to the system decoder); skip
+    // binary-looking files.
+    let decode = |bytes: &[u8]| shell.decode_ansi(bytes);
+    let Some((text, encoding)) = decode_text(&bytes, &decode) else {
+        return PreviewData::Nothing;
+    };
+    if rich && is_markdown(path) {
+        return markdown_preview(&text);
+    }
+    let lang = if rich {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .and_then(arke_core::highlight::lang_for)
+    } else {
+        None
+    };
+    let marks = lang.map_or_default(|lang| arke_core::highlight::highlight(&text, lang));
+    // A local file may go on past its head: the rest is read as it is scrolled to. A
+    // file on a server or a network share is read only this far, as before: indexing
+    // would read all of it over the network.
+    let more = bytes.len() as u64 >= TEXT_HEAD
+        && !arke_core::remote::is_remote(path)
+        && !arke_core::fs::is_network_path(path);
+    PreviewData::Text(TextHead {
+        lines: split_lines(&text, &marks),
+        encoding,
+        source: more.then(|| TextSource {
+            path: path.to_path_buf(),
+            first: arke_core::text::bom_len(&bytes) as u64,
+            encoding,
+            lang,
+        }),
+        bom: arke_core::text::bom_len(&bytes) > 0,
+        eol: text::eol_of(&text),
+    })
 }
 
 /// How an item's list entry differs from the one a preview was made from.
@@ -1692,7 +1714,11 @@ impl Explorer {
 
     /// Shows `entry` as loading and reads it in the background. A result of an earlier read (an
     /// older generation) is dropped when it arrives.
-    fn start_preview(
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the PDF cache, cloud placeholders and the background read belong together"
+    )]
+    pub(super) fn start_preview(
         &mut self,
         path: PathBuf,
         entry: Entry,
@@ -1703,6 +1729,7 @@ impl Explorer {
         let generation = self.preview_gen;
         let show_hidden = self.show_hidden;
         let sort = self.sort;
+        let custom_text = self.custom_text_extensions.clone();
         let target = entry.clone();
         if file_kind(&entry) == FileKind::Pdf
             && !entry.is_cloud_placeholder()
@@ -1800,6 +1827,7 @@ impl Explorer {
                     shell.as_ref(),
                     &path,
                     &target,
+                    &custom_text,
                     show_hidden,
                     sort,
                     pdf_target,
@@ -4124,7 +4152,7 @@ impl Explorer {
 
     /// Box (device pixels) a PDF page is rendered for: Quick Look's page area, or the pane's
     /// page frame.
-    fn pdf_target(&self) -> (u32, u32) {
+    pub(super) fn pdf_target(&self) -> (u32, u32) {
         let scale = self.screen.1;
         let area = if self.quick_look {
             self.look_pdf_box(scale)

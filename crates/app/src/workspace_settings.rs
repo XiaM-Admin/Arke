@@ -126,6 +126,9 @@ pub(super) struct SettingsPage {
     /// The "Open in Terminal" program's command line (`external.rs`).
     terminal_input: Entity<TextInput>,
     _terminal_input: Subscription,
+    /// Files › custom text extensions: suffixes whose files preview as plain text.
+    custom_text_input: Entity<TextInput>,
+    _custom_text_input: Subscription,
     /// Keyboard shortcuts: search and the key being recorded.
     pub(super) shortcuts: super::shortcuts::Page,
     pub(super) backup: Option<super::backup::BackupNote>,
@@ -387,12 +390,13 @@ impl Workspace {
             input
         });
         let route_sub = cx.subscribe_in(&route_input, window, Self::on_route_input);
-        let (copy_line, preview_line, terminal_line) = {
+        let (copy_line, preview_line, terminal_line, custom_text_line) = {
             let settings = &SettingsStore::global(cx).read(cx).settings;
             (
                 settings.external_copy.clone(),
                 settings.external_preview.clone(),
                 settings.terminal_program.clone(),
+                settings.custom_text_extensions.clone(),
             )
         };
         let copy_input = cx.new(|cx| {
@@ -421,6 +425,13 @@ impl Workspace {
             cx.subscribe_in(&terminal_input, window, |this, input, event, window, cx| {
                 this.on_command_input(input, event, |s| &mut s.terminal_program, window, cx);
             });
+        let custom_text_input = cx.new(|cx| {
+            let mut input = TextInput::new(CUSTOM_TEXT_PLACEHOLDER.to_owned(), cx).key_stop();
+            input.set_text(custom_text_line, cx);
+            input
+        });
+        let custom_text_sub =
+            cx.subscribe_in(&custom_text_input, window, Self::on_custom_text_input);
         let shortcuts = super::shortcuts::Page::new(window, cx);
         let search = search::Search::new(window, cx);
         // List fonts in the background; there can be hundreds.
@@ -474,6 +485,8 @@ impl Workspace {
             _preview_input: preview_sub,
             terminal_input,
             _terminal_input: terminal_sub,
+            custom_text_input,
+            _custom_text_input: custom_text_sub,
             shortcuts,
             backup: None,
             dropdown: None,
@@ -646,6 +659,13 @@ impl Workspace {
             .map(|p| p.terminal_input.clone())
     }
 
+    #[cfg(test)]
+    pub(crate) fn custom_text_input_for_test(&self) -> Option<Entity<TextInput>> {
+        self.settings_panel
+            .as_ref()
+            .map(|p| p.custom_text_input.clone())
+    }
+
     /// Shows a category by its title.
     #[cfg(test)]
     pub(crate) fn settings_category_for_test(&mut self, title: &str, cx: &mut Context<Self>) {
@@ -772,6 +792,29 @@ impl Workspace {
             let line = field(s);
             if *line != text {
                 *line = text;
+            }
+        });
+        if matches!(event, InputEvent::Confirm | InputEvent::Cancel)
+            && let Some(page) = &self.settings_panel
+        {
+            window.focus(&page.focus, cx);
+        }
+    }
+
+    /// Files › custom text extensions: saved normalized (lowercase, dotless, each listed once,
+    /// comma separated), the form the preview reads.
+    fn on_custom_text_input(
+        &mut self,
+        input: &Entity<TextInput>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = input.read(cx).committed_text().trim().to_owned();
+        let list = arke_core::filetype::parse_extension_list(&text).join(", ");
+        set(cx, |s| {
+            if s.custom_text_extensions != list {
+                s.custom_text_extensions = list;
             }
         });
         if matches!(event, InputEvent::Confirm | InputEvent::Cancel)
@@ -1660,6 +1703,15 @@ impl Workspace {
                 ),
             ),
             card(
+                Icon::FileExt,
+                t!("settings.custom_text_extensions"),
+                Some(t!("settings.custom_text_extensions_desc")),
+                command_field((
+                    &page.custom_text_input,
+                    page.custom_text_input.focus_handle(cx).is_focused(window),
+                )),
+            ),
+            card(
                 Icon::ArrowLeft,
                 t!("settings.nav_scope"),
                 Some(t!("settings.nav_scope_desc")),
@@ -2015,7 +2067,7 @@ impl Workspace {
                 (
                     Some(t!("settings.group_behavior")),
                     // The terminal program follows the empty-space double-click action that uses it.
-                    &[4, 3, 11, 12, 13, 14, 15, 16],
+                    &[4, 3, 11, 12, 13, 14, 15, 16, 17],
                 ),
                 (Some(t!("settings.group_confirm")), &[9, 10]),
             ],
@@ -2314,6 +2366,8 @@ const COPY_PLACEHOLDER: &str = "program.exe {op} {sources} {dest}";
 const PREVIEW_PLACEHOLDER: &str = "program.exe {file}";
 /// And for the "Open in Terminal" program.
 const TERMINAL_PLACEHOLDER: &str = "program.exe {dir}";
+/// Files › custom text extensions: an example list.
+const CUSTOM_TEXT_PLACEHOLDER: &str = "xyz, logx";
 
 /// The preview pane switch, and under it the external preview program for Space and whether Quick
 /// Look stays open when the window loses focus: lines of the same card, so the field doesn't

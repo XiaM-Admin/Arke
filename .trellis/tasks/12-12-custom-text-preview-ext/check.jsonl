@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "app backend conventions for review"}
+{"file": ".trellis/spec/arke-app/backend/settings-json.md", "reason": "verify settings field, default and round-trip compliance"}
+{"file": ".trellis/spec/arke-app/backend/quick-look-text.md", "reason": "verify text preview behavior and limits"}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "quality checklist for the app layer"}
+{"file": ".trellis/spec/arke-core/backend/quality-guidelines.md", "reason": "quality checklist for core helper and tests"}
+{"file": ".trellis/spec/guides/index.md", "reason": "shared thinking guides for cross-layer consistency"}

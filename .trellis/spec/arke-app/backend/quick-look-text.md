@@ -14,9 +14,11 @@
   bindings, and the action handlers that hand a key to the editor first.
 
 Whether a file is text at all is decided before this module: the extension table in
-`arke_core::filetype` must classify it as `FileKind::Text` or `FileKind::Code`. `.jsonl` is
-`Code` (JSON Lines, colored with the JSON rules), so it takes the same preview, selection and
-editing path as `.json`.
+`arke_core::filetype` must classify it as `FileKind::Text` or `FileKind::Code`, or the extension
+must be in Settings › Files › Custom text extensions (`Settings::custom_text_extensions`, parsed
+with `filetype::parse_extension_list`). A listed extension previews as plain text — no Markdown,
+no highlighting — and wins over every built-in kind. `.jsonl` is `Code` (JSON Lines, colored with
+the JSON rules), so it takes the same preview, selection and editing path as `.json`.
 
 ## State
 

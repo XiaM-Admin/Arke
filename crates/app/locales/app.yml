@@ -3140,6 +3140,22 @@ settings.terminal_program_desc:
   es: 'Para «Abrir en el terminal»; vacío usa Windows Terminal y luego PowerShell. {dir} es la carpeta'
   pt-BR: 'Para “Abrir no Terminal”; vazio usa o Windows Terminal e depois o PowerShell. {dir} é a pasta'
   ja: '「ターミナルで開く」で使います。空欄なら Windows ターミナル、次に PowerShell を使います。{dir} はフォルダー'
+settings.custom_text_extensions:
+  en: Custom text extensions
+  zh-TW: 自訂文字副檔名
+  zh-CN: 自定义文本后缀
+  de: Benutzerdefinierte Text-Erweiterungen
+  es: Extensiones de texto personalizadas
+  pt-BR: Extensões de texto personalizadas
+  ja: カスタムテキスト拡張子
+settings.custom_text_extensions_desc:
+  en: 'Preview files with these extensions as plain text; separate them with commas or spaces'
+  zh-TW: '這些副檔名的檔案以純文字預覽；以逗號或空格分隔'
+  zh-CN: '这些后缀的文件以纯文本方式预览；用逗号或空格分隔'
+  de: 'Dateien mit diesen Erweiterungen als Klartext anzeigen; durch Kommas oder Leerzeichen getrennt'
+  es: 'Muestra los archivos con estas extensiones como texto sin formato; sepáralas con comas o espacios'
+  pt-BR: 'Exibe arquivos com estas extensões como texto simples; separe com vírgulas ou espaços'
+  ja: 'これらの拡張子のファイルをプレーンテキストでプレビューします。カンマまたは空白で区切ります'
 settings.startup:
   en: Startup
   zh-TW: 啟動

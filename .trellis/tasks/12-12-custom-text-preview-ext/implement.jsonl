@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/arke-app/backend/index.md", "reason": "arke-app backend conventions index for this feature"}
+{"file": ".trellis/spec/arke-app/backend/settings-json.md", "reason": "settings field shape, defaults and no-migration rules"}
+{"file": ".trellis/spec/arke-app/backend/quick-look-text.md", "reason": "text preview contracts shared by preview pane and Quick Look"}
+{"file": ".trellis/spec/arke-app/backend/directory-structure.md", "reason": "where settings and preview code goes, module naming"}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "app quality and validation expectations"}
+{"file": ".trellis/spec/arke-core/backend/index.md", "reason": "core conventions index"}
+{"file": ".trellis/spec/arke-core/backend/directory-structure.md", "reason": "where the pure normalization helper belongs"}
+{"file": ".trellis/spec/arke-core/backend/quality-guidelines.md", "reason": "core lint and test isolation expectations"}
