@@ -15,7 +15,9 @@
 //! - SVG: rendered with GPUI's own SVG renderer (the same resvg that draws Arke's icons) to an
 //!   image; no third-party handlers.
 //! - CAD (`.dwg`/`.dxf`): the model space is parsed by `arke_core::cad` and drawn as a white
-//!   sheet through the same SVG renderer, then shown like an image.
+//!   sheet through the same SVG renderer, then shown like an image; zoomed past fitting, the
+//!   part on screen is rendered again from the drawing at the zoom's own scale, so text and
+//!   strokes stay crisp (`explorer_cad::render_window`).
 //! - Plain `.gz` (one compressed file, not `.tar.gz`): the inner file's name and uncompressed size,
 //!   and its text when it is small text. Only the header, the size field and the first 64 KB are
 //!   read.
@@ -221,6 +223,9 @@ pub(crate) enum PreviewBody {
         info: Option<PhotoInfo>,
         /// Quarter turns clockwise applied to `image` in Quick Look, 0–3
         rotation: u8,
+        /// The drawing this bitmap was rasterized from (CAD previews): Quick Look's deep zoom
+        /// renders a sharp window of it over the bitmap instead of enlarging the bitmap.
+        cad: Option<Arc<arke_core::cad::Drawing>>,
     },
     /// Text and code: lines with highlight ranges, read as they come into view
     Text {
@@ -293,6 +298,9 @@ pub(crate) enum PreviewData {
         height: u32,
         /// Capture info (photos only)
         info: Option<PhotoInfo>,
+        /// The drawing it was rasterized from (CAD previews), for sharp window renders when
+        /// Quick Look zooms in.
+        cad: Option<Arc<arke_core::cad::Drawing>>,
     },
     Text(TextHead),
     /// A PDF page rendered for `target`, turned by `rotate` quarter turns clockwise
@@ -401,6 +409,32 @@ pub(crate) struct RenderedCrop {
     pub(crate) image: Option<Arc<RenderImage>>,
 }
 
+/// A sharper window of a zoomed CAD drawing: the whole-drawing bitmap pixels it covers, rendered
+/// at the zoom's own scale. Drawn over the whole-drawing bitmap.
+pub(crate) struct CadCrop {
+    pub(crate) request: CadCropRequest,
+    pub(crate) image: Arc<RenderImage>,
+}
+
+/// What a CAD window render was asked for; a reply is taken only while it is still this one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CadCropRequest {
+    /// The whole-drawing bitmap's size (device pixels), the frame `window` is in.
+    pub(crate) base: (u32, u32),
+    /// `[x, y, w, h]` in that bitmap.
+    pub(crate) window: [u32; 4],
+    /// The image zoom scale it was laid out for, as `f32` bits.
+    pub(crate) zoom: u32,
+}
+
+/// A CAD window render on its way to the UI thread.
+pub(crate) struct RenderedCadWindow {
+    pub(crate) generation: u64,
+    pub(crate) request: CadCropRequest,
+    /// `None`: the renderer failed.
+    pub(crate) image: Option<Arc<RenderImage>>,
+}
+
 /// The page's own box (pixels): the sheet it is drawn in at the current zoom, so a window
 /// render laid out in it lands on the sheet exactly, one pixel per logical pixel.
 fn pdf_page_box(render: (u32, u32), area: gpui::Size<Pixels>) -> (u32, u32) {
@@ -462,6 +496,45 @@ fn pdf_crop_covers(crop: &PdfCrop, want: &CropRequest, visible: [u32; 4]) -> boo
         && (y == 0 || y.saturating_add(iy) <= vy)
         && (x.saturating_add(w) >= bw || x.saturating_add(w.saturating_sub(ix)) >= vx1)
         && (y.saturating_add(h) >= bh || y.saturating_add(h.saturating_sub(iy)) >= vy1)
+}
+
+/// The window render box for the visible part of a drawing (`[left, top, right, bottom]` in
+/// whole-drawing bitmap pixels): the viewport plus [`CAD_CROP_MARGIN`] each side, kept inside the
+/// bitmap. The renderer caps the density to its pixel budget.
+fn cad_crop_window((bw, bh): (u32, u32), visible: [f32; 4]) -> Option<[u32; 4]> {
+    let [left, top, right, bottom] = visible;
+    let (vw, vh) = (right - left, bottom - top);
+    if bw == 0 || bh == 0 || !(vw > 0. && vh > 0.) {
+        return None;
+    }
+    let grow = 1. + 2. * CAD_CROP_MARGIN;
+    let w = (vw * grow).ceil().min(bw as f32).max(1.);
+    let h = (vh * grow).ceil().min(bh as f32).max(1.);
+    let x = (left - (w - vw) / 2.)
+        .floor()
+        .clamp(0., (bw as f32 - w).max(0.));
+    let y = (top - (h - vh) / 2.)
+        .floor()
+        .clamp(0., (bh as f32 - h).max(0.));
+    Some([x as u32, y as u32, w as u32, h as u32])
+}
+
+/// Whether a drawing window still covers what is visible, with [`CAD_CROP_SLACK`] to spare on
+/// sides where the drawing leaves room (a window clamped to the bitmap's edge has no margin
+/// there).
+fn cad_crop_covers(window: [u32; 4], base: (u32, u32), visible: [f32; 4]) -> bool {
+    let [left, top, right, bottom] = visible;
+    let [x, y, w, h] = window;
+    let (x1, y1) = (x as f32 + w as f32, y as f32 + h as f32);
+    if left < x as f32 || top < y as f32 || right > x1 || bottom > y1 {
+        return false;
+    }
+    let ix = (right - left) * CAD_CROP_SLACK;
+    let iy = (bottom - top) * CAD_CROP_SLACK;
+    (x == 0 || x as f32 + ix <= left)
+        && (y == 0 || y as f32 + iy <= top)
+        && (x + w >= base.0 || x1 - ix >= right)
+        && (y + h >= base.1 || y1 - iy >= bottom)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1215,6 +1288,7 @@ fn load_svg(fs: &dyn Fs, renderer: &gpui::SvgRenderer, path: &Path, size: u64) -
         height: u32::try_from(rendered_size.height.0).unwrap_or(1),
         image,
         info: None,
+        cad: None,
     }
 }
 
@@ -1357,6 +1431,7 @@ fn load(
                         width: photo.width,
                         height: photo.height,
                         info: photo.info,
+                        cad: None,
                     },
                 ),
                 Err(_) => PreviewData::Nothing,
@@ -1570,6 +1645,7 @@ impl Explorer {
             self.request_pdf_page(page, cx);
         }
         self.sync_pdf_crop(cx);
+        self.sync_cad_crop(cx);
     }
 
     /// Quick Look's deep zoom: past 100 %, asks for a window render of what the stage shows, so
@@ -1731,6 +1807,134 @@ impl Explorer {
             None => view.crop_denied = Some(crop.request),
         }
         cx.notify();
+    }
+
+    /// Quick Look's deep zoom for drawings: past 100 %, asks for a window render of what the
+    /// stage shows, from the drawing's geometry at the zoom's own scale, so text and strokes stay
+    /// crisp instead of being enlarged from the whole-drawing bitmap. Runs on every render; it
+    /// only asks when the window on hand no longer covers the viewport.
+    fn sync_cad_crop(&mut self, cx: &mut Context<Self>) {
+        if !self.quick_look || !self.zoom.on {
+            self.clear_cad_crop(cx);
+            return;
+        }
+        let Some((drawing, base, rotation)) =
+            self.preview
+                .as_ref()
+                .and_then(|preview| match &preview.body {
+                    PreviewBody::Image {
+                        width,
+                        height,
+                        rotation,
+                        cad: Some(drawing),
+                        ..
+                    } => Some((Arc::clone(drawing), (*width, *height), *rotation)),
+                    _ => None,
+                })
+        else {
+            self.clear_cad_crop(cx);
+            return;
+        };
+        // A turned bitmap has another frame and a window would not line up; stay on the bitmap.
+        if rotation != 0 {
+            self.clear_cad_crop(cx);
+            return;
+        }
+        let view = self.zoom.view.get().size;
+        let zoom = self.zoom.scale;
+        if f32::from(view.width) < 1. || f32::from(view.height) < 1. || zoom <= 1.1 {
+            self.clear_cad_crop(cx);
+            return;
+        }
+        // Logical pixels per whole-drawing bitmap pixel. The zoom scale is device pixels per
+        // bitmap pixel, so the window can be laid out and drawn without knowing the screen's
+        // scale factor twice.
+        let factor = self.screen.1.max(1.);
+        let k = zoom / factor;
+        let pan_x = f32::from(self.zoom.pan.x);
+        let pan_y = f32::from(self.zoom.pan.y);
+        let (view_w, view_h) = (f32::from(view.width), f32::from(view.height));
+        let visible = [
+            (-pan_x / k).max(0.),
+            (-pan_y / k).max(0.),
+            ((-pan_x + view_w) / k).min(base.0 as f32),
+            ((-pan_y + view_h) / k).min(base.1 as f32),
+        ];
+        let Some(window) = cad_crop_window(base, visible) else {
+            return;
+        };
+        let want = CadCropRequest {
+            base,
+            window,
+            zoom: zoom.to_bits(),
+        };
+        if self.zoom.cad_crop.as_ref().is_some_and(|crop| {
+            (f32::from_bits(crop.request.zoom) / zoom - 1.).abs() <= CAD_CROP_ZOOM_SLACK
+                && crop.request.base == base
+                && cad_crop_covers(crop.request.window, base, visible)
+        }) {
+            return;
+        }
+        if self.zoom.cad_denied.as_ref() == Some(&want) || self.zoom.cad_pending.is_some() {
+            return;
+        }
+        self.request_cad_crop(drawing, want, cx);
+    }
+
+    /// Asks for a window render of a drawing; the whole-drawing bitmap stays up meanwhile.
+    fn request_cad_crop(
+        &mut self,
+        drawing: Arc<arke_core::cad::Drawing>,
+        want: CadCropRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let zoom = f32::from_bits(want.zoom);
+        self.zoom.cad_pending = Some(want.clone());
+        let renderer = cx.svg_renderer();
+        let tx = self.events_tx.clone();
+        let generation = self.preview_gen;
+        spawn_thread("cad-window", move || {
+            let image = cad::render_window(&drawing, &renderer, want.window, zoom);
+            let _ = tx.send(AppEvent::CadWindow(RenderedCadWindow {
+                generation,
+                request: want,
+                image,
+            }));
+        });
+        cx.notify();
+    }
+
+    /// A drawing window render landed: take it only while it is still the one asked for.
+    pub(super) fn handle_cad_window(&mut self, window: RenderedCadWindow, cx: &mut Context<Self>) {
+        if window.generation != self.preview_gen {
+            return;
+        }
+        if self.zoom.cad_pending.as_ref() != Some(&window.request) {
+            return;
+        }
+        self.zoom.cad_pending = None;
+        match window.image {
+            Some(image) => {
+                if let Some(old) = self.zoom.cad_crop.replace(CadCrop {
+                    request: window.request,
+                    image,
+                }) {
+                    crate::media::drop_image_later(old.image, cx);
+                }
+            }
+            // The renderer failed: don't ask again for this very window.
+            None => self.zoom.cad_denied = Some(window.request),
+        }
+        cx.notify();
+    }
+
+    /// Drops the sharp window of a zoomed drawing and anything asked for.
+    fn clear_cad_crop(&mut self, cx: &mut Context<Self>) {
+        self.zoom.cad_pending = None;
+        self.zoom.cad_denied = None;
+        if let Some(crop) = self.zoom.cad_crop.take() {
+            crate::media::drop_image_later(crop.image, cx);
+        }
     }
 
     /// Shows `entry` as loading and reads it in the background. A result of an earlier read (an
@@ -1947,12 +2151,14 @@ impl Explorer {
                     width,
                     height,
                     info,
+                    cad,
                 } => PreviewBody::Image {
                     image,
                     width,
                     height,
                     info,
                     rotation: 0,
+                    cad,
                 },
                 PreviewData::Text(head) => PreviewBody::Text {
                     encoding: head.encoding,
@@ -3852,6 +4058,16 @@ impl Explorer {
     #[cfg(test)]
     pub(crate) const fn image_copy_menu_open_for_test(&self) -> bool {
         self.image_menu.is_some()
+    }
+
+    /// Tests: the sharp window of a zoomed drawing — the whole-sheet bitmap size and the window
+    /// inside it, in its pixels.
+    #[cfg(test)]
+    pub(crate) fn cad_crop_for_test(&self) -> Option<((u32, u32), [u32; 4])> {
+        self.zoom
+            .cad_crop
+            .as_ref()
+            .map(|crop| (crop.request.base, crop.request.window))
     }
 
     /// Tests: the PDF's quarter turns, or 0 when something else is previewed.
@@ -10550,6 +10766,12 @@ pub(crate) struct Zoom {
     pdf_press: Option<(Point<Pixels>, Point<Pixels>)>,
     /// Image area bounds, known after paint
     view: Rc<Cell<Bounds<Pixels>>>,
+    /// A sharper window of the zoomed drawing (CAD), over the whole-drawing bitmap.
+    cad_crop: Option<CadCrop>,
+    /// The drawing window on its way, exactly as it was asked for.
+    cad_pending: Option<CadCropRequest>,
+    /// A drawing window the renderer failed on: not asked for again while it is the same request.
+    cad_denied: Option<CadCropRequest>,
 }
 
 impl Default for Zoom {
@@ -10565,6 +10787,9 @@ impl Default for Zoom {
             press: None,
             pdf_press: None,
             view: Rc::default(),
+            cad_crop: None,
+            cad_pending: None,
+            cad_denied: None,
         }
     }
 }
@@ -10589,6 +10814,13 @@ const PDF_WINDOW_MARGIN: f32 = 0.25;
 /// A window must still contain what is visible when the pointer is this far inside it (share of
 /// the viewport), so panning a little does not ask for a new render.
 const PDF_WINDOW_SLACK: f32 = 0.1;
+/// How much of the viewport a drawing window covers beyond what is visible, each side.
+const CAD_CROP_MARGIN: f32 = 0.25;
+/// A drawing window must still contain what is visible when the view moves this share of the
+/// viewport, so panning a little does not ask for a new render.
+const CAD_CROP_SLACK: f32 = 0.1;
+/// A drawing window rendered at another zoom is reused while the two scales are this close.
+const CAD_CROP_ZOOM_SLACK: f32 = 0.1;
 
 /// Preview pane frame ratio: pane width minus 32 padding, to height
 const PANE_IMAGE_RATIO: f32 = 268. / 200.;
@@ -11077,6 +11309,7 @@ impl Explorer {
         if let Some(image) = self.zoom.full.take() {
             crate::media::drop_image_later(image, cx);
         }
+        self.clear_cad_crop(cx);
         self.zoom.on = false;
         self.zoom.press = None;
         self.zoom.pdf_press = None;
@@ -11607,6 +11840,39 @@ impl Explorer {
         .into_any_element()
     }
 
+    /// A sharper window of a zoomed drawing, drawn over the whole-drawing bitmap at the place it
+    /// covers. Its own pixels are at the zoom's scale, so it lands one bitmap pixel per device
+    /// pixel no matter how far the picture is enlarged.
+    fn cad_crop_picture(&self, width: u32, height: u32, scale: f32) -> Option<AnyElement> {
+        if !self.zoom.on {
+            return None;
+        }
+        let crop = self.zoom.cad_crop.as_ref()?;
+        if crop.request.base != (width, height) {
+            return None;
+        }
+        let per_bitmap = self.zoom.scale / scale.max(1.);
+        let [x, y, w, h] = crop.request.window;
+        Some(
+            div()
+                .id("ql-cad-window")
+                .debug_selector(|| "ql-cad-window".into())
+                .absolute()
+                .left(self.zoom.pan.x + px(x as f32 * per_bitmap))
+                .top(self.zoom.pan.y + px(y as f32 * per_bitmap))
+                .w(px(w as f32 * per_bitmap))
+                .h(px(h as f32 * per_bitmap))
+                .child(
+                    img(Arc::clone(&crop.image))
+                        .size_full()
+                        // Its box has the image's shape; fill anyway so rounding can never
+                        // letterbox the window inside it.
+                        .object_fit(ObjectFit::Fill),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// Quick Look body: images fill the stage and zoom with the wheel, toggle actual size on click
     /// and pan by drag; PDF pages sit on the stage with a page control; text reads like an editor;
     /// items without a preview get a large icon and an Open button.
@@ -11882,6 +12148,7 @@ impl Explorer {
         };
         let stage = div()
             .id("ql-image")
+            .debug_selector(|| "ql-image".into())
             .relative()
             .size_full()
             .overflow_hidden()
@@ -11898,6 +12165,7 @@ impl Explorer {
             .when(!self.zoom.on, |d| d.cursor(gpui::CursorStyle::PointingHand))
             .child(capture)
             .child(picture)
+            .children(self.cad_crop_picture(width, height, window.scale_factor()))
             // The picture itself: copy it (the menu's one row). The left press is the zoom/pan
             // chain below; the two never see each other's button.
             .on_mouse_down(

@@ -440,6 +440,8 @@ pub(crate) enum AppEvent {
     PanePdfPage(preview::RenderedPage),
     /// A sharper window of a zoomed PDF page (Quick Look's deep zoom)
     PdfCrop(preview::RenderedCrop),
+    /// A sharper window of a zoomed CAD drawing (Quick Look's deep zoom)
+    CadWindow(preview::RenderedCadWindow),
     /// More of a previewed text file: its index, or lines read as they come into view.
     PreviewText {
         generation: u64,
@@ -2673,6 +2675,7 @@ impl Explorer {
             AppEvent::Preview { generation, data } => self.handle_preview(generation, data, cx),
             AppEvent::PanePdfPage(page) => self.handle_pane_pdf_page(page, cx),
             AppEvent::PdfCrop(crop) => self.handle_pdf_crop(crop, cx),
+            AppEvent::CadWindow(window) => self.handle_cad_window(window, cx),
             AppEvent::PreviewText { generation, update } => {
                 self.handle_preview_text(generation, update, cx);
             }

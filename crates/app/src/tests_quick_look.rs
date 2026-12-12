@@ -912,3 +912,82 @@ fn space_previews_a_jsonl_file_as_text(cx: &mut TestAppContext) {
         "{lines:?}"
     );
 }
+
+/// A CAD drawing in Quick Look, zoomed past fitting: a sharp window of the drawing is rendered
+/// from its own geometry, smaller than and inside the whole-sheet bitmap.
+#[gpui::test]
+fn zooming_a_cad_drawing_renders_a_sharp_window(cx: &mut TestAppContext) {
+    let dxf = "\
+0\nSECTION\n2\nENTITIES\n\
+0\nLINE\n8\n0\n10\n0\n20\n0\n30\n0\n11\n800\n21\n0\n31\n0\n\
+0\nLINE\n8\n0\n10\n800\n20\n0\n30\n0\n11\n800\n21\n500\n31\n0\n\
+0\nLINE\n8\n0\n10\n800\n20\n500\n30\n0\n11\n0\n21\n500\n31\n0\n\
+0\nLINE\n8\n0\n10\n0\n20\n500\n30\n0\n11\n0\n21\n0\n31\n0\n\
+0\nTEXT\n8\n0\n10\n40\n20\n60\n30\n0\n40\n20\n1\nPLAN\n\
+0\nENDSEC\n0\nEOF\n"
+        .as_bytes()
+        .to_vec();
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\cad", vec![file("plan.dxf", dxf.len() as u64)]);
+    fs.set_content(Path::new(r"C:\cad\plan.dxf"), dxf);
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\cad");
+    wait_until(cx, &view, "load", loaded(r"C:\cad"));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "drawing previewed", |v| {
+        matches!(
+            v.preview.as_ref().map(|p| &p.body),
+            Some(PreviewBody::Image { cad: Some(_), .. })
+        )
+    });
+    cx.run_until_parked();
+
+    let stage = cx
+        .debug_bounds("ql-stage")
+        .expect("Quick Look drawn")
+        .center();
+    cx.simulate_click(stage, Modifiers::none());
+    cx.run_until_parked();
+    wheel_at(cx, stage, 12., Modifiers::none());
+    wait_until(cx, &view, "sharp window", |v| {
+        v.cad_crop_for_test().is_some()
+    });
+
+    let (base, window) = view
+        .update(cx, |v, _| v.cad_crop_for_test())
+        .expect("a window");
+    assert!(
+        window[2] < base.0 && window[3] < base.1,
+        "a window of the sheet, not the whole sheet: {window:?} in {base:?}"
+    );
+    assert!(
+        window[0] + window[2] <= base.0 && window[1] + window[3] <= base.1,
+        "inside the sheet: {window:?} in {base:?}"
+    );
+
+    // The window is laid over the bitmap, at the bitmap pixels it covers, so the two line up
+    // no matter where the picture was panned.
+    cx.run_until_parked();
+    let (_, zoom, pan, _) = view.update(cx, |v, _| v.image_zoom_for_test());
+    let factor = cx.update(|window, _| window.scale_factor());
+    let stage = cx.debug_bounds("ql-image").expect("image stage drawn");
+    let k = zoom / factor;
+    let bounds = cx.debug_bounds("ql-cad-window").expect("window drawn");
+    let expect_origin =
+        stage.origin + pan + point(px(window[0] as f32 * k), px(window[1] as f32 * k));
+    let expect_size = gpui::size(px(window[2] as f32 * k), px(window[3] as f32 * k));
+    assert!(
+        (f32::from(bounds.origin.x) - f32::from(expect_origin.x)).abs() <= 1.5
+            && (f32::from(bounds.origin.y) - f32::from(expect_origin.y)).abs() <= 1.5,
+        "the window sits on the bitmap: {:?} vs {:?}",
+        bounds.origin,
+        expect_origin
+    );
+    assert!(
+        (f32::from(bounds.size.width) - f32::from(expect_size.width)).abs() <= 1.5
+            && (f32::from(bounds.size.height) - f32::from(expect_size.height)).abs() <= 1.5,
+        "the window is at the bitmap's size: {:?} vs {:?}",
+        bounds.size,
+        expect_size
+    );
+}

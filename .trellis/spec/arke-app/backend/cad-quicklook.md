@@ -15,6 +15,16 @@
    the result is a plain `PreviewData::Image`, so Quick Look's wheel zoom, pan, rotation and
    the fit/actual-size chip all apply unchanged. `load_full_image` must not try to decode the
    DWG/DXF as a picture (guarded by extension).
+5. **Deep zoom** (`sync_cad_crop`): past 110 %, the part of the drawing on screen is rendered
+   again from the geometry at the zoom's own device scale and drawn over the bitmap.
+   `cad_window` grows the visible bitmap rect by 25 % a side (kept in the sheet); the SVG root
+   gets `viewBox="x y w h"` and `width/height = window × density`, so it is cut out of the very
+   pixel frame of the whole-sheet bitmap and lands on it pixel for pixel. Density is the image
+   zoom scale, capped by `CAD_WINDOW_SIDE = 8192` and 24 M pixels (96 MB BGRA).
+   `Explorer::zoom.cad_crop{,_pending,_denied}` hold the window; a reply is taken only for the
+   request still pending and the same `preview_gen`, and `drop_image_later` frees the old one.
+   A turned picture (`rotation != 0`) stays on the bitmap: a window is laid out in the
+   bitmap's frame, and turning has another.
 
 ## SVG rules
 
@@ -30,7 +40,11 @@
 - Text is one `<text>` per label: `font-size = |v|`, rotation from `u`,
   `scale(|u|/|v|)` for the width factor, `text-anchor` from the horizontal anchor,
   `dominant-baseline` from the vertical one, `font-family="Segoe UI"` (fontdb falls back for
-  CJK). Sub-pixel text is dropped. Text is XML-escaped.
+  CJK). Sub-pixel text is dropped. Text is XML-escaped. MTEXT arrives from core already laid
+  out (one `Item::Text` per paragraph, placed from its attachment point), so each line is its
+  own `<text>` and a one-character-per-line column keeps its breaks and its direction.
+- Window renders reuse the same writer: only the root `width/height/viewBox` change, so the
+  drawing is unchanged and the window is a crop of the same pixel frame.
 - Core budgets bound the SVG size; no extra cap here.
 
 ## Integration points (all in `explorer_preview.rs`)
@@ -46,8 +60,10 @@
 ## Tests
 
 - `explorer_cad::tests`: paper/ink mapping, conjugation values, text escaping and sub-pixel
-  dropping, point crosses.
+  dropping, point crosses, the window's `viewBox`/size and the density caps.
 - `tests_preview_media::cad_drawings_are_rendered_in_the_preview`: FakeFs DXF → image
   2064×1040 (200×100 drawing + margin), no pixel-size row, real pixels have dark ink on
   white paper; a rejected file shows `Unreadable`.
+- `tests_quick_look::zooming_a_cad_drawing_renders_a_sharp_window`: a zoomed drawing gets a
+  window smaller than the sheet, inside it, and drawn exactly over the bitmap rect it covers.
 - Parse rules and the DWG roundtrip live in the core guide (`cad-preview.md`).

@@ -4,6 +4,9 @@
 //! (paper white, near-white entities inked dark so they read in both themes) and handed to
 //! GPUI's own renderer (the same resvg that draws SVG files), bitmap side of [`CAD_IMAGE_SIDE`].
 //! The result is a [`PreviewData::Image`], so Quick Look's zoom, pan and rotation work unchanged.
+//! Zoomed past fitting, [`render_window`] cuts the part on screen out of the same pixel frame
+//! (one `<svg viewBox>`) and renders it at the zoom's own scale, so lines and text stay crisp
+//! instead of growing from the whole-sheet bitmap.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -12,7 +15,7 @@ use std::path::Path;
 use arke_core::Fs;
 use arke_core::cad::{Drawing, Ink, Item, Point};
 use arke_core::filetype::MAX_THUMBNAIL_SOURCE;
-use gpui::{DevicePixels, SvgSize};
+use gpui::{DevicePixels, RenderImage, SvgSize};
 use rust_i18n::t;
 
 use super::PreviewData;
@@ -20,6 +23,10 @@ use super::PreviewData;
 /// Long side of the rendered drawing, device pixels. The existing image preview zooms and pans
 /// this bitmap; 2048 keeps it sharp at fitting size on high-DPI screens.
 const CAD_IMAGE_SIDE: u32 = 2048;
+/// Largest side of a window render, and the most pixels it may hold (96 MB BGRA): Quick Look's
+/// deep zoom renders what is on screen at the zoom's own scale instead of one enormous bitmap.
+const CAD_WINDOW_SIDE: f32 = 8192.;
+const CAD_WINDOW_PIXELS: f32 = 24. * 1024. * 1024.;
 /// Blank margin around the drawing so strokes on the bounds aren't clipped in half.
 const CAD_PAD: f64 = 8.;
 /// Entity colours at least this light (near white, including colour 7) are drawn as dark ink:
@@ -70,14 +77,57 @@ pub(super) fn load_cad(
             width,
             height,
             info: None,
+            cad: Some(std::sync::Arc::new(drawing)),
         },
         Err(_) => PreviewData::Nothing,
     }
 }
 
+/// Renders `window` of the drawing — `[x, y, w, h]` in the pixels of its [`CAD_IMAGE_SIDE`]
+/// bitmap — at `zoom` device pixels per bitmap pixel, for Quick Look's deep zoom. The geometry
+/// is vector up to the rasterization step, so text and strokes stay crisp at any zoom instead of
+/// being blown up from the whole-drawing bitmap.
+pub(super) fn render_window(
+    drawing: &Drawing,
+    renderer: &gpui::SvgRenderer,
+    window: [u32; 4],
+    zoom: f32,
+) -> Option<std::sync::Arc<RenderImage>> {
+    let (svg, width, height) =
+        drawing_svg_window(drawing, Some((window, window_density(window, zoom))))?;
+    let parsed = renderer.parse_svg(svg.as_bytes()).ok()?;
+    let device = |value: u32| DevicePixels(i32::try_from(value).unwrap_or(i32::MAX));
+    renderer
+        .render_parsed(
+            &parsed,
+            SvgSize::ExactSize(gpui::size(device(width), device(height))),
+        )
+        .ok()
+}
+
+/// Device pixels per bitmap pixel a window may be rendered at: the zoom asked for, capped so the
+/// bitmap stays within [`CAD_WINDOW_SIDE`] and [`CAD_WINDOW_PIXELS`].
+pub(super) fn window_density(window: [u32; 4], zoom: f32) -> f32 {
+    let width = window[2].max(1) as f32;
+    let height = window[3].max(1) as f32;
+    let by_side = (CAD_WINDOW_SIDE / width).min(CAD_WINDOW_SIDE / height);
+    let by_area = (CAD_WINDOW_PIXELS / (width * height)).sqrt();
+    zoom.max(0.01).min(by_side).min(by_area).max(0.01)
+}
+
 /// The scene as an SVG document and the bitmap size it should be rendered at; `None` when
 /// there is nothing with a visible size to draw.
 fn drawing_svg(drawing: &Drawing) -> Option<(String, u32, u32)> {
+    drawing_svg_window(drawing, None)
+}
+
+/// [`drawing_svg`] for the whole sheet, or with `window` (`[x, y, w, h]` in bitmap pixels and
+/// the device pixels each bitmap pixel takes) for one sharp part of it. The viewBox cuts the
+/// window out of the same pixel frame, so a window lines up with the bitmap exactly.
+fn drawing_svg_window(
+    drawing: &Drawing,
+    window: Option<([u32; 4], f32)>,
+) -> Option<(String, u32, u32)> {
     let extents = drawing.extents?;
     let span_x = extents.max[0] - extents.min[0];
     let span_y = extents.max[1] - extents.min[1];
@@ -121,11 +171,28 @@ fn drawing_svg(drawing: &Drawing) -> Option<(String, u32, u32)> {
     let mut body = String::new();
     write_items(&drawing.root, &mut body, to_px, from_px);
 
+    let (out_width, out_height, view_box) = match window {
+        Some(([x, y, w, h], density)) => {
+            let (w, h) = (w.max(1), h.max(1));
+            let out_width = (f64::from(w) * f64::from(density)).round().max(1.) as u32;
+            let out_height = (f64::from(h) * f64::from(density)).round().max(1.) as u32;
+            (
+                out_width,
+                out_height,
+                format!("viewBox=\"{x} {y} {w} {h}\""),
+            )
+        }
+        None => (
+            pixel_width.round() as u32,
+            pixel_height.round() as u32,
+            format!("viewBox=\"0 0 {pixel_width:.0} {pixel_height:.0}\""),
+        ),
+    };
     let mut svg = String::with_capacity(defs.len() + body.len() + 256);
     let _ = write!(
         svg,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{pixel_width:.0}\" \
-         height=\"{pixel_height:.0}\" viewBox=\"0 0 {pixel_width:.0} {pixel_height:.0}\">"
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{out_width}\" \
+         height=\"{out_height}\" {view_box}>"
     );
     svg.push_str("<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>");
     if !defs.is_empty() {
@@ -135,7 +202,7 @@ fn drawing_svg(drawing: &Drawing) -> Option<(String, u32, u32)> {
     }
     svg.push_str(&body);
     svg.push_str("</svg>");
-    Some((svg, pixel_width.round() as u32, pixel_height.round() as u32))
+    Some((svg, out_width, out_height))
 }
 
 /// Writes one item list (the model space or one block definition). Strokes and fills are
@@ -357,6 +424,34 @@ mod tests {
         // 2048 long side plus the margin on both sides.
         assert_eq!(width, 2048 + 16);
         assert_eq!(height, 1024 + 16);
+    }
+
+    /// A window is cut out of the very bitmap frame the whole-sheet render uses, at the
+    /// zoom's own scale.
+    #[test]
+    fn a_window_is_cut_from_the_bitmap_frame() {
+        let doc = drawing(
+            vec![Item::Path {
+                points: vec![[0., 0.], [100., 50.]],
+                ink: [0, 0, 0],
+                fill: false,
+            }],
+            Vec::new(),
+        );
+        let (svg, width, height) =
+            drawing_svg_window(&doc, Some(([100, 50, 200, 100], 4.))).expect("svg");
+        assert!(svg.contains("viewBox=\"100 50 200 100\""));
+        assert!(svg.contains("width=\"800\" height=\"400\""));
+        assert_eq!((width, height), (800, 400));
+    }
+
+    #[test]
+    fn window_density_stays_within_the_bitmap_budget() {
+        assert_eq!(window_density([0, 0, 100, 100], 4.), 4.);
+        let capped = window_density([0, 0, 4_000, 4_000], 16.);
+        assert!(capped < 16.);
+        assert!(capped * 4_000. <= CAD_WINDOW_SIDE + 0.5);
+        assert!((capped * 4_000.) * (capped * 4_000.) <= CAD_WINDOW_PIXELS * 1.001);
     }
 
     #[test]

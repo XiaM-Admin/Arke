@@ -37,6 +37,11 @@
   the instance.
 - Entities without a dedicated arm go through `EntityType::flatten()`; splines and helices
   become polylines; arcs/ellipses are sampled (`ARC_SEGMENTS = 96` per full turn).
+- `MTEXT` is exploded with acadrust's own layout (`EntityType::explode`), which splits `\P`
+  paragraphs, wraps at the reference width and places each line from the attachment point. Each
+  line becomes its own `Item::Text`, so line breaks, the vertical column of a one-character-
+  per-line label and the attachment's alignment survive instead of collapsing to one line.
+  `TEXT` keeps its rotation (`u`/`v`), which the SVG writer turns into the glyph angle.
 - Budgets stop pathological files without erroring: `MAX_POINTS = 500_000`,
   `MAX_TEXTS = 20_000`, `MAX_BLOCKS = 1024`; hitting one sets `truncated`.
 
@@ -44,6 +49,9 @@
 
 - Inline R12 ASCII DXF fixture: layer table with an off layer (`62 = -1`), a `CHAIR` block,
   line/text/insert; asserts hidden-layer skipping, block dedup, extents.
+- `mtext_keeps_its_line_breaks_and_column`: a four-paragraph MTEXT comes out as four `Text`
+  items, one height below the top-left insertion and 5/3 height apart, bounds to the last line.
+- `rotated_text_keeps_its_direction`: a 90° `TEXT` has `u` up the page and `v` to the left.
 - DWG roundtrip: the fixture parses as DXF, `DwgWriter::write_to_file` writes it, the result
   parses back with the same compiled shape.
 - `worth_reading` must stay `false` for `FileKind::Cad` (binary drawings are not content

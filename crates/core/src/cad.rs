@@ -10,7 +10,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use std::fmt;
 use std::io::Cursor;
 
-use acadrust::entities::mtext_format::{parse_mtext, parse_plain_text};
+use acadrust::entities::mtext_format::parse_plain_text;
 use acadrust::entities::{
     TextHorizontalAlignment as Horizontal, TextVerticalAlignment as Vertical,
 };
@@ -350,18 +350,19 @@ impl Compiler<'_> {
                 self.push_text(out, item);
             }
             E::MText(text) => {
-                let attach = text.attachment_point as u8 - 1;
-                let item = label(
-                    text.insertion_point,
-                    text.rotation,
-                    text.height,
-                    1.,
-                    Matrix3::arbitrary_axis(text.normal),
-                    parse_mtext(&text.value, false).to_plain_text(),
-                    attach % 3,
-                    1 + attach / 3,
-                );
-                self.push_text(out, item);
+                // AutoCAD lays MTEXT out line by line: `\P` starts a paragraph, the reference
+                // width wraps it, and the attachment point places each line. `explode` yields
+                // those lines as Text entities with their own origins, so a label stacked one
+                // character per line stays a column and keeps its breaks instead of collapsing
+                // into one long line.
+                let parts = E::MText(text.clone()).explode();
+                if parts.is_empty() {
+                    self.skipped += 1;
+                    return;
+                }
+                for part in &parts {
+                    self.entity(part, frame, parent_layer, parent, out);
+                }
             }
             E::AttributeEntity(attribute) if attribute.is_visible() => {
                 let basis = Matrix3::arbitrary_axis(attribute.normal);
@@ -825,6 +826,98 @@ mod tests {
         let drawing = parse(fixture_with(false).into_bytes(), "dxf").expect("document parses");
         assert!(drawing.root.is_empty());
         assert!(drawing.extents.is_none());
+    }
+
+    /// A minimal drawing around one entity, in the R12 ASCII DXF the other fixtures use.
+    fn drawing_with(entity: &[(&str, &str)]) -> Drawing {
+        let mut pairs: Vec<(&str, &str)> = vec![
+            ("0", "SECTION"),
+            ("2", "HEADER"),
+            ("9", "$ACADVER"),
+            ("1", "AC1009"),
+            ("0", "ENDSEC"),
+            ("0", "SECTION"),
+            ("2", "ENTITIES"),
+        ];
+        pairs.extend_from_slice(entity);
+        pairs.extend([("0", "ENDSEC"), ("0", "EOF")]);
+        let mut dxf = String::new();
+        for (code, value) in pairs {
+            dxf.push_str(code);
+            dxf.push('\n');
+            dxf.push_str(value);
+            dxf.push('\n');
+        }
+        parse(dxf.into_bytes(), "dxf").expect("fixture parses")
+    }
+
+    fn texts_of(drawing: &Drawing) -> Vec<(String, Point, Point, Point)> {
+        drawing
+            .root
+            .iter()
+            .filter_map(|item| match item {
+                Item::Text {
+                    text, origin, u, v, ..
+                } => Some((text.clone(), *origin, *u, *v)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn mtext_keeps_its_line_breaks_and_column() {
+        // One character per paragraph, top-left attached: the label stacks as a column.
+        let drawing = drawing_with(&[
+            ("0", "MTEXT"),
+            ("8", "0"),
+            ("10", "10"),
+            ("20", "20"),
+            ("30", "0"),
+            ("40", "5"),
+            ("71", "1"),
+            ("1", "拼\\P版\\P方\\P向"),
+        ]);
+        let texts = texts_of(&drawing);
+        assert_eq!(
+            texts
+                .iter()
+                .map(|(text, ..)| text.as_str())
+                .collect::<Vec<_>>(),
+            ["拼", "版", "方", "向"]
+        );
+        // The first baseline sits one height below the top-left insertion point, then every
+        // line a 5/3 height further down (AutoCAD's default line spacing).
+        let spacing = 5. * 5. / 3.;
+        for (index, (_, origin, ..)) in texts.iter().enumerate() {
+            assert_close(origin[0], 10.);
+            assert_close(origin[1], 15. - spacing * index as f64);
+        }
+        // The column's bounds cover its lowest line, not just the insertion point.
+        let extents = drawing.extents.expect("bounds");
+        assert_close(extents.min[1], 15. - spacing * 3.);
+    }
+
+    #[test]
+    fn rotated_text_keeps_its_direction() {
+        let drawing = drawing_with(&[
+            ("0", "TEXT"),
+            ("8", "0"),
+            ("10", "10"),
+            ("20", "20"),
+            ("30", "0"),
+            ("40", "5"),
+            ("50", "90"),
+            ("1", "UP"),
+        ]);
+        let [(text, origin, u, v)] = texts_of(&drawing).try_into().expect("one text");
+        assert_eq!(text, "UP");
+        assert_close(origin[0], 10.);
+        assert_close(origin[1], 20.);
+        // 90°: the baseline runs up the page and the ascent points left.
+        assert_close(u[0], 0.);
+        assert_close(u[1], 5.);
+        assert_close(v[0], -5.);
+        assert_close(v[1], 0.);
     }
 
     #[test]
