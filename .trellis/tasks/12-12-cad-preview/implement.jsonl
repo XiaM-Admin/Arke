@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/arke-core/backend/index.md", "reason": "core crate conventions: platform-independent parsing belongs in arke-core"}
+{"file": ".trellis/spec/arke-core/backend/directory-structure.md", "reason": "module layout and naming for the new cad.rs module"}
+{"file": ".trellis/spec/arke-core/backend/quality-guidelines.md", "reason": "workspace lints, UI-thread guard and test isolation"}
+{"file": ".trellis/spec/arke-app/backend/directory-structure.md", "reason": "flat explorer_* module layout for the new explorer_cad.rs"}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "app quality rules for preview wiring and tests"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "FileKind ripples across core/app layers"}
+{"file": ".trellis/tasks/12-12-cad-preview/research/quireloft-acadrust.md", "reason": "acadrust 0.6.9 API usage and Quireloft behavior rules to reimplement"}
+{"file": ".trellis/tasks/12-12-cad-preview/research/arke-preview-architecture.md", "reason": "existing preview pipeline, SVG rasterization precedent and integration points"}

@@ -8161,6 +8161,14 @@ preview.cloud:
   es: Archivo solo en línea; se descarga al abrirlo
   pt-BR: Arquivo somente online; é baixado ao abrir
   ja: オンライン専用ファイルです。開くとダウンロードされます
+preview.cad_unreadable:
+  en: "Can't read the drawing: %{error}"
+  zh-TW: "無法讀取圖紙：%{error}"
+  zh-CN: "无法读取图纸：%{error}"
+  de: "Zeichnung kann nicht gelesen werden: %{error}"
+  es: "No se puede leer el dibujo: %{error}"
+  pt-BR: "Não foi possível ler o desenho: %{error}"
+  ja: "図面を読み込めません: %{error}"
 
 # ─── Whole-computer search (search box scope)
 search.index_enable_tip:

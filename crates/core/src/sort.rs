@@ -1299,13 +1299,14 @@ mod tests {
         SortSpec::by(SortColumn::Type, true, false).sort(&mut v);
         assert_eq!(
             names(&v),
-            ["dir", "d.bak", "c.dwg", "noext", "b.md", "a.txt", "z.log"]
+            // "AutoCAD Drawing" (dwg), "BAK File", "File", "Markdown Document", "Text Document".
+            ["dir", "c.dwg", "d.bak", "noext", "b.md", "a.txt", "z.log"]
         );
         // Descending, folders still lead.
         SortSpec::by(SortColumn::Type, false, false).sort(&mut v);
         assert_eq!(
             names(&v),
-            ["dir", "z.log", "a.txt", "b.md", "noext", "c.dwg", "d.bak"]
+            ["dir", "z.log", "a.txt", "b.md", "noext", "d.bak", "c.dwg"]
         );
         // The Extension column still sorts by the extension itself.
         SortSpec::by(SortColumn::Extension, true, false).sort(&mut v);
@@ -1320,10 +1321,10 @@ mod tests {
     fn type_texts_are_frozen_per_sort() {
         rust_i18n::set_locale("en");
         let f = |name: &str| Entry::new(name, EntryKind::File, 1, None, 0);
-        let v = vec![f("b.bak"), f("a.dwg")];
+        let v = vec![f("b.bak"), f("a.xyz")];
         let spec = SortSpec::by(SortColumn::Type, true, false);
         let types = TypeKeys::for_entries(&spec, &v);
-        crate::format::set_type_name("dwg", Some("AutoCAD Drawing"));
+        crate::format::set_type_name("xyz", Some("Aardvark Drawing"));
         assert_eq!(spec.compare_with(&v[0], &v[1], &types), Ordering::Less);
         assert_eq!(spec.compare(&v[0], &v[1]), Ordering::Greater, "fresh texts");
     }
@@ -1376,22 +1377,22 @@ mod tests {
     }
 
     /// Sorting uses exactly the text shown: once Windows' name for a type arrives, the order follows
-    /// it ("AutoCAD Drawing" before "BAK File"); until then the built-in "DWG File" is used.
+    /// it ("Aardvark Drawing" before "BAK File"); until then the built-in "XYZ File" is used.
     #[test]
     fn type_sort_follows_system_type_names() {
         rust_i18n::set_locale("en");
         let f = |name: &str| Entry::new(name, EntryKind::File, 1, None, 0);
-        let mut v = vec![f("b.bak"), f("a.dwg")];
+        let mut v = vec![f("b.bak"), f("a.xyz")];
         let spec = SortSpec::by(SortColumn::Type, true, false);
         spec.sort(&mut v);
-        assert_eq!(names(&v), ["b.bak", "a.dwg"], "BAK File, DWG File");
-        crate::format::set_type_name("dwg", Some("AutoCAD Drawing"));
+        assert_eq!(names(&v), ["b.bak", "a.xyz"], "BAK File, XYZ File");
+        crate::format::set_type_name("xyz", Some("Aardvark Drawing"));
         spec.sort(&mut v);
-        assert_eq!(names(&v), ["a.dwg", "b.bak"], "AutoCAD Drawing, BAK File");
+        assert_eq!(names(&v), ["a.xyz", "b.bak"], "Aardvark Drawing, BAK File");
         // A name that is only a ProgID doesn't count.
-        crate::format::set_type_name("dwg", Some("AutoCAD.Drawing.24"));
+        crate::format::set_type_name("xyz", Some("Aardvark.Drawing.24"));
         spec.sort(&mut v);
-        assert_eq!(names(&v), ["b.bak", "a.dwg"]);
+        assert_eq!(names(&v), ["b.bak", "a.xyz"]);
     }
 
     /// The type texts are cached per extension, but a language change gives new ones.

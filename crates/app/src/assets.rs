@@ -97,6 +97,7 @@ icons![
     FtShortcut => "ft-shortcut",
     FtFont => "ft-font",
     FtDisk => "ft-disk",
+    FtCad => "ft-cad",
     // Known folders (favorites tiles)
     KfHome => "kf-home",
     KfUser => "kf-user",

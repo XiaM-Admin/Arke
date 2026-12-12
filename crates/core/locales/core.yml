@@ -241,6 +241,22 @@ type.word:
   es: Documento de Word
   pt-BR: Documento do Word
   ja: Word ドキュメント
+type.dwg:
+  en: AutoCAD Drawing
+  zh-TW: AutoCAD 圖形
+  zh-CN: AutoCAD 图形
+  de: AutoCAD-Zeichnung
+  es: Dibujo de AutoCAD
+  pt-BR: Desenho do AutoCAD
+  ja: AutoCAD 図面
+type.dxf:
+  en: Drawing Exchange Format
+  zh-TW: DXF 圖形
+  zh-CN: DXF 图形
+  de: DXF-Zeichnung
+  es: Dibujo DXF
+  pt-BR: Desenho DXF
+  ja: DXF 図面
 type.excel:
   en: Excel Spreadsheet
   zh-TW: Excel 試算表

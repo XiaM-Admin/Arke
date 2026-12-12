@@ -32,6 +32,8 @@ pub enum FileKind {
     Spreadsheet,
     /// Slide deck.
     Presentation,
+    /// CAD drawing (DWG or DXF).
+    Cad,
     /// Program, installer or library.
     Executable,
     /// `.lnk` or `.url` shortcut.
@@ -96,6 +98,7 @@ extension_table! {
     Document => ["doc", "docx", "odt", "pages"],
     Spreadsheet => ["xls", "xlsx", "xlsm", "ods", "numbers"],
     Presentation => ["ppt", "pptx", "odp", "key"],
+    Cad => ["dwg", "dxf"],
     Executable => ["exe", "msi", "dll", "sys", "com", "appx", "msix"],
     Shortcut => ["lnk", "url"],
     Font => ["ttf", "otf", "woff", "woff2", "ttc"],
@@ -134,7 +137,7 @@ pub fn wants_system_icon(entry: &Entry) -> bool {
         && matches!(entry.extension(), "exe" | "lnk" | "ico")
 }
 
-/// Files of a type the theme has no icon for (CAD drawings, project files, anything not in
+/// Files of a type the theme has no icon for (project files, anything not in
 /// [`kind_for_extension`]) get the icon Windows has for the type, from the program registered
 /// for it, as in File Explorer. Looked up by extension only, so it reads nothing (cloud
 /// placeholders and network files included).
@@ -276,6 +279,7 @@ mod tests {
             FileKind::Document,
             FileKind::Spreadsheet,
             FileKind::Presentation,
+            FileKind::Cad,
             FileKind::Executable,
             FileKind::Shortcut,
             FileKind::Font,
@@ -302,6 +306,8 @@ mod tests {
         assert_eq!(file_kind(&file("events.jsonl", 1)), FileKind::Code);
         assert_eq!(file_kind(&file("events.JSONL", 1)), FileKind::Code);
         assert_eq!(file_kind(&file("Report.docx", 1)), FileKind::Document);
+        assert_eq!(file_kind(&file("plan.dwg", 1)), FileKind::Cad);
+        assert_eq!(file_kind(&file("plan.DXF", 1)), FileKind::Cad);
         assert_eq!(file_kind(&file("README", 1)), FileKind::Other);
         assert_eq!(file_kind(&file(".gitignore", 1)), FileKind::Other);
         let dir = Entry::new("src.rs", EntryKind::Dir, 0, None, 0);

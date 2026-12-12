@@ -26,6 +26,7 @@
 | [Logging Guidelines](./logging-guidelines.md) | `crashlog` file destination, 512 KB rotation, levels, privacy, report scrubbing | Filled |
 | [PDF Quick Look Zoom](./pdf-quicklook-zoom.md) | Deep zoom levels and PDFium rendering bounds | Filled |
 | [Quick Look Text](./quick-look-text.md) | Selecting, copying, finding, editing and saving a previewed text file; limits and close guards | Filled |
+| [CAD Quick Look](./cad-quicklook.md) | DWG/DXF scene → SVG → 2048 bitmap; paper/ink, conjugated block transforms, preview integration points | Filled |
 
 ## Maintenance
 

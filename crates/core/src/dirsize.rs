@@ -242,6 +242,7 @@ impl Category {
             | FileKind::Pdf
             | FileKind::Spreadsheet
             | FileKind::Presentation
+            | FileKind::Cad
             | FileKind::Text => Self::Documents,
             FileKind::Audio => Self::Audio,
             FileKind::Archive | FileKind::DiskImage => Self::Archives,

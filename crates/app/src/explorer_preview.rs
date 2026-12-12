@@ -14,6 +14,8 @@
 //!   Look pages are cached per tab.
 //! - SVG: rendered with GPUI's own SVG renderer (the same resvg that draws Arke's icons) to an
 //!   image; no third-party handlers.
+//! - CAD (`.dwg`/`.dxf`): the model space is parsed by `arke_core::cad` and drawn as a white
+//!   sheet through the same SVG renderer, then shown like an image.
 //! - Plain `.gz` (one compressed file, not `.tar.gz`): the inner file's name and uncompressed size,
 //!   and its text when it is small text. Only the header, the size field and the first 64 KB are
 //!   read.
@@ -60,6 +62,8 @@ use rust_i18n::t;
 use super::{AppEvent, Explorer, kind_icon, spawn_thread};
 use office::{SlidesView, WorkbookView, load_office};
 
+#[path = "explorer_cad.rs"]
+mod cad;
 #[path = "explorer_office.rs"]
 mod office;
 #[path = "explorer_pdf_pane.rs"]
@@ -1358,6 +1362,7 @@ fn load(
             }
         }
         FileKind::Pdf => load_pdf(shell, path, 0, pdf_target, 0),
+        FileKind::Cad => cad::load_cad(fs, svg, path, entry.extension(), size),
         // A frame, as in the icons view (made by Windows in the thumbnail host). The frame's size
         // is not the video's, so no dimensions are shown for it. The player itself is started
         // only for Quick Look (`sync_video_session`).
@@ -4702,6 +4707,7 @@ impl Explorer {
             ..
         } = &preview.body
             && file_kind(&preview.entry) != FileKind::Video
+            && file_kind(&preview.entry) != FileKind::Cad
             // A drawing has no pixel size of its own; the render's is not its.
             && preview.entry.extension() != "svg"
         {
@@ -9294,7 +9300,9 @@ impl Explorer {
                         height,
                         rotation,
                         ..
-                    } if file_kind(entry) != FileKind::Video => {
+                    } if file_kind(entry) != FileKind::Video
+                        && file_kind(entry) != FileKind::Cad =>
+                    {
                         let (width, height) = if rotation % 2 == 1 {
                             (height, width)
                         } else {
@@ -9988,9 +9996,11 @@ fn look_backdrop(preview: &Preview) -> gpui::Rgba {
 
 /// Kinds Quick Look shows on the darker stage (images, PDF pages, slides).
 fn on_stage(entry: &Entry) -> bool {
-    matches!(file_kind(entry), FileKind::Image | FileKind::Pdf)
-        || arke_core::office::office_kind(&entry.name)
-            == Some(arke_core::office::OfficeKind::Presentation)
+    matches!(
+        file_kind(entry),
+        FileKind::Image | FileKind::Pdf | FileKind::Cad
+    ) || arke_core::office::office_kind(&entry.name)
+        == Some(arke_core::office::OfficeKind::Presentation)
 }
 
 /// Media that waits behind a picture-shaped placeholder: what lands on the stage as a picture
@@ -11152,7 +11162,14 @@ impl Explorer {
     /// The preview image is at most `IMAGE_SIDE` on the long side; when zoomed, load a sharp one
     /// in the background if the original is larger.
     fn load_full_image(&mut self, path: PathBuf, width: u32, height: u32) {
-        if self.zoom.full.is_none() && width.max(height) > IMAGE_SIDE {
+        // A CAD preview is already a bitmap of the drawing; the file itself isn't an image.
+        let drawing = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("dwg") || extension.eq_ignore_ascii_case("dxf")
+            });
+        if !drawing && self.zoom.full.is_none() && width.max(height) > IMAGE_SIDE {
             self.zoom.generation += 1;
             let generation = self.zoom.generation;
             let fs = Arc::clone(&self.services.fs);

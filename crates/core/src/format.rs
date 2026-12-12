@@ -245,7 +245,7 @@ const KNOWN_EXTENSIONS: &[&str] = &[
     "txt", "log", "md", "exe", "msi", "dll", "lnk", "url", "bat", "cmd", "ps1", "zip", "7z", "rar",
     "jpg", "jpeg", "png", "gif", "webp", "svg", "ico", "mp3", "wav", "flac", "mp4", "mkv", "mov",
     "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "json", "xml", "html", "htm", "rs",
-    "py", "js", "ts", "toml", "yaml", "yml", "iso",
+    "py", "js", "ts", "toml", "yaml", "yml", "iso", "dwg", "dxf",
 ];
 
 /// Translation key for an extension (`type.*` in `locales/core.yml`).
@@ -279,6 +279,8 @@ fn known_type(ext: &str) -> Option<&'static str> {
         "doc" | "docx" => "type.word",
         "xls" | "xlsx" => "type.excel",
         "ppt" | "pptx" => "type.powerpoint",
+        "dwg" => "type.dwg",
+        "dxf" => "type.dxf",
         "csv" => "type.csv",
         "json" => "type.json",
         "xml" => "type.xml",
@@ -339,10 +341,15 @@ mod tests {
     #[test]
     fn type_label_decides_between_table_windows_and_fallback() {
         rust_i18n::set_locale("en");
-        assert_eq!(type_label(&file("a.dwg")), "DWG File");
-        set_type_name("dwg", Some("AutoCAD Drawing"));
+        assert_eq!(
+            type_label(&file("a.dwg")),
+            "AutoCAD Drawing",
+            "the built-in CAD name"
+        );
+        assert_eq!(type_label(&file("a.step")), "STEP File");
+        set_type_name("step", Some("AutoCAD Drawing"));
         set_type_name("txt", Some("Something Else"));
-        assert_eq!(type_label(&file("a.dwg")), "AutoCAD Drawing");
+        assert_eq!(type_label(&file("a.step")), "AutoCAD Drawing");
         assert_eq!(
             type_label(&file("a.txt")),
             "Text Document",
@@ -422,18 +429,18 @@ mod tests {
             },
         );
         let before = type_names_version();
-        assert_eq!(type_label(&file("a.dwg")), "DWG File");
+        assert_eq!(type_label(&file("a.step")), "STEP File");
         changed_rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .unwrap();
-        assert_eq!(type_label(&file("c.dwg")), "AutoCAD Drawing");
+        assert_eq!(type_label(&file("c.step")), "AutoCAD Drawing");
         assert_ne!(type_names_version(), before);
-        // Other tests may have made the built-in table asked too; only dwg is of interest.
+        // Other tests may have made the built-in table asked too; only step is of interest.
         let asked: Vec<_> = asked_rx
             .try_iter()
-            .filter(|(ext, _)| ext == "dwg")
+            .filter(|(ext, _)| ext == "step")
             .collect();
-        assert_eq!(asked, [("dwg".to_owned(), true)]);
+        assert_eq!(asked, [("step".to_owned(), true)]);
     }
 
     #[test]

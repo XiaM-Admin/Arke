@@ -110,8 +110,9 @@ Arke was featured in [Ruan Yifeng's tech weekly #420](https://www.ruanyifeng.com
 - Command palette (Ctrl+Shift+P) for every command, and shortcuts you can change.
 
 **Preview**
-- A resizable preview pane and Quick Look (Space) for images (SVG too), PDF, Word, Excel and
-  PowerPoint, text and code with syntax highlighting, Markdown, archives, `.gz` files and folders.
+- A resizable preview pane and Quick Look (Space) for images (SVG too), PDF, Word, Excel,
+  PowerPoint, DWG and DXF drawings, text and code with syntax highlighting, Markdown, archives,
+  `.gz` files and folders.
 - Videos show a frame and PDFs their first page as their thumbnail. Quick Look zooms text, documents and PDF pages
   (Ctrl+wheel), and Space can go to another preview program, such as QuickLook, instead.
 

@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/arke-core/backend/quality-guidelines.md", "reason": "verify lint/test isolation rules for the core cad module"}
+{"file": ".trellis/spec/arke-app/backend/quality-guidelines.md", "reason": "verify app-side preview checks and no UI-thread parsing"}
+{"file": ".trellis/spec/arke-app/backend/directory-structure.md", "reason": "confirm explorer_cad.rs placement and naming"}
+{"file": ".trellis/tasks/12-12-cad-preview/research/arke-preview-architecture.md", "reason": "cross-check every integration point listed for the preview pipeline"}
+{"file": ".trellis/tasks/12-12-cad-preview/research/quireloft-acadrust.md", "reason": "cross-check entity coverage and limit rules against the implementation"}

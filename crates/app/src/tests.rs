@@ -215,7 +215,7 @@ struct FakeShell {
     /// Copies and moves count each item they were given as done, as Windows' engine does.
     counts_done: std::sync::atomic::AtomicBool,
     icons: Mutex<Vec<PathBuf>>,
-    /// Extensions asked for their registered type icon. Only `dwg` has one (a CAD program's).
+    /// Extensions asked for their registered type icon. Only the two mock registrations have one.
     type_icons: Mutex<Vec<String>>,
     /// The sizes those type icons were asked at, in the same order.
     type_icon_sizes: Mutex<Vec<u32>>,
@@ -1409,7 +1409,7 @@ impl Shell for FakeShell {
         );
         self.type_icons.lock().push(ext.to_owned());
         self.type_icon_sizes.lock().push(px);
-        (ext == "dwg").then(|| arke_core::thumbs::Thumbnail {
+        matches!(ext, "qqq" | "abc").then(|| arke_core::thumbs::Thumbnail {
             width: 48,
             height: 48,
             rgba: vec![255; 48 * 48 * 4],
@@ -5799,18 +5799,18 @@ fn takeover_setting_mentions_show_in_folder() {
 fn type_order_follows_names_that_arrive_later(cx: &mut TestAppContext) {
     rust_i18n::set_locale("en");
     let fs = FakeFs::new();
-    fs.insert_dir(r"C:\t", vec![file("b.bak", 1), file("a.dwg", 1)]);
+    fs.insert_dir(r"C:\t", vec![file("b.bak", 1), file("a.xyz", 1)]);
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\t");
     wait_until(cx, &view, "load", loaded(r"C:\t"));
     view.update(cx, |v, cx| {
         v.set_sort(SortSpec::by(SortColumn::Type, true, false), cx);
     });
     wait_until(cx, &view, "sorted by type", |v| {
-        names(v) == ["b.bak", "a.dwg"]
+        names(v) == ["b.bak", "a.xyz"]
     });
-    arke_core::format::set_type_name("dwg", Some("AutoCAD Drawing"));
+    arke_core::format::set_type_name("xyz", Some("Aardvark Drawing"));
     let deadline = Instant::now() + Duration::from_secs(20);
-    while view.update(cx, |v, _| names(v)) != ["a.dwg", "b.bak"] {
+    while view.update(cx, |v, _| names(v)) != ["a.xyz", "b.bak"] {
         assert!(Instant::now() < deadline, "not sorted by the new names");
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
@@ -6040,16 +6040,16 @@ fn loaded_media(view: &Entity<Explorer>, cx: &mut VisualTestContext) -> Vec<(Pat
     view.update(cx, |v, cx| v.media.read(cx).loaded())
 }
 
-/// Types the theme has no icon for (a CAD drawing) get Windows' icon for the type, asked once
-/// per extension and also on a network share, where file icons and thumbnails aren't loaded.
-/// Types no program registered keep the theme icon; known ones never ask.
+/// Types the theme has no icon for (a mock registration) get Windows' icon for the type, asked
+/// once per extension and also on a network share, where file icons and thumbnails aren't
+/// loaded. Types no program registered keep the theme icon; known ones never ask.
 #[gpui::test]
 fn unknown_types_get_the_registered_icon(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     let cad = vec![
-        file("floor.dwg", 100),
-        file("roof.DWG", 100),
-        file("data.qqq", 100),
+        file("floor.qqq", 100),
+        file("roof.QQQ", 100),
+        file("data.abc", 100),
         file("notes.txt", 100),
         file("app.exe", 100),
     ];
@@ -6058,10 +6058,12 @@ fn unknown_types_get_the_registered_icon(cx: &mut TestAppContext) {
     let shell = Arc::new(FakeShell::default());
     let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\cad");
     wait_until(cx, &view, "load", loaded(r"C:\cad"));
-    let dwg = (PathBuf::from("*.dwg"), MediaKind::SystemIcon);
+    let abc = (PathBuf::from("*.abc"), MediaKind::SystemIcon);
+    let qqq = (PathBuf::from("*.qqq"), MediaKind::SystemIcon);
     let exe = (PathBuf::from(r"C:\cad\app.exe"), MediaKind::SystemIcon);
     let deadline = Instant::now() + Duration::from_secs(20);
-    while loaded_media(&view, cx) != [exe.clone(), dwg.clone()] {
+    // Paths sort by components: the absolute file icon first, then the two type patterns.
+    while loaded_media(&view, cx) != [exe.clone(), abc.clone(), qqq.clone()] {
         assert!(Instant::now() < deadline, "{:?}", loaded_media(&view, cx));
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
@@ -6071,7 +6073,7 @@ fn unknown_types_get_the_registered_icon(cx: &mut TestAppContext) {
     asked.sort();
     assert_eq!(
         asked,
-        ["dwg", "qqq"],
+        ["abc", "qqq"],
         "once per type; never for .txt or .exe"
     );
     let sizes = shell.type_icon_sizes.lock().clone();
@@ -6105,7 +6107,7 @@ fn unknown_types_get_the_registered_icon(cx: &mut TestAppContext) {
         .filter(|(_, icon)| icon.is_some())
         .map(|(n, _)| n.as_str())
         .collect();
-    assert_eq!(with_icon, ["floor.dwg", "roof.DWG"]);
+    assert_eq!(with_icon, ["data.abc", "floor.qqq", "roof.QQQ"]);
     assert_eq!(shell.type_icons.lock().len(), 2, "not asked again");
     assert_eq!(
         shell.icons.lock().as_slice(),
@@ -6149,14 +6151,14 @@ fn per_file_icon_types_are_asked_per_file() {
     let per_file = key("plan.dwf", 0);
     assert_eq!(per_file.path, PathBuf::from(r"C:\cad\plan.dwf"));
     assert_eq!(per_file.kind, MediaKind::SystemIcon);
-    assert_eq!(key("plan.dwg", 0).path, PathBuf::from("*.dwg"));
+    assert_eq!(key("plan.abc", 0).path, PathBuf::from("*.abc"));
     // Online-only (recall on data access): reading it would download it, so the type icon.
     assert_eq!(key("plan.dwf", 0x40_0000).path, PathBuf::from("*.dwf"));
     let online = Entry::new("plan.dwf", EntryKind::File, 10, None, 0x40_0000);
     assert!(MediaKey::type_icon(&online).is_some());
     // No type icon to show where file icons aren't loaded (network shares): the theme icon stays.
     assert!(MediaKey::type_icon(&file("plan.dwf", 10)).is_none());
-    assert!(MediaKey::type_icon(&file("plan.dwg", 10)).is_some());
+    assert!(MediaKey::type_icon(&file("plan.abc", 10)).is_some());
 }
 
 /// Grid view: thumbnails for local images, system icons only for .exe. One hung image doesn't

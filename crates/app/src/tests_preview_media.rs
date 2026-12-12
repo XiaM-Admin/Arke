@@ -144,6 +144,68 @@ fn svg_files_are_rendered_in_the_preview(cx: &mut TestAppContext) {
     });
 }
 
+/// A DWG/DXF drawing is drawn like an image on a white sheet, 2048 px on its long side, and the
+/// details list no pixel size; a file the parser rejects says so instead of showing nothing.
+#[gpui::test]
+fn cad_drawings_are_rendered_in_the_preview(cx: &mut TestAppContext) {
+    let dxf = concat!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n0\nENDSEC\n",
+        "0\nSECTION\n2\nENTITIES\n",
+        "0\nLINE\n8\n0\n10\n0\n20\n0\n30\n0\n11\n200\n21\n100\n31\n0\n",
+        "0\nENDSEC\n0\nEOF\n"
+    );
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        r"C:\plans",
+        vec![file("bad.dxf", 13), file("plan.dxf", dxf.len() as u64)],
+    );
+    fs.set_content(Path::new(r"C:\plans\bad.dxf"), b"not a drawing".to_vec());
+    fs.set_content(Path::new(r"C:\plans\plan.dxf"), dxf.as_bytes().to_vec());
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\plans");
+    wait_until(cx, &view, "load", loaded(r"C:\plans"));
+    open_pane(&view, cx, (1200., 900.));
+
+    cx.simulate_keystrokes("down");
+    wait_until(cx, &view, "unreadable drawing", |v| {
+        previewed(v)
+            && matches!(
+                v.preview.as_ref().map(|p| &p.body),
+                Some(PreviewBody::Unreadable(_))
+            )
+    });
+
+    cx.simulate_keystrokes("down");
+    wait_until(cx, &view, "drawing rendered", |v| {
+        image_size(v) == Some((2064, 1040))
+    });
+    let rows = view.update(cx, |v, _| v.preview_info_for_test());
+    assert!(
+        rows.iter()
+            .all(|(label, _)| *label != t!("preview.dimensions")),
+        "no pixel size for a drawing: {rows:?}"
+    );
+    // The bitmap really has the drawing on it: dark ink (BGRA) somewhere on white paper.
+    let image = view
+        .update(cx, |v, _| match v.preview.as_ref().map(|p| &p.body) {
+            Some(PreviewBody::Image { image, .. }) => Some(Arc::clone(image)),
+            _ => None,
+        })
+        .expect("the preview holds the rendered drawing");
+    let pixels = image.as_bytes(0).expect("the drawing has pixels");
+    assert!(
+        pixels
+            .chunks_exact(4)
+            .any(|p| p[0] < 90 && p[1] < 90 && p[2] < 90),
+        "the drawing's ink is drawn"
+    );
+    assert!(
+        pixels
+            .chunks_exact(4)
+            .any(|p| p[0] > 200 && p[1] > 200 && p[2] > 200),
+        "the drawing sits on white paper"
+    );
+}
+
 /// A picture wider than the frame is shown in a frame as tall as the picture at the pane's width,
 /// not in a taller one with the picture centered; the boundary handle sits at its bottom. A
 /// tall picture keeps the full frame.

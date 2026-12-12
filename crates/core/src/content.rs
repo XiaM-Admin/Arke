@@ -88,7 +88,8 @@ pub fn worth_reading(entry: &Entry) -> bool {
         | FileKind::Pdf
         | FileKind::Document
         | FileKind::Spreadsheet
-        | FileKind::Presentation => false,
+        | FileKind::Presentation
+        | FileKind::Cad => false,
         _ => true,
     }
 }
@@ -892,6 +893,9 @@ mod tests {
         assert!(worth_reading(&file("logo.svg", 10, 0)));
         assert!(!worth_reading(&file("a.jpg", 10, 0)));
         assert!(!worth_reading(&file("a.zip", 10, 0)));
+        // Drawings are binary, even the DXF container.
+        assert!(!worth_reading(&file("plan.dwg", 10, 0)));
+        assert!(!worth_reading(&file("plan.dxf", 10, 0)));
         assert!(!worth_reading(&file("big.log", MAX_CONTENT_FILE + 1, 0)));
         assert!(!worth_reading(&file("empty.txt", 0, 0)));
         // OneDrive online-only: reading would download it.

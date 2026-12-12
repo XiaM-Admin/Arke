@@ -24,6 +24,22 @@ gpui-pre) and at <https://www.apache.org/licenses/LICENSE-2.0>
 Used unmodified from crates.io for fuzzy matching. MPL-2.0 is a file-level copyleft and is
 compatible with Arke's AGPL-3.0 license. Source is available at the link above or on crates.io.
 
+## acadrust (0.6.9, DWG/DXF drawing parsing)
+
+- License: Mozilla Public License 2.0
+- Source: <https://github.com/hakanaktt/acadrust>
+
+Used unmodified from crates.io to read DWG and DXF drawings for Quick Look previews. MPL-2.0
+is a file-level copyleft and is compatible with Arke's AGPL-3.0 license. Source is available
+at the link above or on crates.io.
+
+## Quireloft CAD preview (GPL-3.0), design reference only
+
+Arke compiles CAD geometry with its own code (`crates/core/src/cad.rs`,
+`crates/app/src/explorer_cad.rs`). Quireloft (<https://github.com/Autsunset/Quireloft>) was
+only read to understand the acadrust API and which entity behaviours a drawing preview needs
+(layer and colour inheritance, block instances, spline flattening); no code was copied.
+
 ## PDFium (160.0.8193.0, Quick Look PDF engine)
 
 - License: BSD 3-Clause
