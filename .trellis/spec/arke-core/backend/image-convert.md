@@ -1,7 +1,8 @@
 # Image Format Conversion
 
 > How `arke_core::image_convert` writes a copy of an image in another format, and the app
-> contracts around it. Learned from `.trellis/tasks/12-12-image-format-convert/`.
+> contracts around it. Learned from `.trellis/tasks/12-12-image-format-convert/` and
+> `.trellis/tasks/12-12-image-to-ico/`.
 
 ## Scope / Trigger
 
@@ -16,7 +17,7 @@
 pub const CONVERTIBLE_EXTENSIONS: &[&str]; // png jpg jpeg jfif gif bmp webp tif tiff
 pub fn can_convert_name(name: &str) -> bool;
 
-pub enum ConvertFormat { Png, Jpeg, WebP, Bmp, Tiff } // ALL, extension(), matches_extension()
+pub enum ConvertFormat { Png, Jpeg, WebP, Bmp, Tiff, Ico } // ALL, extension(), matches_extension()
 pub fn convert(
     plan: &[(PathBuf, PathBuf)], // (source, destination); destinations already unique
     format: ConvertFormat,
@@ -39,10 +40,11 @@ pub struct ConvertSummary {
 ## Contracts
 
 - **Menu**: offered for one image, or for several when every selected item is a file whose
-  extension is in `CONVERTIBLE_EXTENSIONS` (SVG, HEIC/AVIF, RAW and PSD are not decodable here);
-  mixed selections and folders never show it; search results don't convert (they may span
-  folders). Targets are `ConvertFormat::ALL` less those **every** source already is
-  (`matches_extension`: `jpg`/`jpeg`/`jfif` are one family, `tif`/`tiff` another).
+  extension is in `CONVERTIBLE_EXTENSIONS` (SVG, HEIC/AVIF, RAW, PSD and ICO are not decodable
+  sources here; ICO is a target only); mixed selections and folders never show it; search
+  results don't convert (they may span folders). Targets are `ConvertFormat::ALL` less those
+  **every** source already is (`matches_extension`: `jpg`/`jpeg`/`jfif` are one family,
+  `tif`/`tiff` another).
 - **Settings and access keys**: the submenu is the `convert_image` entry of Settings › Context
   menu (`menu_order::DEFAULT` and `workspace_menuprefs::MENU_PREFS`, same index) and can be
   dragged or hidden as a whole. Its own access letter and the five target rows' letters must be
@@ -52,8 +54,11 @@ pub struct ConvertSummary {
   downscale), content sniffing, EXIF orientation applied, 512 MiB allocation cap; an animated
   GIF converts its first frame and 16-bit channels come out 8-bit.
 - **Encode**: PNG lossless (`CompressionType::Best`, adaptive filter); JPEG at quality 90 with
-  transparency flattened on white; WebP lossless (VP8L); BMP and TIFF as 32-bit RGBA. Extensions
-  written: `png`, `jpg`, `webp`, `bmp`, `tiff`.
+  transparency flattened on white; WebP lossless (VP8L); BMP and TIFF as 32-bit RGBA. ICO is one
+  PNG-compressed RGBA frame, shrunk (never enlarged) to fit 256×256 keeping the aspect ratio and
+  centred on a transparent square (`ico_square`), since the format stores at most 256×256 per
+  frame and icons are square; alpha is kept, not flattened. Extensions written: `png`, `jpg`,
+  `webp`, `bmp`, `tiff`, `ico`.
 - **Naming**: `start_convert` picks `path::unique_file_name(stem, format.extension(), …)` against
   the folder listing and this tab's queued `ExtractJob.claims`, and claims every output it plans
   (`claims` is a `Vec<(PathBuf, String)>` of lowercase names so later queued jobs see them).
@@ -75,8 +80,8 @@ pub struct ConvertSummary {
   a single output is selected and renamed like a new archive. A run with skips or failures also
   raises a toast (`convert.done_one/_other` + `convert.skipped` + `convert.failed_count`); a
   clean run lives in the operation center only, as compress and merge do.
-- **i18n**: `menu.convert_image`, `menu.convert_{png,jpeg,webp,bmp,tiff}`,
-  `access.convert_image`, `access.convert_{png,jpeg,webp,bmp,tiff}`, `op.convert_image`,
+- **i18n**: `menu.convert_image`, `menu.convert_{png,jpeg,webp,bmp,tiff,ico}`,
+  `access.convert_image`, `access.convert_{png,jpeg,webp,bmp,tiff,ico}`, `op.convert_image`,
   `toast.converting`, `convert.done_one/_other`, `convert.skipped`, `convert.failed_count`,
   `convert.all_skipped`, `convert.failed`, `convert.cancelled` in all 7 languages (app.yml);
   core errors `convert.empty`, `convert.nothing`, `convert.exists`, `convert.read_failed`,
@@ -97,7 +102,8 @@ pub struct ConvertSummary {
 ## Good/Base/Bad Cases
 
 - Good: a transparent PNG converts to JPEG with the alpha flattened on white; an EXIF-rotated
-  phone JPEG converts to PNG upright (portrait), not landscape.
+  phone JPEG converts to PNG upright (portrait), not landscape; a 400×200 PNG becomes a 256×256
+  icon with its 256×128 content centred between transparent bands.
 - Base: two PNGs convert to JPEG beside them, originals untouched; with an `a.jpg` already
   listed, the output is `a (2).jpg`.
 - Bad: decoding at a fixed `max_side` (silently downscales), writing straight to the
@@ -110,6 +116,8 @@ pub struct ConvertSummary {
 | Test | Assertion |
 | ---- | --------- |
 | `image_convert::tests::every_target_format_is_written_and_reads_back` | Each target sniffs back as that format; size kept; color close |
+| `image_convert::tests::an_icon_is_a_transparent_square` | ICO sniffs back; 9×5 becomes 9×9 with transparent padding; color kept |
+| `image_convert::tests::a_large_image_shrinks_to_the_icon_limit` | 400×200 becomes 256×256, content 256×128 centred |
 | `image_convert::tests::jpeg_flattens_transparency_on_white` / `a_tiny_transparent_png_converted_to_png_keeps_alpha` | Alpha handling per format |
 | `image_convert::tests::the_exif_orientation_is_applied` | EXIF 6 JPEG → portrait PNG |
 | `image_convert::tests::a_broken_image_fails_without_leftovers` / `an_existing_destination_is_not_overwritten` | Atomicity and no overwrite |
@@ -118,6 +126,7 @@ pub struct ConvertSummary {
 | `image_convert::tests::formats_match_their_extension_families` / `convertible_names_are_the_formats_arke_decodes` | Skip families and the menu's name check |
 | `tests_convert_image::a_single_png_offers_every_other_format` / `a_jpeg_is_not_offered_jpeg` / `a_mixed_selection_is_not_offered_conversion` | Menu visibility and hidden target rows |
 | `tests_convert_image::a_single_image_converts_to_a_new_file` / `several_images_convert_one_by_one` | App job writes readable files; source kept |
+| `tests_convert_image::a_png_converts_to_an_icon` | App writes a readable `.ico` (square), selected, no partial |
 | `tests_convert_image::images_already_in_the_target_format_are_skipped` / `a_taken_name_is_numbered` / `a_broken_image_is_an_error_without_files` | Skips, unique names, error and no partial |
 
 ## Wrong vs Correct
@@ -139,6 +148,12 @@ counts the rest as skipped.
 transparent pixels' colors in the output.
 
 **Correct**: composite on white first (`flatten_on_white`), then encode RGB at quality 90.
+
+**Wrong**: writing the RGBA image straight into the ICO encoder — it rejects frames larger than
+256×256 — or resizing every source to exactly 256×256, which stretches non-square pictures.
+
+**Correct**: `ico_square` first: shrink to fit 256 keeping the aspect ratio (never enlarge), then
+centre the result on a transparent square canvas, and encode that one RGBA frame.
 
 **Wrong**: writing the encoded bytes to the destination name directly.
 

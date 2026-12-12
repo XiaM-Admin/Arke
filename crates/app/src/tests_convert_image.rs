@@ -146,9 +146,29 @@ fn a_single_png_offers_every_other_format(cx: &mut TestAppContext) {
             t!("menu.convert_webp").into_owned(),
             t!("menu.convert_bmp").into_owned(),
             t!("menu.convert_tiff").into_owned(),
+            t!("menu.convert_ico").into_owned(),
         ],
         "PNG is the source's own format"
     );
+}
+
+#[gpui::test]
+fn a_png_converts_to_an_icon(cx: &mut TestAppContext) {
+    let images = [("a.png", png(8, 4, [10, 120, 220, 255]))];
+    let (dir, _guard) = sandbox("ico", &images);
+    let (_fs, view, cx) = open(cx, &dir, &images);
+    convert(&view, cx, &["a.png"], ConvertFormat::Ico);
+    assert_eq!(view.update(cx, |v, _| v.error.clone()), None);
+    let made = dir.join("a.ico");
+    assert!(made.is_file());
+    let image = image::open(&made).unwrap();
+    assert_eq!(
+        (image.width(), image.height()),
+        (8, 8),
+        "a transparent square"
+    );
+    assert!(!dir.join("a.ico.partial").exists());
+    assert_eq!(selected(&view, cx), ["a.ico"]);
 }
 
 #[gpui::test]

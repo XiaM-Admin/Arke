@@ -2036,6 +2036,7 @@ impl Explorer {
                     ConvertFormat::WebP => ("convert_webp", t!("menu.convert_webp")),
                     ConvertFormat::Bmp => ("convert_bmp", t!("menu.convert_bmp")),
                     ConvertFormat::Tiff => ("convert_tiff", t!("menu.convert_tiff")),
+                    ConvertFormat::Ico => ("convert_ico", t!("menu.convert_ico")),
                 };
                 item(lab(name, label), None, C::ConvertImage(format))
             })
@@ -5736,7 +5737,7 @@ mod access_tests {
         ("new_in", "new_file_in new_folder_in"),
         (
             "convert_sub",
-            "convert_png convert_jpeg convert_webp convert_bmp convert_tiff",
+            "convert_png convert_jpeg convert_webp convert_bmp convert_tiff convert_ico",
         ),
         ("sort_sub", "asc desc"),
         (
@@ -5769,6 +5770,7 @@ mod access_tests {
          convert_image=menu.convert_image convert_png=menu.convert_png \
          convert_jpeg=menu.convert_jpeg convert_webp=menu.convert_webp \
          convert_bmp=menu.convert_bmp convert_tiff=menu.convert_tiff \
+         convert_ico=menu.convert_ico \
          batch_rename=menu.batch_rename \
          new_window=menu.open_new_window link=menu.go_to_link_target \
          file_location=menu.open_file_location choose_app=menu.choose_app \

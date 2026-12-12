@@ -7078,6 +7078,14 @@ menu.convert_tiff:
   es: TIFF
   pt-BR: TIFF
   ja: TIFF
+menu.convert_ico:
+  en: ICO
+  zh-TW: ICO
+  zh-CN: ICO
+  de: ICO
+  es: ICO
+  pt-BR: ICO
+  ja: ICO
 menupref.merge_pdf:
   en: Merge images to PDF
   zh-TW: 合併圖片為 PDF
@@ -11807,6 +11815,14 @@ access.convert_tiff:
   es: "T"
   pt-BR: "T"
   ja: "T"
+access.convert_ico:
+  en: "I"
+  zh-TW: "I"
+  zh-CN: "I"
+  de: "I"
+  es: "I"
+  pt-BR: "I"
+  ja: "I"
 access.move_new:
   en: "F"
   zh-TW: "F"

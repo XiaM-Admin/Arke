@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use image::codecs::bmp::BmpEncoder;
+use image::codecs::ico::IcoEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::codecs::tiff::TiffEncoder;
@@ -53,11 +54,20 @@ pub enum ConvertFormat {
     Bmp,
     /// 8-bit-channel TIFF, alpha kept.
     Tiff,
+    /// An icon: shrunk to at most 256×256, padded to a transparent square.
+    Ico,
 }
 
 impl ConvertFormat {
     /// Every target the menu can offer, in its order.
-    pub const ALL: [Self; 5] = [Self::Png, Self::Jpeg, Self::WebP, Self::Bmp, Self::Tiff];
+    pub const ALL: [Self; 6] = [
+        Self::Png,
+        Self::Jpeg,
+        Self::WebP,
+        Self::Bmp,
+        Self::Tiff,
+        Self::Ico,
+    ];
 
     /// Extension of files written in this format (`JPEG`'s is `jpg`, as Windows writes it).
     pub const fn extension(self) -> &'static str {
@@ -67,6 +77,7 @@ impl ConvertFormat {
             Self::WebP => "webp",
             Self::Bmp => "bmp",
             Self::Tiff => "tiff",
+            Self::Ico => "ico",
         }
     }
 
@@ -77,6 +88,7 @@ impl ConvertFormat {
         match self {
             Self::Jpeg => ["jpg", "jpeg", "jfif"].iter().any(|ext| same(ext)),
             Self::Tiff => ["tif", "tiff"].iter().any(|ext| same(ext)),
+            Self::Ico => same("ico"),
             _ => same(self.extension()),
         }
     }
@@ -273,8 +285,53 @@ fn encode(rgba: &RgbaImage, format: ConvertFormat) -> image::ImageResult<Vec<u8>
                 ExtendedColorType::Rgba8,
             )?;
         }
+        ConvertFormat::Ico => {
+            let square = ico_square(rgba);
+            let (side, _) = square.dimensions();
+            IcoEncoder::new(&mut out).write_image(
+                square.as_raw(),
+                side,
+                side,
+                ExtendedColorType::Rgba8,
+            )?;
+        }
     }
     Ok(out)
+}
+
+/// The longest side of an icon's one frame, as the ICO format stores it.
+const ICO_MAX_SIDE: u32 = 256;
+
+/// The image as an icon frame: shrunk to fit [`ICO_MAX_SIDE`] without distortion (never
+/// enlarged), then centred on a transparent square, as icons are square.
+fn ico_square(rgba: &RgbaImage) -> RgbaImage {
+    let (width, height) = rgba.dimensions();
+    let longest = width.max(height);
+    let fitted = if longest > ICO_MAX_SIDE {
+        let scale = f64::from(ICO_MAX_SIDE) / f64::from(longest);
+        let fit = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+        image::imageops::resize(
+            rgba,
+            fit(width),
+            fit(height),
+            image::imageops::FilterType::Lanczos3,
+        )
+    } else {
+        rgba.clone()
+    };
+    let (fit_width, fit_height) = fitted.dimensions();
+    let side = fit_width.max(fit_height);
+    if fit_width == fit_height {
+        return fitted;
+    }
+    let mut square = RgbaImage::new(side, side);
+    image::imageops::replace(
+        &mut square,
+        &fitted,
+        i64::from((side - fit_width) / 2),
+        i64::from((side - fit_height) / 2),
+    );
+    square
 }
 
 /// RGB with transparency composited on white, as JPEG has no alpha channel.
@@ -355,7 +412,13 @@ mod tests {
     fn every_target_format_is_written_and_reads_back() {
         let guard = sandbox();
         let dir = guard.path();
-        for format in ConvertFormat::ALL {
+        for format in [
+            ConvertFormat::Png,
+            ConvertFormat::Jpeg,
+            ConvertFormat::WebP,
+            ConvertFormat::Bmp,
+            ConvertFormat::Tiff,
+        ] {
             let bytes = convert_single(dir, "photo.png", &png(7, 5, [10, 20, 30, 255]), format);
             let reader = ImageReader::new(Cursor::new(&bytes))
                 .with_guessed_format()
@@ -367,6 +430,7 @@ mod tests {
                 ConvertFormat::WebP => ImageFormat::WebP,
                 ConvertFormat::Bmp => ImageFormat::Bmp,
                 ConvertFormat::Tiff => ImageFormat::Tiff,
+                ConvertFormat::Ico => ImageFormat::Ico,
             };
             assert_eq!(sniffed, expected, "{format:?}");
             let image = reader.decode().unwrap();
@@ -379,6 +443,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_icon_is_a_transparent_square() {
+        let guard = sandbox();
+        let dir = guard.path();
+        let bytes = convert_single(
+            dir,
+            "photo.png",
+            &png(9, 5, [10, 20, 30, 255]),
+            ConvertFormat::Ico,
+        );
+        let reader = ImageReader::new(Cursor::new(&bytes))
+            .with_guessed_format()
+            .unwrap();
+        assert_eq!(reader.format(), Some(ImageFormat::Ico));
+        let image = reader.decode().unwrap();
+        assert_eq!(
+            (image.width(), image.height()),
+            (9, 9),
+            "square, not enlarged"
+        );
+        let rgba = image.to_rgba8();
+        // 9×5 centred: two transparent rows above and below.
+        assert_eq!(rgba.get_pixel(4, 0).0[3], 0, "padding is transparent");
+        let pixel = rgba.get_pixel(4, 2).0;
+        for (got, want) in pixel.iter().zip([10u8, 20, 30, 255]) {
+            assert!(i16::from(*got).abs_diff(i16::from(want)) <= 12, "{pixel:?}");
+        }
+    }
+
+    #[test]
+    fn a_large_image_shrinks_to_the_icon_limit() {
+        let guard = sandbox();
+        let dir = guard.path();
+        let bytes = convert_single(
+            dir,
+            "big.png",
+            &png(400, 200, [200, 10, 10, 255]),
+            ConvertFormat::Ico,
+        );
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (256, 256));
+        let rgba = image.to_rgba8();
+        // 400×200 becomes 256×128, centred: transparent above and below.
+        assert_eq!(rgba.get_pixel(128, 0).0[3], 0);
+        assert_eq!(rgba.get_pixel(128, 127).0[3], 255);
     }
 
     #[test]
@@ -571,6 +682,8 @@ mod tests {
         assert!(!ConvertFormat::Png.matches_extension("webp"));
         assert!(ConvertFormat::WebP.matches_extension("webp"));
         assert!(ConvertFormat::Bmp.matches_extension("bmp"));
+        assert!(ConvertFormat::Ico.matches_extension("ICO"));
+        assert!(!ConvertFormat::Ico.matches_extension("png"));
     }
 
     #[test]
@@ -580,7 +693,9 @@ mod tests {
         ] {
             assert!(can_convert_name(name), "{name}");
         }
-        for name in ["a.svg", "b.heic", "c.psd", "d.raw", "e.txt", "noext"] {
+        for name in [
+            "a.svg", "b.heic", "c.psd", "d.raw", "e.txt", "noext", "icon.ico",
+        ] {
             assert!(!can_convert_name(name), "{name}");
         }
     }
