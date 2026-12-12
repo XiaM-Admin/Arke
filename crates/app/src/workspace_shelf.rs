@@ -2,6 +2,8 @@
 //!
 //! - The Shelf row is always there: drop files on it (from Arke or Windows) to add them, click it
 //!   to show or hide the items. Its menu has "Copy here", "Move here" and "Clear shelf".
+//! - The idle auto-lock (`shelf.rs`) folds the group shut in every window: the heading stays and
+//!   the padlock row is not left open on an unattended screen.
 //! - Each item shows its name and folder; a click goes to it once the double-click time has
 //!   passed with no second click, a double click opens Quick Look on a file without leaving the
 //!   tab's folder, drag copies it out (Shift moves), the x removes it. Missing items are dimmed.
@@ -224,15 +226,47 @@ impl Workspace {
 
     /// Shows or hides the items; opening rechecks which ones still exist.
     pub(super) fn toggle_shelf(&mut self, cx: &mut Context<Self>) {
-        // Closing (or reopening) the shelf ends a pending item click: the row is gone or redrawn.
-        self.cancel_shelf_click();
-        self.shelf_open = !self.shelf_open;
-        self.sidebar_ui.shelf_cue.fire();
         if self.shelf_open {
-            let fs = Arc::clone(&self.services.fs);
-            ShelfStore::global(cx).update(cx, |s, cx| s.recheck(fs, cx));
+            self.close_shelf(cx);
+            return;
         }
+        // Opening also ends a pending item click: the rows are about to be drawn.
+        self.cancel_shelf_click();
+        self.shelf_open = true;
+        self.sidebar_ui.shelf_cue.fire();
+        let fs = Arc::clone(&self.services.fs);
+        ShelfStore::global(cx).update(cx, |s, cx| s.recheck(fs, cx));
         cx.notify();
+    }
+
+    /// Folds the items away to the Shelf heading, the chevron turning as for a click; nothing
+    /// happens when it is already folded.
+    fn close_shelf(&mut self, cx: &mut Context<Self>) {
+        if !self.shelf_open {
+            return;
+        }
+        // Closing ends a pending item click: the row it waits for is gone.
+        self.cancel_shelf_click();
+        self.shelf_open = false;
+        self.sidebar_ui.shelf_cue.fire();
+        cx.notify();
+    }
+
+    /// The shelf's idle auto-lock sealed it while the user was away (the store's count moved):
+    /// this window folds the group to its heading, instead of leaving the padlock row open on a
+    /// screen nobody is looking at. A manual "Lock now" is a click right there, so its padlock
+    /// row stays as the answer to that click.
+    pub(super) fn fold_shelf_after_auto_lock(
+        &mut self,
+        store: &gpui::Entity<ShelfStore>,
+        cx: &mut Context<Self>,
+    ) {
+        let serial = store.read(cx).auto_lock_serial();
+        if serial == self.shelf_auto_lock {
+            return;
+        }
+        self.shelf_auto_lock = serial;
+        self.close_shelf(cx);
     }
 
     /// A click on the Shelf row. While it is locked, the settings' gesture decides: clicks below

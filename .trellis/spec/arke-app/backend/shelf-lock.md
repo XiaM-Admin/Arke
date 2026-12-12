@@ -27,6 +27,7 @@ fn remove_lock(&mut self, cx: &mut Context<Self>);
 fn lock(&mut self, cx: &mut Context<Self>);
 fn unlock(&mut self, cx: &mut Context<Self>);
 fn reset(&mut self, cx: &mut Context<Self>);         // clears items AND lock; files untouched
+fn auto_lock_serial(&self) -> u64;                   // bumped by each idle auto-lock seal
 
 // shelf_lock.rs
 enum ShelfLockMode { Unlock { wrong: bool, busy: bool }, Set, Change, Remove, Reset }
@@ -83,6 +84,14 @@ enum ShelfLockEvent { Unlock(String), Set(String), Change(String), Remove, Reset
   `Off` stop it; unlocking and settings changes re-arm it. Time comes from
   `cx.background_executor().now()`, so tests jump the clock with
   `advance_clock` instead of waiting minutes.
+- **Idle seal folds the group**: `idle_fired` bumps `auto_lock_serial`
+  before `lock`, so the store's notify carries it. Every `Workspace` keeps the
+  count it has folded for and, on a higher one,
+  `fold_shelf_after_auto_lock` closes the shelf's group to its heading
+  (`close_shelf`, the chevron's usual cue). The padlock row must not be left
+  open on an unattended screen. Manual "Lock now", setting a password, a
+  startup-sealed shelf and unlocking don't bump the count: the group's
+  open/closed state is theirs to set, and the padlock row answers that click.
 
 ## 4. Validation & Error Matrix
 
@@ -112,7 +121,9 @@ enum ShelfLockEvent { Unlock(String), Set(String), Change(String), Remove, Reset
   and the Settings row listing all three choices; idle auto-lock: moved
   deadline under input then self-sealing, end-to-end unlock→idle lock,
   arming/stopping by the setting, the input hooks, and the five Settings
-  choices.
+  choices; the idle seal folding the open group (heading stays, no item or
+  padlock row) and a click on the folded heading opening the padlock again,
+  while "Lock now" leaves the padlock row in sight.
 
 ## 6. Wrong vs Correct
 

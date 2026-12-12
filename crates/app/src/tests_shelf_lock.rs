@@ -709,6 +709,68 @@ fn an_unlocked_shelf_locks_itself_after_the_idle_time(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("shelf-item-0").is_none(), "no item row");
 }
 
+/// The idle auto-lock folds the shelf's group: the items and the padlock row go with it while the
+/// heading stays, and a click on the heading opens it again on the padlock — the way in.
+#[gpui::test]
+fn the_idle_lock_folds_the_shelf_group(cx: &mut TestAppContext) {
+    let (ws, _view, _fs, _shell, cx) = sealed(cx);
+    set_idle(cx, ShelfIdleLock::Min3);
+    pick(&ws, cx, t!("shelf.unlock").into_owned());
+    let open = wait_dialog(&ws, cx, true).expect("the dialog opens");
+    enter(&open, cx, "hunter2");
+    wait_dialog(&ws, cx, false);
+    open_shelf(&ws, cx);
+    assert!(
+        cx.debug_bounds("shelf-item-0").is_some(),
+        "the shelf is open on its items"
+    );
+
+    cx.executor().advance_clock(Duration::from_mins(3));
+    wait_state(cx, "the shelf to seal itself", locked);
+    refresh(cx);
+    assert!(
+        cx.debug_bounds("shelf-row").is_some(),
+        "the heading stays in place"
+    );
+    assert!(
+        cx.debug_bounds("shelf-item-0").is_none(),
+        "the items folded away"
+    );
+    assert!(
+        cx.debug_bounds("shelf-locked").is_none(),
+        "the padlock row folded away too"
+    );
+
+    // The folded heading still opens on the padlock: nothing about the way in changed.
+    open_shelf(&ws, cx);
+    assert!(
+        cx.debug_bounds("shelf-locked").is_some(),
+        "a click opens it on the padlock"
+    );
+}
+
+/// "Lock now" is a click on the row: it keeps the group open and puts the padlock row where the
+/// items were, unlike the idle lock, which folds the group away.
+#[gpui::test]
+fn locking_now_keeps_the_group_open_on_the_padlock(cx: &mut TestAppContext) {
+    let (ws, _view, _fs, _shell, cx) = sealed(cx);
+    pick(&ws, cx, t!("shelf.unlock").into_owned());
+    let open = wait_dialog(&ws, cx, true).expect("the dialog opens");
+    enter(&open, cx, "hunter2");
+    wait_dialog(&ws, cx, false);
+    open_shelf(&ws, cx);
+    assert!(cx.debug_bounds("shelf-item-0").is_some());
+
+    pick(&ws, cx, t!("shelf.lock").into_owned());
+    assert!(locked(cx));
+    refresh(cx);
+    assert!(
+        cx.debug_bounds("shelf-locked").is_some(),
+        "the padlock row answers the click"
+    );
+    assert!(cx.debug_bounds("shelf-item-0").is_none(), "no item row");
+}
+
 /// With the setting off, unlocking arms nothing; turning it on arms the timer without firing it;
 /// turning it off again stops it before anything fires.
 #[gpui::test]

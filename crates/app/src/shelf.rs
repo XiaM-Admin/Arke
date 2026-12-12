@@ -357,6 +357,9 @@ pub(crate) struct ShelfStore {
     check_task: Option<Task<()>>,
     /// The last keyboard, mouse or wheel input in an Arke window: the idle auto-lock counts from it.
     last_input: Instant,
+    /// How many times the idle auto-lock has sealed the shelf: the sidebar folds its group once
+    /// per seal (a manual "Lock now" doesn't count, and leaves the padlock row in sight).
+    auto_locks: u64,
     /// When the armed idle auto-lock seals the shelf; `None` while none is armed.
     idle_until: Option<Instant>,
     /// The timer waiting for [`Self::idle_until`]; dropping it cancels the wait.
@@ -384,6 +387,7 @@ impl ShelfStore {
             save_task: None,
             check_task: None,
             last_input: cx.background_executor().now(),
+            auto_locks: 0,
             idle_until: None,
             idle_task: None,
         });
@@ -451,6 +455,12 @@ impl ShelfStore {
     /// Whether the items are sealed behind the password.
     pub(crate) const fn locked(&self) -> bool {
         self.locked
+    }
+
+    /// How many times the idle auto-lock has sealed the shelf: each window folds the shelf's
+    /// group when this moves (see `Workspace::fold_shelf_after_auto_lock`).
+    pub(crate) const fn auto_lock_serial(&self) -> u64 {
+        self.auto_locks
     }
 
     /// The password's config, to check an entry against.
@@ -581,7 +591,9 @@ impl ShelfStore {
         if !left.is_zero() {
             return false;
         }
-        // Exactly like "Lock now": every window seals at once (the store is shared).
+        // Exactly like "Lock now", and one thing more: every window folds the shelf's group.
+        // Counted before the lock so the notify it sends carries the new serial.
+        self.auto_locks = self.auto_locks.wrapping_add(1);
         self.lock(cx);
         true
     }

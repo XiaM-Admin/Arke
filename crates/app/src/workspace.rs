@@ -515,6 +515,9 @@ pub(crate) struct Workspace {
     pin_mark: Option<pindrop::Mark>,
     /// The shelf's items are shown in the sidebar.
     shelf_open: bool,
+    /// The shelf's idle auto-lock count this window has folded for: an idle seal arrives as a
+    /// higher count, a manual "Lock now" doesn't move it.
+    shelf_auto_lock: u64,
     /// A shelf item's first click waiting to see whether a second one makes it a double click
     /// (which previews the file instead of going to its folder).
     shelf_click: Option<gpui::Task<()>>,
@@ -1107,7 +1110,12 @@ impl Workspace {
         let saved_workspaces = crate::saved_workspaces::WorkspaceStore::global(cx);
         let saved_workspaces = cx.observe(&saved_workspaces, |_, _, cx| cx.notify());
         let shelf_store = crate::shelf::ShelfStore::global(cx);
-        let shelf = cx.observe(&shelf_store, |_, _, cx| cx.notify());
+        let shelf_auto_lock = shelf_store.read(cx).auto_lock_serial();
+        let shelf = cx.observe(&shelf_store, |this: &mut Self, store, cx| {
+            // The idle auto-lock seals the shelf while the user is away: fold its group away too.
+            this.fold_shelf_after_auto_lock(&store, cx);
+            cx.notify();
+        });
         // Remember window position and size once moving or resizing settles.
         let bounds = cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
             this.remember_bounds(window, cx);
@@ -1164,6 +1172,7 @@ impl Workspace {
             pin_shown: None,
             pin_mark: None,
             shelf_open: false,
+            shelf_auto_lock,
             shelf_click: None,
             rail_peek: false,
             rail_hover: 0,
