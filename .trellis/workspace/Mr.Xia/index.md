@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 36
+- **Total Sessions**: 37
 - **Last Active**: 2026-12-12
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1036 | Active |
+| `journal-1.md` | ~1059 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 37 | 2026-12-12 | CAD DWG/DXF Quick Look (acadrust) | `184e40d` | `main` |
 | 36 | 2026-12-12 | Custom text extension preview | `7860b35` | `main` |
 | 35 | 2026-12-12 | 图片转 ICO 图标 | `88580d9` | `main` |
 | 34 | 2026-12-12 | 图片右键菜单格式转换 | `68a3ca4` | `main` |

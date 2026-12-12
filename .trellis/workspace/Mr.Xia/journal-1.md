@@ -1034,3 +1034,26 @@ Added Settings > Files > Custom text extensions: a comma/semicolon/space separat
 ### Status
 
 [OK] **Completed**
+
+
+## Session 37: CAD DWG/DXF Quick Look (acadrust)
+<!-- trellis-session: v=2 fp=3ef7f594b873a550 -->
+
+**Date**: 2026-12-12
+**Task**: CAD DWG/DXF Quick Look (acadrust)
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+Added DWG/DXF space preview: arke-core::cad compiles acadrust 0.6.9 model-space geometry (layers, ByLayer/ByBlock, deduplicated blocks, arrays, spline flattening, budgets) into paths/text/instances; explorer_cad writes a white-paper SVG (near-white ink -> dark, per-colour paths, defs/use, system-font text) and GPUI's SvgRenderer rasterizes it at 2048 px, reusing image zoom/pan. New FileKind::Cad, ft-cad glyph, type.dwg/type.dxf in 7 locales, no raster dims in details, content search skips drawings, MPL-2.0 notices + regenerated license list, changeset. Verified: core nextest 639/640 (only pre-existing DNS env failure), CAD unit+integration tests green incl. pixel assertions, real Quireloft sample DWG/DXF rendered identically; full workspace run 2763/2786 with only known environment baseline failures.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `184e40d` | feat(preview): preview DWG and DXF drawings in Quick Look |
+
+### Status
+
+[OK] **Completed**
