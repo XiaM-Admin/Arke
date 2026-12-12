@@ -31,7 +31,8 @@
 //!
 //! Quick Look is a card over the dimmed window, sized from the window: a title bar (name, details,
 //! Open, Open with, Close), the content on a stage (images and PDF pages edge to edge, text like an
-//! editor), and a bottom bar with key hints and the item's position.
+//! editor), and a bottom bar with key hints and the item's position. The empty frame of those bars
+//! is the window's caption: holding the pointer there moves the window.
 //!
 //! Reading and decoding run on background threads. Fast cursor movement is debounced and stale
 //! results dropped.
@@ -55,7 +56,7 @@ use gpui::{
     AnyElement, Bounds, ClickEvent, Context, DispatchPhase, Entity, Focusable, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, RenderImage,
     ScrollDelta, ScrollEvent, SharedString, Window, WindowControlArea, anchored, canvas, deferred,
-    div, img, point, prelude::*, px,
+    div, img, point, prelude::*, px, relative,
 };
 use rust_i18n::t;
 
@@ -9032,8 +9033,8 @@ impl Explorer {
 
     /// Quick Look title bar: kind icon, name over a details line (type, size, modified...), then
     /// Open, Open with, Show in folder (search results) and Close. A name too long for the bar
-    /// shows whole on hover. In theater the header's title part ([`Self::quick_look_title`]) is
-    /// the window's caption drag area.
+    /// shows whole on hover. The empty half beside the name drags the window, and in theater the
+    /// header's title part ([`Self::quick_look_title`]) is the window's caption.
     fn quick_look_header(&self, preview: &Preview, cx: &mut Context<Self>) -> impl IntoElement {
         let name = SharedString::from(arke_core::tree::leaf(&preview.entry.name).to_owned());
         let is_dir = preview.entry.is_dir_like();
@@ -9148,7 +9149,8 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // `WindowControlArea::Drag` is the app's caption mechanism; in fullscreen the platform
-        // ignores it, and in the normal card a press must stay a press on the card.
+        // ignores it, and in the normal card only the empty half beside the name takes it (the
+        // name's half must keep its presses: a click there renames).
         let theater = self.look_mode == LookMode::Theater;
         // The one box, when this is the item renamed from here.
         let renaming = self
@@ -9184,9 +9186,12 @@ impl Explorer {
                 .child(self.look_meta(preview))
                 .into_any_element(),
         };
+        // The title's left half, half the width: what is left of the part is the frame that
+        // drags the window ([`Self::look_frame`]).
         let name_part = match renaming {
             Some(renaming) => div()
                 .flex_1()
+                .max_w(relative(0.5))
                 .min_w_0()
                 .flex()
                 .flex_col()
@@ -9197,6 +9202,7 @@ impl Explorer {
                 .child(details(renaming.problem)),
             None => div()
                 .flex_1()
+                .max_w(relative(0.5))
                 .min_w_0()
                 .flex()
                 .flex_col()
@@ -9244,9 +9250,30 @@ impl Explorer {
             .when(theater, |d| d.window_control_area(WindowControlArea::Drag))
             .child(kind_icon(file_kind(&preview.entry), theme::icon_lg()))
             .child(name_part)
+            // In theater the whole part is the caption and fullscreen is the window's content;
+            // in the plain card the empty half beside the name takes the window's drag, so a
+            // press on the bar moves the window.
+            .when(self.look_mode == LookMode::Normal, |d| {
+                d.child(Self::look_frame("ql-header-frame"))
+            })
     }
 
-    /// The rename box in Quick Look's title: a row's box at the header's height. The reason a
+    /// The card's empty frame — the half beside the title and the footer's middle — as the
+    /// window's caption: Windows asks the app for the topmost control area under the pointer
+    /// (`WM_NCHITTEST`), so holding the pointer there moves the window and a double-click
+    /// maximizes it, as the app's title bar does. It is a sibling of the controls and never
+    /// covers one: an area around a control would take its clicks.
+    fn look_frame(id: &'static str) -> impl IntoElement {
+        div()
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .flex_1()
+            .h_full()
+            .window_control_area(WindowControlArea::Drag)
+    }
+
+    /// The rename box in Quick Look's title: a row's box at the header's height, across the
+    /// title's left half ([`Self::quick_look_title`] keeps the name to that half). The reason a
     /// typed name can't be used goes on the details line below, not under the box, so the card's
     /// title bar keeps its height.
     fn look_rename_box(input: Entity<TextInput>, problem: Option<NameError>) -> AnyElement {
@@ -9342,7 +9369,7 @@ impl Explorer {
     }
 
     /// Quick Look bottom bar: key hints on the left (when there's room), the item's position with
-    /// previous / next on the right.
+    /// previous / next on the right, and the empty middle that drags the window between them.
     fn quick_look_footer(
         &self,
         preview: &Preview,
@@ -9385,7 +9412,7 @@ impl Explorer {
             .text_size(theme::fs_12())
             .text_color(theme::text_subtle_raised())
             .children(hints)
-            .child(div().flex_1())
+            .child(Self::look_frame("ql-footer-frame"))
             .child(
                 div()
                     .flex()

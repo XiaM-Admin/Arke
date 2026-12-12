@@ -62,6 +62,26 @@ fn clicking_the_quick_look_name_renames_in_place(cx: &mut TestAppContext) {
         cx.debug_bounds("ql-rename-box").is_some(),
         "the box is in the header"
     );
+    // Half the title's width, not all of it: stretched across the title the box read as a
+    // search field.
+    let header = cx
+        .debug_bounds("ql-header-static")
+        .expect("the title bar is drawn");
+    let boxed = cx
+        .debug_bounds("ql-rename-box")
+        .expect("the box is in the header");
+    assert!(
+        boxed.size.width < header.size.width * 0.5,
+        "the box takes half the name's room: {:?} of {:?}",
+        boxed.size.width,
+        header.size.width
+    );
+    assert!(
+        boxed.size.width > header.size.width * 0.3,
+        "the box still holds a name: {:?} of {:?}",
+        boxed.size.width,
+        header.size.width
+    );
     assert!(
         cx.debug_bounds("rename-box").is_none(),
         "the row must not draw a second box"

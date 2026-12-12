@@ -2989,20 +2989,55 @@ fn theater_stops_building_the_list_it_hides(cx: &mut TestAppContext) {
     );
 }
 
-/// In theater the card is the window, so the header is its title bar: the icon/name part is a
-/// caption drag area, the buttons beside it are not, and the normal card and fullscreen stay
-/// client-only.
+/// The card's empty frame drags the window: the title's right half and the footer's middle are
+/// caption areas, and they never cover the name or the buttons. In theater the whole title part
+/// is one, and fullscreen (the card is the window's content there) has none.
 #[gpui::test]
-fn theater_header_drags_the_window(cx: &mut TestAppContext) {
+fn the_cards_empty_frame_drags_the_window(cx: &mut TestAppContext) {
     let (view, cx, _shell) = controls_shown(cx);
     pointer_onto_card(cx);
     assert!(
-        cx.debug_bounds("ql-header-static").is_some(),
-        "the normal card's header is no title bar"
+        cx.debug_bounds("ql-header-drag").is_none(),
+        "the name's half is no title bar"
+    );
+    let bar = cx
+        .debug_bounds("ql-header-static")
+        .expect("the normal card's header");
+    let frame = cx
+        .debug_bounds("ql-header-frame")
+        .expect("the empty half beside the name");
+    let name = cx.debug_bounds("ql-name").expect("the name");
+    let open = cx.debug_bounds("ql-open").expect("Open");
+    assert!(
+        frame.left() >= name.right(),
+        "a press on the name still renames: {frame:?} beside {name:?}"
     );
     assert!(
-        cx.debug_bounds("ql-header-drag").is_none(),
-        "and nothing in it drags"
+        frame.right() <= open.left(),
+        "a press on the buttons still clicks them: {frame:?} before {open:?}"
+    );
+    assert_eq!(frame.right(), bar.right(), "it runs to the buttons' side");
+    assert_eq!(frame.size.height, bar.size.height, "the whole bar's height");
+
+    let footer = cx.debug_bounds("ql-footer").expect("the footer");
+    let footer_frame = cx
+        .debug_bounds("ql-footer-frame")
+        .expect("the footer's empty middle");
+    let hints = cx.debug_bounds("ql-hints").expect("the key hints");
+    let prev = cx
+        .debug_bounds("ql-prev-item")
+        .expect("the previous button");
+    assert!(
+        footer_frame.left() >= hints.right(),
+        "the hints stay clickable: {footer_frame:?} after {hints:?}"
+    );
+    assert!(
+        footer_frame.right() <= prev.left(),
+        "the step buttons stay clickable: {footer_frame:?} before {prev:?}"
+    );
+    assert_eq!(
+        footer_frame.size.height, footer.size.height,
+        "the whole bar's height"
     );
 
     cx.simulate_keystrokes("t");
@@ -3027,6 +3062,14 @@ fn theater_header_drags_the_window(cx: &mut TestAppContext) {
     assert!(
         cx.debug_bounds("ql-header-static").is_none(),
         "the drag area replaces the static one"
+    );
+    assert!(
+        cx.debug_bounds("ql-header-frame").is_none(),
+        "the whole title part is the caption there"
+    );
+    assert!(
+        cx.debug_bounds("ql-footer-frame").is_none(),
+        "no footer in the theater"
     );
 
     // A press on the bar is Quick Look's, not the veil's: the card stays open.
