@@ -6,8 +6,8 @@
 GPU 繪製，用 Rust 寫成，只有一個小小的執行檔。</p>
 
 <p align="center">
-  <a href="https://github.com/Koimsurai/Arke/releases"><img src="https://img.shields.io/github/v/release/Koimsurai/Arke?label=download" alt="最新版本"></a>
-  <a href="https://github.com/Koimsurai/Arke/actions/workflows/ci.yml"><img src="https://github.com/Koimsurai/Arke/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/XiaM-Admin/XArke/releases"><img src="https://img.shields.io/github/v/release/XiaM-Admin/XArke?label=download" alt="最新版本"></a>
+  <a href="https://github.com/XiaM-Admin/XArke/actions/workflows/ci.yml"><img src="https://github.com/XiaM-Admin/XArke/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 與 11">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
 </p>
@@ -183,7 +183,7 @@ Arke 登上了[阮一峰《科技愛好者週刊》第 420 期](https://www.ruan
 
 ## 安裝
 
-到 [Releases](https://github.com/Koimsurai/Arke/releases) 下載。兩種下載是同一個 Arke，功能和更新方式都一樣，設定也都存在 `%APPDATA%\Arke`：
+到 [Releases](https://github.com/XiaM-Admin/XArke/releases) 下載。兩種下載是同一個 Arke，功能和更新方式都一樣，設定也都存在 `%APPDATA%\Arke`：
 
 - **免安裝版** `arke-<版本>.exe`：只有一個執行檔，不用裝執行環境，放在哪個資料夾都能執行。
   它不會安裝任何東西，所以不在開始功能表，也不在「設定 › 應用程式」；要移除就用 設定 › 關於 ›
@@ -278,7 +278,7 @@ Arke 透過 UI Automation 支援 Windows 的螢幕閱讀器（Narrator 和 NVDA 
 視窗；F6 和 Shift+F6 在各區域之間切換。部分對話方塊還沒檢查。
 
 [鍵盤指南](docs/keyboard.md)（英文）依區域列出所有快速鍵。如果有地方無法操作或沒有被唸出來，
-請[開一個 issue](https://github.com/Koimsurai/Arke/issues)，並註明使用的螢幕閱讀器與版本。
+請[開一個 issue](https://github.com/XiaM-Admin/XArke/issues)，並註明使用的螢幕閱讀器與版本。
 
 ## 常見問題
 
@@ -330,7 +330,7 @@ Arke 透過 UI Automation 支援 Windows 的螢幕閱讀器（Narrator 和 NVDA 
 
 目前還沒有程式碼簽章，新的未簽章執行檔在 SmartScreen 那裡沒有信譽。每個版本都附 SHA-256
 校驗碼，發行說明裡也有執行檔的 VirusTotal 掃描結果，你也隨時可以從原始碼自己建置。0.1.0 之後的版本可以用
-`gh attestation verify arke-<版本>.exe -R Koimsurai/Arke` 確認執行檔是由這個 repo 的發行流程建置的。
+`gh attestation verify arke-<版本>.exe -R XiaM-Admin/XArke` 確認執行檔是由這個 repo 的發行流程建置的。
 
 有些防毒軟體會擋下每個新版本，直到你允許為止。如果更新後重新啟動時新版本被擋下，Arke 會換回你原本的版本
 並告訴你；在防毒軟體中允許 `arke.exe` 後再更新一次即可。
@@ -371,7 +371,7 @@ cargo lint                     # clippy，和 CI 一樣嚴格
 | `crates/indexd` | 選用的背景服務（主檔案表與 USN 變更記錄） |
 | `tools/xtask` | 發版工具：changeset、升版、打包、發佈 |
 
-Arke 暫時不接受 PR，但非常歡迎用 [issue](https://github.com/Koimsurai/Arke/issues) 回報問題或提建議。
+Arke 暫時不接受 PR，但非常歡迎用 [issue](https://github.com/XiaM-Admin/XArke/issues) 回報問題或提建議。
 開發慣例與發版流程見 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 致謝

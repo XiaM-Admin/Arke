@@ -6,8 +6,8 @@
 Renderizado pela GPU, escrito em Rust, um único exe pequeno.</p>
 
 <p align="center">
-  <a href="https://github.com/Koimsurai/Arke/releases"><img src="https://img.shields.io/github/v/release/Koimsurai/Arke?label=download" alt="Última versão"></a>
-  <a href="https://github.com/Koimsurai/Arke/actions/workflows/ci.yml"><img src="https://github.com/Koimsurai/Arke/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/XiaM-Admin/XArke/releases"><img src="https://img.shields.io/github/v/release/XiaM-Admin/XArke?label=download" alt="Última versão"></a>
+  <a href="https://github.com/XiaM-Admin/XArke/actions/workflows/ci.yml"><img src="https://github.com/XiaM-Admin/XArke/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 e 11">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
 </p>
@@ -244,7 +244,7 @@ Execute `arke --bench index` para medir o índice no seu computador.
 
 ## Instalação
 
-Baixe em [Releases](https://github.com/Koimsurai/Arke/releases). Os dois downloads são o mesmo
+Baixe em [Releases](https://github.com/XiaM-Admin/XArke/releases). Os dois downloads são o mesmo
 Arke, com os mesmos recursos e atualizações, e ambos guardam as configurações em `%APPDATA%\Arke`:
 
 - **Portátil**, `arke-<version>.exe`: um único exe, sem runtime, que roda de qualquer pasta. Nada é
@@ -353,7 +353,7 @@ de caminho, a barra de ferramentas, a pesquisa, as Configurações, os menus e a
 Propriedades. F6 e Shift+F6 passam de uma área para outra. Alguns diálogos ainda não foram verificados.
 
 O [guia de teclado](docs/keyboard.md) (em inglês) lista todos os atalhos por área. Se algo não puder
-ser alcançado ou não for anunciado, [abra uma issue](https://github.com/Koimsurai/Arke/issues) e
+ser alcançado ou não for anunciado, [abra uma issue](https://github.com/XiaM-Admin/XArke/issues) e
 informe seu leitor de tela e a versão.
 
 ## Perguntas frequentes
@@ -420,7 +420,7 @@ As versões ainda não têm assinatura de código, e um exe novo sem assinatura 
 SmartScreen. Cada versão traz nas suas notas uma soma de verificação SHA-256 e uma análise do
 VirusTotal dos exes, e você sempre pode compilá-lo a partir do código-fonte por conta própria. Para
 versões posteriores à 0.1.0,
-`gh attestation verify arke-<version>.exe -R Koimsurai/Arke` confirma que um exe foi compilado pelo fluxo de trabalho de versões deste repositório.
+`gh attestation verify arke-<version>.exe -R XiaM-Admin/XArke` confirma que um exe foi compilado pelo fluxo de trabalho de versões deste repositório.
 
 Alguns antivírus bloqueiam cada nova versão até que você a permita. Se ele impedir a nova versão
 quando o Arke reiniciar após uma atualização, o Arke restaura a versão que você tinha e avisa;
@@ -467,7 +467,7 @@ cargo lint                     # clippy, as strict as CI
 | `tools/xtask` | Ferramentas de lançamento: changesets, versionamento, empacotamento, publicação |
 
 Por enquanto, o Arke não aceita pull requests, mas relatos de bugs e ideias são muito bem-vindos
-como [issues](https://github.com/Koimsurai/Arke/issues). Veja [CONTRIBUTING.md](CONTRIBUTING.md)
+como [issues](https://github.com/XiaM-Admin/XArke/issues). Veja [CONTRIBUTING.md](CONTRIBUTING.md)
 para as convenções e o processo de lançamento.
 
 ## Agradecimentos

@@ -3,7 +3,7 @@
 Please don't report security problems in public issues.
 
 Report them privately through GitHub instead: on the
-[Security tab](https://github.com/Koimsurai/Arke/security) choose **Report a vulnerability**.
+[Security tab](https://github.com/XiaM-Admin/XArke/security) choose **Report a vulnerability**.
 Include the Arke version (Settings › About), your Windows version and the steps to reproduce.
 You'll get an answer within a few days, and a fix in a release as soon as possible.
 

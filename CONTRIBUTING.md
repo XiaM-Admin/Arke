@@ -1,7 +1,7 @@
 # Contributing
 
 Bug reports, ideas and feedback are very welcome as
-[issues](https://github.com/Koimsurai/Arke/issues). The notes below are for building Arke yourself
+[issues](https://github.com/XiaM-Admin/XArke/issues). The notes below are for building Arke yourself
 or working on a fork.
 
 ## Pull requests

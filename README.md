@@ -6,8 +6,8 @@
 GPU-rendered, written in Rust, one small exe.</p>
 
 <p align="center">
-  <a href="https://github.com/Koimsurai/Arke/releases"><img src="https://img.shields.io/github/v/release/Koimsurai/Arke?label=download" alt="Latest release"></a>
-  <a href="https://github.com/Koimsurai/Arke/actions/workflows/ci.yml"><img src="https://github.com/Koimsurai/Arke/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/XiaM-Admin/XArke/releases"><img src="https://img.shields.io/github/v/release/XiaM-Admin/XArke?label=download" alt="Latest release"></a>
+  <a href="https://github.com/XiaM-Admin/XArke/actions/workflows/ci.yml"><img src="https://github.com/XiaM-Admin/XArke/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 and 11">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
 </p>
@@ -225,7 +225,7 @@ Run `arke --bench index` to measure the index on your machine.
 
 ## Install
 
-Download from [Releases](https://github.com/Koimsurai/Arke/releases). Both downloads are the same
+Download from [Releases](https://github.com/XiaM-Admin/XArke/releases). Both downloads are the same
 Arke, with the same features and updates, and both keep settings in `%APPDATA%\Arke`:
 
 - **Portable**, `arke-<version>.exe`: a single exe with no runtime that runs from any folder. Nothing
@@ -332,7 +332,7 @@ bar, the toolbar, search, Settings, menus and the Properties window. F6 and Shif
 the areas. Some dialogs haven't been checked yet.
 
 The [keyboard guide](docs/keyboard.md) lists every shortcut by area. If something can't be reached
-or isn't announced, please [open an issue](https://github.com/Koimsurai/Arke/issues) and mention
+or isn't announced, please [open an issue](https://github.com/XiaM-Admin/XArke/issues) and mention
 your screen reader and its version.
 
 ## FAQ
@@ -394,7 +394,7 @@ It also turns off "Open folders in Arke" and puts the previous folder handler ba
 The builds aren't code-signed yet, and a new unsigned exe has no reputation with SmartScreen.
 Each release comes with a SHA-256 checksum and a VirusTotal scan of the exes in its notes, and you
 can always build it from source yourself. For releases after 0.1.0,
-`gh attestation verify arke-<version>.exe -R Koimsurai/Arke` confirms that an exe was built by this repository's release workflow.
+`gh attestation verify arke-<version>.exe -R XiaM-Admin/XArke` confirms that an exe was built by this repository's release workflow.
 
 Some antivirus software blocks each new version until you allow it. If it stops the new version
 when Arke restarts after an update, Arke puts the version you had back and says so; allow
@@ -440,7 +440,7 @@ cargo lint                     # clippy, as strict as CI
 | `tools/xtask` | Release tooling: changesets, versioning, packaging, publishing |
 
 Arke doesn't accept pull requests for now, but bug reports and ideas are very welcome as
-[issues](https://github.com/Koimsurai/Arke/issues). See [CONTRIBUTING.md](CONTRIBUTING.md) for
+[issues](https://github.com/XiaM-Admin/XArke/issues). See [CONTRIBUTING.md](CONTRIBUTING.md) for
 conventions and the release process.
 
 ## Acknowledgements

@@ -6,8 +6,8 @@
 GPU レンダリング、Rust 製、小さな exe 1 つ。</p>
 
 <p align="center">
-  <a href="https://github.com/Koimsurai/Arke/releases"><img src="https://img.shields.io/github/v/release/Koimsurai/Arke?label=download" alt="最新リリース"></a>
-  <a href="https://github.com/Koimsurai/Arke/actions/workflows/ci.yml"><img src="https://github.com/Koimsurai/Arke/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/XiaM-Admin/XArke/releases"><img src="https://img.shields.io/github/v/release/XiaM-Admin/XArke?label=download" alt="最新リリース"></a>
+  <a href="https://github.com/XiaM-Admin/XArke/actions/workflows/ci.yml"><img src="https://github.com/XiaM-Admin/XArke/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 および 11">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
 </p>
@@ -226,7 +226,7 @@ Arke は [阮一峰のテック週刊 #420](https://www.ruanyifeng.com/blog/2026
 
 ## インストール
 
-[Releases](https://github.com/Koimsurai/Arke/releases) からダウンロードします。どちらのダウンロードも
+[Releases](https://github.com/XiaM-Admin/XArke/releases) からダウンロードします。どちらのダウンロードも
 同じ Arke で、機能も更新も同じであり、設定はどちらも `%APPDATA%\Arke` に保存されます。
 
 - **ポータブル版**、`arke-<version>.exe`：ランタイム不要の単一 exe で、任意のフォルダーから実行できます。
@@ -329,7 +329,7 @@ Arke は UI Automation（Narrator と NVDA が使うインターフェイス）�
 設定、メニュー、プロパティ ウィンドウ。F6 と Shift+F6 で領域を移動します。一部のダイアログはまだ未確認です。
 
 [キーボード ガイド](docs/keyboard.md) (英語) に、すべてのショートカットを領域ごとにまとめています。
-操作できない箇所や読み上げられない箇所があれば、[issue を作成](https://github.com/Koimsurai/Arke/issues)し、
+操作できない箇所や読み上げられない箇所があれば、[issue を作成](https://github.com/XiaM-Admin/XArke/issues)し、
 使用しているスクリーン リーダーとそのバージョンを書いてください。
 
 ## FAQ
@@ -394,7 +394,7 @@ exe をパッケージ マネージャーに任せるので、`scoop uninstall a
 ビルドはまだコード署名されておらず、署名のない新しい exe は SmartScreen での評価がないためです。各リリースの
 ノートには SHA-256 チェックサムと exe の VirusTotal スキャン結果が付いており、いつでもソースから自分でビルド
 できます。0.1.0 より後のリリースでは、
-`gh attestation verify arke-<version>.exe -R Koimsurai/Arke` で、exe がこのリポジトリのリリース ワークフローで
+`gh attestation verify arke-<version>.exe -R XiaM-Admin/XArke` で、exe がこのリポジトリのリリース ワークフローで
 ビルドされたことを確認できます。
 
 ウイルス対策ソフトによっては、許可するまで新しいバージョンのたびにブロックされます。更新後の Arke の再起動時に
@@ -440,7 +440,7 @@ cargo lint                     # clippy, as strict as CI
 | `tools/xtask` | リリース用ツール：changeset、バージョン管理、パッケージング、公開 |
 
 Arke は現時点でプル リクエストを受け付けていませんが、バグ報告やアイデアは
-[issue](https://github.com/Koimsurai/Arke/issues) で大歓迎です。規約とリリース手順は
+[issue](https://github.com/XiaM-Admin/XArke/issues) で大歓迎です。規約とリリース手順は
 [CONTRIBUTING.md](CONTRIBUTING.md) を参照してください。
 
 ## 謝辞
