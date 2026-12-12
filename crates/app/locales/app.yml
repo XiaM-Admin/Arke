@@ -7030,6 +7030,54 @@ menu.merge_pdf:
   es: Combinar en “%{name}”
   pt-BR: Combinar em “%{name}”
   ja: "「%{name}」に結合"
+menu.convert_image:
+  en: Convert format
+  zh-TW: 格式轉換
+  zh-CN: 格式转换
+  de: Format konvertieren
+  es: Convertir formato
+  pt-BR: Converter formato
+  ja: 形式変換
+menu.convert_png:
+  en: PNG
+  zh-TW: PNG
+  zh-CN: PNG
+  de: PNG
+  es: PNG
+  pt-BR: PNG
+  ja: PNG
+menu.convert_jpeg:
+  en: JPEG
+  zh-TW: JPEG
+  zh-CN: JPEG
+  de: JPEG
+  es: JPEG
+  pt-BR: JPEG
+  ja: JPEG
+menu.convert_webp:
+  en: WebP
+  zh-TW: WebP
+  zh-CN: WebP
+  de: WebP
+  es: WebP
+  pt-BR: WebP
+  ja: WebP
+menu.convert_bmp:
+  en: BMP
+  zh-TW: BMP
+  zh-CN: BMP
+  de: BMP
+  es: BMP
+  pt-BR: BMP
+  ja: BMP
+menu.convert_tiff:
+  en: TIFF
+  zh-TW: TIFF
+  zh-CN: TIFF
+  de: TIFF
+  es: TIFF
+  pt-BR: TIFF
+  ja: TIFF
 menupref.merge_pdf:
   en: Merge images to PDF
   zh-TW: 合併圖片為 PDF
@@ -7070,6 +7118,14 @@ toast.merging:
   es: Combinando %{name}
   pt-BR: Combinando %{name}
   ja: "%{name} を結合中"
+toast.converting:
+  en: "Converting %{name}"
+  zh-TW: "正在轉換 %{name}"
+  zh-CN: "正在转换 %{name}"
+  de: "%{name} wird konvertiert"
+  es: Convirtiendo %{name}
+  pt-BR: Convertendo %{name}
+  ja: "%{name} を変換中"
 merge.done_one:
   en: "Merged 1 image into “%{name}”"
   zh-TW: "已把 1 張圖片合併成「%{name}」"
@@ -7110,6 +7166,62 @@ merge.failed:
   es: "No se pudieron combinar las imágenes en %{name}: %{error}"
   pt-BR: "Não foi possível combinar as imagens em %{name}: %{error}"
   ja: "%{name} に画像を結合できませんでした: %{error}"
+convert.done_one:
+  en: Converted 1 image
+  zh-TW: 已轉換 1 張圖片
+  zh-CN: 已转换 1 张图片
+  de: 1 Bild konvertiert
+  es: 1 imagen convertida
+  pt-BR: 1 imagem convertida
+  ja: 1 枚の画像を変換しました
+convert.done_other:
+  en: "Converted %{count} images"
+  zh-TW: "已轉換 %{count} 張圖片"
+  zh-CN: "已转换 %{count} 张图片"
+  de: "%{count} Bilder konvertiert"
+  es: "%{count} imágenes convertidas"
+  pt-BR: "%{count} imagens convertidas"
+  ja: "%{count} 枚の画像を変換しました"
+convert.skipped:
+  en: " (skipped %{count}: already in that format)"
+  zh-TW: "（略過 %{count} 張：已是該格式）"
+  zh-CN: "（跳过 %{count} 张：已是该格式）"
+  de: " (%{count} übersprungen: bereits in diesem Format)"
+  es: " (%{count} omitidas: ya estaban en ese formato)"
+  pt-BR: " (%{count} ignoradas: já estavam nesse formato)"
+  ja: "（%{count} 枚スキップ: 既にその形式）"
+convert.failed_count:
+  en: " (failed %{count}: %{error})"
+  zh-TW: "（失敗 %{count} 張：%{error}）"
+  zh-CN: "（失败 %{count} 张：%{error}）"
+  de: " (%{count} fehlgeschlagen: %{error})"
+  es: " (%{count} fallidas: %{error})"
+  pt-BR: " (%{count} com falha: %{error})"
+  ja: "（%{count} 枚失敗: %{error}）"
+convert.all_skipped:
+  en: Already in that format; nothing to convert
+  zh-TW: 已經是該格式，沒有可轉換的圖片
+  zh-CN: 已经是该格式，没有可转换的图片
+  de: Bereits in diesem Format; nichts zu konvertieren
+  es: Ya está en ese formato; nada que convertir
+  pt-BR: Já está nesse formato; nada para converter
+  ja: 既にその形式です。変換する画像がありません
+convert.failed:
+  en: "Couldn't convert %{name}: %{error}"
+  zh-TW: "無法轉換 %{name}：%{error}"
+  zh-CN: "无法转换 %{name}：%{error}"
+  de: "%{name} konnte nicht konvertiert werden: %{error}"
+  es: "No se pudo convertir %{name}: %{error}"
+  pt-BR: "Não foi possível converter %{name}: %{error}"
+  ja: "%{name} を変換できませんでした: %{error}"
+convert.cancelled:
+  en: Conversion cancelled
+  zh-TW: 已取消轉換
+  zh-CN: 已取消转换
+  de: Konvertierung abgebrochen
+  es: Conversión cancelada
+  pt-BR: Conversão cancelada
+  ja: 変換をキャンセルしました
 op.merge_pdf:
   en: Merge to PDF
   zh-TW: 合併為 PDF
@@ -7118,6 +7230,14 @@ op.merge_pdf:
   es: Combinar en PDF
   pt-BR: Combinar em PDF
   ja: PDF に結合
+op.convert_image:
+  en: Convert format
+  zh-TW: 格式轉換
+  zh-CN: 格式转换
+  de: Format konvertieren
+  es: Convertir formato
+  pt-BR: Converter formato
+  ja: 形式変換
 op.extract:
   en: "Extract"
   zh-TW: "解壓縮"
@@ -11639,6 +11759,54 @@ access.compress_excel:
   es: "E"
   pt-BR: "T"
   ja: "E"
+access.convert_image:
+  en: "A"
+  zh-TW: "A"
+  zh-CN: "A"
+  de: "M"
+  es: "T"
+  pt-BR: "T"
+  ja: "A"
+access.convert_png:
+  en: "P"
+  zh-TW: "P"
+  zh-CN: "P"
+  de: "P"
+  es: "P"
+  pt-BR: "P"
+  ja: "P"
+access.convert_jpeg:
+  en: "J"
+  zh-TW: "J"
+  zh-CN: "J"
+  de: "J"
+  es: "J"
+  pt-BR: "J"
+  ja: "J"
+access.convert_webp:
+  en: "W"
+  zh-TW: "W"
+  zh-CN: "W"
+  de: "W"
+  es: "W"
+  pt-BR: "W"
+  ja: "W"
+access.convert_bmp:
+  en: "B"
+  zh-TW: "B"
+  zh-CN: "B"
+  de: "B"
+  es: "B"
+  pt-BR: "B"
+  ja: "B"
+access.convert_tiff:
+  en: "T"
+  zh-TW: "T"
+  zh-CN: "T"
+  de: "T"
+  es: "T"
+  pt-BR: "T"
+  ja: "T"
 access.move_new:
   en: "F"
   zh-TW: "F"

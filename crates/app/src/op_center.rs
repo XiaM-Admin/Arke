@@ -397,6 +397,7 @@ pub(crate) fn op_icon(verb: &str) -> crate::assets::Icon {
         "op.recycle" | "op.delete_permanently" => Icon::Trash,
         "op.move" => Icon::Cut,
         "op.merge_pdf" => Icon::MergePdf,
+        "op.convert_image" => Icon::Image,
         "op.compress_excel" => Icon::Zip,
         _ => Icon::Copy,
     }

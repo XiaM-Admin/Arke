@@ -634,6 +634,56 @@ pdf.nothing_readable:
   pt-BR: Nenhuma imagem da seleção pôde ser lida
   ja: 選択した画像を読み取れませんでした
 
+# ─── Image format conversion
+convert.empty:
+  en: Nothing to convert
+  zh-TW: 沒有可轉換的內容
+  zh-CN: 没有可转换的内容
+  de: Nichts zu konvertieren
+  es: Nada que convertir
+  pt-BR: Nada para converter
+  ja: 変換する内容がありません
+convert.nothing:
+  en: "No image could be converted: %{error}"
+  zh-TW: "沒有圖片可以轉換：%{error}"
+  zh-CN: "没有图片可以转换：%{error}"
+  de: "Kein Bild konnte konvertiert werden: %{error}"
+  es: "Ninguna imagen se pudo convertir: %{error}"
+  pt-BR: "Nenhuma imagem pôde ser convertida: %{error}"
+  ja: "画像を変換できませんでした: %{error}"
+convert.exists:
+  en: "%{path} already exists"
+  zh-TW: "%{path} 已經存在"
+  zh-CN: "%{path} 已存在"
+  de: "%{path} ist bereits vorhanden"
+  es: "%{path} ya existe"
+  pt-BR: "%{path} já existe"
+  ja: "%{path} は既に存在します"
+convert.read_failed:
+  en: "Couldn't read the file: %{error}"
+  zh-TW: "無法讀取檔案：%{error}"
+  zh-CN: "无法读取文件：%{error}"
+  de: "Die Datei konnte nicht gelesen werden: %{error}"
+  es: "No se pudo leer el archivo: %{error}"
+  pt-BR: "Não foi possível ler o arquivo: %{error}"
+  ja: "ファイルを読み取れませんでした: %{error}"
+convert.write_failed:
+  en: "Couldn't write the file: %{error}"
+  zh-TW: "無法寫入檔案：%{error}"
+  zh-CN: "无法写入文件：%{error}"
+  de: "Die Datei konnte nicht geschrieben werden: %{error}"
+  es: "No se pudo escribir el archivo: %{error}"
+  pt-BR: "Não foi possível gravar o arquivo: %{error}"
+  ja: "ファイルを書き込めませんでした: %{error}"
+convert.decode_failed:
+  en: The image's pixels could not be decoded
+  zh-TW: 無法解碼圖片的像素
+  zh-CN: 无法解码图片的像素
+  de: Die Pixel des Bildes konnten nicht dekodiert werden
+  es: No se pudieron decodificar los píxeles de la imagen
+  pt-BR: Não foi possível decodificar os pixels da imagem
+  ja: 画像のピクセルをデコードできませんでした
+
 # ─── Excel workbook compression
 excel.not_xlsx:
   en: "%{path} is not an Excel workbook (.xlsx)"

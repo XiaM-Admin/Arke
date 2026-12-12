@@ -112,6 +112,7 @@ pub mod fs;
 pub mod gzip;
 pub mod highlight;
 pub mod history;
+pub mod image_convert;
 pub mod index;
 pub mod index_query;
 pub mod index_service;

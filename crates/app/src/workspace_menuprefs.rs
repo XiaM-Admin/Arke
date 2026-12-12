@@ -124,6 +124,13 @@ pub(crate) const MENU_PREFS: &[MenuPref] = &[
         note: Some("menupref.multi_images"),
     },
     MenuPref {
+        key: "convert_image",
+        switch_id: Some("menu-pref-convert_image"),
+        icon: Icon::Image,
+        label: "menu.convert_image",
+        note: Some("menupref.images"),
+    },
+    MenuPref {
         key: "set_background",
         switch_id: Some("menu-pref-set_background"),
         icon: Icon::Image,

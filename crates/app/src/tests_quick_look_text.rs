@@ -236,10 +236,10 @@ fn ime_composition_replaces_the_selection_and_commits(cx: &mut TestAppContext) {
         v.replace_and_mark_text_in_range(Some(0..8), "zhong", None, window, cx);
         assert_eq!(v.marked_text_range(window, cx), Some(0..5));
         // The next composition step replaces the marked run only.
-        v.replace_and_mark_text_in_range(Some(0..5), "中", None, window, cx);
+        v.replace_and_mark_text_in_range(Some(0..5), "\u{4e2d}", None, window, cx);
         assert_eq!(v.marked_text_range(window, cx), Some(0..1));
         // Committing replaces it for good, leaving a caret after the text.
-        v.replace_text_in_range(Some(0..1), "中文", window, cx);
+        v.replace_text_in_range(Some(0..1), "\u{4e2d}\u{6587}", window, cx);
         assert_eq!(v.marked_text_range(window, cx), None);
         assert!(!v.text_has_selection());
     });

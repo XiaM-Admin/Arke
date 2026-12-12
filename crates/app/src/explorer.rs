@@ -414,6 +414,17 @@ pub(crate) enum AppEvent {
         >,
         name: String,
     },
+    /// Images converted to another format (`image_convert`): the files made, or why none were.
+    ConvertImagesDone {
+        job: u64,
+        result: Result<
+            arke_core::image_convert::ConvertSummary,
+            arke_core::image_convert::ConvertError,
+        >,
+        name: String,
+        /// Sources already in the target format, skipped before the job.
+        skipped: u64,
+    },
     ExtractDone {
         job: u64,
         result: Result<arke_core::archive::ExtractSummary, arke_core::archive::ArchiveError>,
@@ -2653,6 +2664,14 @@ impl Explorer {
             }
             AppEvent::CompressExcelDone { job, result, name } => {
                 self.handle_compress_excel_done(job, result, name, cx);
+            }
+            AppEvent::ConvertImagesDone {
+                job,
+                result,
+                name,
+                skipped,
+            } => {
+                self.handle_convert_done(job, result, name, skipped, cx);
             }
             AppEvent::ExtractDone {
                 job,

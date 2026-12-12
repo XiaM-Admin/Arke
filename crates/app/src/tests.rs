@@ -44,6 +44,8 @@ mod compress;
 mod compress_excel;
 #[path = "tests_computer_search_tab.rs"]
 mod computer_search;
+#[path = "tests_convert_image.rs"]
+mod convert_image;
 #[path = "tests_dividers.rs"]
 mod dividers;
 #[path = "tests_drag_threshold.rs"]
