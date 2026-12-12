@@ -1057,3 +1057,26 @@ Added DWG/DXF space preview: arke-core::cad compiles acadrust 0.6.9 model-space 
 ### Status
 
 [OK] **Completed**
+
+
+## Session 38: Shelf idle lock folds its sidebar group
+<!-- trellis-session: v=2 fp=fa87679e69736553 -->
+
+**Date**: 2026-12-12
+**Task**: Shelf idle lock folds its sidebar group
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+Folded the shelf's sidebar group when the idle auto-lock seals it: ShelfStore::idle_fired bumps a new auto_lock_serial before lock, and every Workspace observes it and closes the group (close_shelf with the chevron's usual cue, pending item-click wait cancelled), so the padlock row is not left open on an unattended screen. Manual 'Lock now', password set/change/remove, a startup-sealed shelf and unlocking leave the open/closed state alone. Tests: two new GPUI cases (the idle seal folds heading/items and a click reopens the padlock; Lock now keeps the group open) with tests::shelf_lock 21/21 green, fmt clean, no new clippy findings; shelf-lock spec and a changeset added.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `1089d58` | feat(shelf): fold the group when the idle lock seals it |
+
+### Status
+
+[OK] **Completed**
