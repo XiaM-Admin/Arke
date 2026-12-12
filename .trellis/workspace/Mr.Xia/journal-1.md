@@ -1011,3 +1011,26 @@ Quick Look's video playback stopped rebuilding the window under a card that cove
 ### Status
 
 [OK] **Completed**
+
+
+## Session 36: Custom text extension preview
+<!-- trellis-session: v=2 fp=92039e456438807b -->
+
+**Date**: 2026-12-12
+**Task**: Custom text extension preview
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+Added Settings > Files > Custom text extensions: a comma/semicolon/space separated list, saved normalized (lowercase, dotless, unique), that makes the preview pane and Quick Look read matching files as plain text (no Markdown, no highlighting) ahead of every built-in kind. Open previews re-read when an edited list changes whether the previewed file is covered. Tests: core parser, app Quick Look (unknown/Markdown/image suffixes plus the live settings update), field normalization and settings round-trip; spec text-detection note updated.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `7860b35` | feat(settings): preview custom extensions as plain text |
+
+### Status
+
+[OK] **Completed**
