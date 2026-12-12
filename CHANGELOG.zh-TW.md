@@ -2,6 +2,12 @@
 
 由 `cargo xtask version` 從 `.changeset/` 的檔案產生；英文版是 [CHANGELOG.md](CHANGELOG.md)。
 
+## 0.39.0 (2026-12-12)
+
+### 新功能
+
+- 在快速預覽中查看 DWG 與 DXF 圖紙
+
 ## 0.38.0 (2026-12-12)
 
 ### 新功能
