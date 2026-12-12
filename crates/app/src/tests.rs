@@ -7310,7 +7310,10 @@ fn custom_text_extensions_preview_as_plain_text(cx: &mut TestAppContext) {
     // the selection moving.
     cx.update(|_, cx| {
         SettingsStore::global(cx).update(cx, |s, cx| {
-            s.update(|st| st.custom_text_extensions = "XYZ, .md png".to_owned(), cx);
+            s.update(
+                |st| st.custom_text_extensions = "XYZ, .md png".to_owned(),
+                cx,
+            );
         });
     });
     cx.run_until_parked();

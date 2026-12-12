@@ -2,8 +2,9 @@
 //!
 //! - The Shelf row is always there: drop files on it (from Arke or Windows) to add them, click it
 //!   to show or hide the items. Its menu has "Copy here", "Move here" and "Clear shelf".
-//! - Each item shows its name and folder; click goes to it, double click opens Quick Look on a
-//!   file, drag copies it out (Shift moves), the x removes it. Missing items are dimmed.
+//! - Each item shows its name and folder; a click goes to it once the double-click time has
+//!   passed with no second click, a double click opens Quick Look on a file without leaving the
+//!   tab's folder, drag copies it out (Shift moves), the x removes it. Missing items are dimmed.
 //! - "Copy here" / "Move here" act on the active tab's folder.
 
 use std::path::{Path, PathBuf};
@@ -88,6 +89,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use crate::shelf_lock::ShelfLockMode;
+        // A menu action ends a pending click reveal; Preview / Reveal start their own path.
+        self.cancel_shelf_click();
         // Sealed: nothing of the shelf is reachable, however the action came in.
         let locked = ShelfStore::global(cx).read(cx).locked();
         match action {
@@ -111,7 +114,12 @@ impl Workspace {
             }
             SidebarAction::ShelfReveal(path) => {
                 if !locked {
-                    self.reveal_from_shelf(path.clone(), false, window, cx);
+                    self.reveal_from_shelf(path.clone(), window, cx);
+                }
+            }
+            SidebarAction::ShelfPreview(path) => {
+                if !locked {
+                    self.preview_from_shelf(path.clone(), window, cx);
                 }
             }
             SidebarAction::ShelfUnlock => self.open_shelf_lock(
@@ -139,31 +147,85 @@ impl Workspace {
         }
     }
 
-    /// Goes to an item's folder in the active tab and selects it. With `look`, Quick Look opens
-    /// on it once the folder is listed (a double click on the item).
-    fn reveal_from_shelf(
-        &mut self,
-        path: PathBuf,
-        look: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Goes to an item's folder in the active tab and selects it.
+    fn reveal_from_shelf(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_shelf_click();
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return;
         };
         let (parent, name) = (parent.to_path_buf(), name.to_string_lossy().into_owned());
         self.active_view().update(cx, |e, cx| {
-            if look {
-                e.navigate_selecting_look(parent, arke_core::NavKind::New, Some(name.into()), cx);
-            } else {
-                e.navigate_selecting(parent, arke_core::NavKind::New, Some(name.into()), cx);
-            }
+            e.navigate_selecting(parent, arke_core::NavKind::New, Some(name.into()), cx);
         });
+        self.focus_active(window, cx);
+    }
+
+    /// Drops the wait a shelf item's first click started (another click, a navigation, a tab
+    /// switch): the reveal must not land after the user has already moved on.
+    pub(super) fn cancel_shelf_click(&mut self) {
+        self.shelf_click = None;
+    }
+
+    /// A click on a shelf item. One click on a file goes to its folder with it selected, but only
+    /// once the system's double-click time has passed with no second click: the second click of a
+    /// double click previews the file where the tab is instead (`look_shelf_item`), so it must
+    /// find the folder shown as it was. A folder (and a missing item) has nothing to preview, so
+    /// it reveals on the click, as it always has.
+    fn click_shelf_item(
+        &mut self,
+        path: PathBuf,
+        previewable: bool,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clicks = event.click_count();
+        // Every click of a run ends the wait the click before started.
+        self.cancel_shelf_click();
+        if !previewable || event.is_keyboard() {
+            self.reveal_from_shelf(path, window, cx);
+            return;
+        }
+        if crate::press_guard::is_double_click(clicks) {
+            // Preview, and no navigation: the tab keeps the folder it shows.
+            self.active_view()
+                .update(cx, |e, cx| e.look_shelf_item(path, cx));
+            self.focus_active(window, cx);
+            return;
+        }
+        if clicks > 1 {
+            // The 3rd, 5th... click of a run: a plain click, and the folder is already shown.
+            return;
+        }
+        let wait = crate::win::double_click_time();
+        self.shelf_click = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.shelf_click = None;
+                this.reveal_from_shelf(path, window, cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Opens Quick Look on a shelf item from the sidebar menu ("Preview"), the way a double click
+    /// does: the tab keeps the folder it shows.
+    pub(super) fn preview_from_shelf(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_shelf_click();
+        self.active_view()
+            .update(cx, |e, cx| e.look_shelf_item(path, cx));
         self.focus_active(window, cx);
     }
 
     /// Shows or hides the items; opening rechecks which ones still exist.
     pub(super) fn toggle_shelf(&mut self, cx: &mut Context<Self>) {
+        // Closing (or reopening) the shelf ends a pending item click: the row is gone or redrawn.
+        self.cancel_shelf_click();
         self.shelf_open = !self.shelf_open;
         self.sidebar_ui.shelf_cue.fire();
         if self.shelf_open {
@@ -572,16 +634,21 @@ impl Workspace {
             path.display().to_string()
         };
         let group: SharedString = format!("shelf-item-{ix}").into();
-        let menu = vec![
-            (
-                t!("shelf.show_in_folder").into_owned().into(),
-                SidebarAction::ShelfReveal(path.clone()),
-            ),
-            (
-                t!("shelf.remove").into_owned().into(),
-                SidebarAction::ShelfRemove(path.clone()),
-            ),
-        ];
+        let mut menu = Vec::new();
+        if previewable {
+            menu.push((
+                t!("shelf.preview").into_owned().into(),
+                SidebarAction::ShelfPreview(path.clone()),
+            ));
+        }
+        menu.push((
+            t!("shelf.show_in_folder").into_owned().into(),
+            SidebarAction::ShelfReveal(path.clone()),
+        ));
+        menu.push((
+            t!("shelf.remove").into_owned().into(),
+            SidebarAction::ShelfRemove(path.clone()),
+        ));
         let remove = path.clone();
         let reveal = path.clone();
         let spoken = (name.clone(), folder.clone(), missing);
@@ -669,12 +736,9 @@ impl Workspace {
             )
             .tooltip(tooltip_text(tip))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.reveal_from_shelf(
-                    reveal.clone(),
-                    previewable && event.click_count() >= 2,
-                    window,
-                    cx,
-                );
+                // A file's double click previews it where the tab is (the folder it shows stays);
+                // one click, or a folder's, goes to the item's folder once no second click came.
+                this.click_shelf_item(reveal.clone(), previewable, event, window, cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,

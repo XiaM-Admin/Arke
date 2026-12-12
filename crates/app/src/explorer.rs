@@ -450,6 +450,13 @@ pub(crate) enum AppEvent {
         generation: u64,
         created: std::time::SystemTime,
     },
+    /// A shelf item's details, read off the UI thread so Quick Look can open it without its
+    /// folder being listed (`None`: it isn't there any more).
+    ShelfLookEntry {
+        generation: u64,
+        path: PathBuf,
+        entry: Option<Box<Entry>>,
+    },
     /// High-resolution image for Quick Look's actual-size mode.
     ZoomImage {
         generation: u64,
@@ -732,8 +739,6 @@ struct PendingNav {
     folder_view: folder_view::PendingView,
     /// Arriving starts the history over (the drive the folder was on is gone).
     fresh: bool,
-    /// Open Quick Look on the selected item once listed (a shelf item's double click).
-    look: bool,
 }
 
 #[derive(Default, Clone, Copy, Debug)]
@@ -1188,6 +1193,12 @@ pub(crate) struct Explorer {
     pub(crate) view_cue: crate::motion::Cue,
     /// Space-bar Quick Look is open.
     pub(crate) quick_look: bool,
+    /// Quick Look showing a shelf item instead of the list's cursor (a shelf item's double
+    /// click): this tab keeps the folder it shows, and ↑/↓ step through the shelf's files.
+    pub(crate) look_shelf: Option<preview::ShelfLook>,
+    /// Bumped by every shelf item Quick Look was asked for: an item whose details arrive after
+    /// another one was asked for (or after the card closed) is dropped.
+    pub(crate) look_shelf_gen: u64,
     /// A name committed from Quick Look's title, still to be listed: the card stays up while the
     /// folder is between listings, and follows the item again once it appears.
     pub(crate) look_rename_pending: Option<Arc<str>>,
@@ -1668,6 +1679,8 @@ impl Explorer {
             preview_cue: crate::motion::Cue::default(),
             view_cue: crate::motion::Cue::default(),
             quick_look: false,
+            look_shelf: None,
+            look_shelf_gen: 0,
             look_rename_pending: None,
             closing_quick_look: None,
             confirm: None,
@@ -1879,19 +1892,6 @@ impl Explorer {
         select: Vec<Arc<str>>,
         cx: &mut Context<Self>,
     ) {
-        self.navigate_selecting_all_look(path, kind, select, false, cx);
-    }
-
-    /// [`Self::navigate_selecting_all`]; with `look`, Quick Look opens on the selected item once
-    /// the folder is listed (a shelf item's double click).
-    fn navigate_selecting_all_look(
-        &mut self,
-        path: PathBuf,
-        kind: NavKind,
-        select: Vec<Arc<str>>,
-        look: bool,
-        cx: &mut Context<Self>,
-    ) {
         self.cancel_typeahead();
         // Remote URLs in one spelling (`Path::join` adds backslashes), so history and the
         // sidebar compare them right.
@@ -1901,19 +1901,7 @@ impl Explorer {
             cx.emit(ExplorerEvent::LockedNav { path, select });
             return;
         }
-        self.go_to(path, kind, select, look, cx);
-    }
-
-    /// [`Self::navigate_selecting`], opening Quick Look on the item once its folder is listed
-    /// (a shelf item's double click).
-    pub(crate) fn navigate_selecting_look(
-        &mut self,
-        path: PathBuf,
-        kind: NavKind,
-        select: Option<Arc<str>>,
-        cx: &mut Context<Self>,
-    ) {
-        self.navigate_selecting_all_look(path, kind, select.into_iter().collect(), true, cx);
+        self.go_to(path, kind, select, cx);
     }
 
     /// The pane keeps its folder and `path` is another one.
@@ -1997,7 +1985,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         let path = arke_core::remote::canonical(path);
-        self.go_to(path, kind, Vec::new(), false, cx);
+        self.go_to(path, kind, Vec::new(), cx);
     }
 
     fn go_to(
@@ -2005,7 +1993,6 @@ impl Explorer {
         path: PathBuf,
         kind: NavKind,
         select: Vec<Arc<str>>,
-        look: bool,
         cx: &mut Context<Self>,
     ) {
         self.cancel_typeahead();
@@ -2055,7 +2042,6 @@ impl Explorer {
             select,
             folder_view,
             fresh: false,
-            look,
         });
         self.loading_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LOADING_DELAY).await;
@@ -2714,6 +2700,11 @@ impl Explorer {
                 generation,
                 created,
             } => self.handle_preview_created(generation, created, cx),
+            AppEvent::ShelfLookEntry {
+                generation,
+                path,
+                entry,
+            } => self.handle_shelf_look_entry(generation, path, entry.map(|e| *e), cx),
             AppEvent::ZoomImage { generation, image } => {
                 self.handle_zoom_image(generation, image, cx);
             }
@@ -2752,7 +2743,7 @@ impl Explorer {
                 if let Some(pending) = self.pending.take_if(|p| p.generation == generation) {
                     let folder_view = pending.folder_view;
                     let kind = pending.kind;
-                    let stepped = self.commit_navigation(pending, &path, sorted_by, cx);
+                    let stepped = self.commit_navigation(pending, &path, sorted_by);
                     self.folder_view_on_commit(folder_view, cx);
                     cx.emit(ExplorerEvent::Navigated {
                         path: path.clone(),
@@ -3076,13 +3067,7 @@ impl Explorer {
     }
 
     /// Returns whether the history recorded a step (a new folder, not back, forward or refresh).
-    fn commit_navigation(
-        &mut self,
-        pending: PendingNav,
-        path: &Path,
-        sorted_by: SortSpec,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn commit_navigation(&mut self, pending: PendingNav, path: &Path, sorted_by: SortSpec) -> bool {
         self.failed = None;
         let previous = self.model.as_ref().map(|m| m.path.clone());
         // Where the pane was: the page over it, else the folder.
@@ -3101,7 +3086,6 @@ impl Explorer {
                 self.page = None;
             }
         }
-        let mut selected = false;
         if pending.kind != NavKind::Refresh {
             // Going up selects the folder we came from; "Open file location" selects the given
             // item.
@@ -3121,7 +3105,6 @@ impl Explorer {
                 let first = Arc::clone(&keep[0]);
                 self.selection.select_names(keep);
                 self.selection.set_cursor_name(Some(first));
-                selected = true;
             }
             self.cursor = None;
             self.tree_clear();
@@ -3135,11 +3118,6 @@ impl Explorer {
         self.filtered = None;
         self.show_loading = false;
         self.loading_task = None;
-        // The item a shelf double click asked for is listed and selected: Quick Look opens on
-        // it, and the render that follows starts the preview for it.
-        if pending.look && selected && !self.quick_look {
-            self.toggle_quick_look_now(cx);
-        }
         stepped
     }
 
@@ -4252,6 +4230,11 @@ impl Explorer {
             return;
         }
         self.cancel_typeahead();
+        // Quick Look on a shelf item: ↑ shows the shelf's previous file, the folder shown staying
+        // as it is.
+        if self.look_shelf_step(false, cx) {
+            return;
+        }
         if self.search_move(Step::Prev, w, cx) {
             return;
         }
@@ -4262,6 +4245,9 @@ impl Explorer {
             return;
         }
         self.cancel_typeahead();
+        if self.look_shelf_step(true, cx) {
+            return;
+        }
         if self.search_move(Step::Next, w, cx) {
             return;
         }
@@ -4599,6 +4585,9 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         self.cancel_typeahead();
+        // The list is what the click is for again: a shelf item's card gives way to it, and the
+        // render that follows previews the row (the Quick Look stays open on it).
+        self.look_shelf = None;
         let list_was_focused = self.list_focus.is_focused(window);
         let on_name = self.name_pressed.take() == Some(ix);
         let on_location = self.take_location_press(ix);

@@ -269,6 +269,16 @@ pub(crate) struct Preview {
     pub(crate) body: PreviewBody,
 }
 
+/// Quick Look on a shelf item rather than the list's cursor: the tab keeps the folder it shows,
+/// and ↑/↓ walk the shelf's previewable files (`paths`, in shelf order) from `ix`, which is the
+/// item on screen.
+pub(crate) struct ShelfLook {
+    /// The shelf's previewable files, in the shelf's own order.
+    pub(crate) paths: Vec<PathBuf>,
+    /// Where in `paths` the item on screen is.
+    pub(crate) ix: usize,
+}
+
 /// Content loaded in the background.
 pub(crate) enum PreviewData {
     Image {
@@ -1475,6 +1485,11 @@ impl Explorer {
     /// schedule a read.
     pub(super) fn sync_preview(&mut self, cx: &mut Context<Self>) {
         if !(self.quick_look || self.preview_shown() || self.hosts_shared_preview()) {
+            return;
+        }
+        // Quick Look on a shelf item: the card follows the shelf (↑/↓, `look_shelf_step`), not the
+        // list's cursor, and the folder shown stays as it is.
+        if self.look_shelf.is_some() {
             return;
         }
         // A rename from Quick Look's title: once the new name is listed, the cursor goes back to
@@ -3977,6 +3992,8 @@ impl Explorer {
         }
         if !self.quick_look {
             self.look_rename_pending = None;
+            // A shelf item's turn ends with the card: the list's item takes over again.
+            self.look_shelf = None;
         }
         // Playback starts and stops here, ahead of the fade: closing silences the audio at once and
         // the last frame stays for the ghost to fade with.
@@ -9032,8 +9049,7 @@ impl Explorer {
                     // Immersive modes have no footer, so the header carries the way to the
                     // neighbouring items there; the normal card keeps the footer's.
                     .when(self.look_mode.immersive(), |d| {
-                        let index = self.current_cursor();
-                        let total = self.list_len();
+                        let (index, total) = self.look_position();
                         let up = -std::f32::consts::FRAC_PI_2;
                         d.child(super::view::ghost_button_turned(
                             "ql-header-prev",
@@ -9078,8 +9094,8 @@ impl Explorer {
                         ))
                     })
                     // In the folder itself the item is already selected behind the card; in search
-                    // results, go to it.
-                    .when(self.search_mode, |d| {
+                    // results and on a shelf item, go to it.
+                    .when(self.search_mode || self.look_shelf.is_some(), |d| {
                         d.child(super::ghost_button(
                             "ql-reveal",
                             crate::assets::Icon::Folder,
@@ -9133,12 +9149,14 @@ impl Explorer {
             .renaming
             .as_ref()
             .filter(|r| r.look && *r.name == *preview.entry.name);
-        // Where the list could rename it too: not in search results, and only an item in the
-        // view (not one left over from another folder or the shelf). In theater the title part
-        // is the window's caption, so a press there drags the window rather than reaching us.
+        // Where the list could rename it too: not in search results, not a shelf item (the tab
+        // may show another folder with the same name), and only an item in the view. In theater
+        // the title part is the window's caption, so a press there drags the window rather than
+        // reaching us.
         let editable = renaming.is_none()
             && !theater
             && !self.search_mode
+            && self.look_shelf.is_none()
             && self
                 .view()
                 .is_some_and(|view| view.iter().any(|e| e.name == preview.entry.name));
@@ -9324,8 +9342,7 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let total = self.list_len();
-        let index = self.current_cursor();
+        let (index, total) = self.look_position();
         let pages = match &preview.body {
             PreviewBody::Pdf(view) => view.render.pages > 1,
             PreviewBody::Slides(view) => view.deck.slides.len() > 1,
@@ -9557,8 +9574,11 @@ impl Explorer {
     }
 
     /// Quick Look's previous / next buttons: the item before or after the cursor, as ↑ and ↓ do
-    /// in a list.
+    /// in a list. On a shelf item they walk the shelf instead (`look_shelf_step`).
     fn look_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.look_shelf_step(forward, cx) {
+            return;
+        }
         // Moving to another item leaves the box behind: the edit ends, uncommitted.
         self.end_look_rename(window, cx);
         self.cancel_typeahead();
@@ -9577,10 +9597,168 @@ impl Explorer {
         }
     }
 
+    /// The shelf's files that can be previewed, in the shelf's own order (folders and items that
+    /// are gone have nothing to show).
+    fn shelf_look_paths(cx: &gpui::App) -> Vec<PathBuf> {
+        crate::shelf::ShelfStore::global_ref(cx).map_or_default(|store| {
+            store
+                .shelf()
+                .items()
+                .iter()
+                .filter(|item| !item.missing && !item.is_dir)
+                .map(|item| item.path.clone())
+                .collect()
+        })
+    }
+
+    /// Opens Quick Look on a shelf item without going to its folder: the tab keeps the folder it
+    /// shows (a shelf item's double click). The item's details are read off the UI thread, since
+    /// its folder isn't listed here; the card follows the shelf with ↑/↓ from there.
+    pub(crate) fn look_shelf_item(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.text_has_unsaved() {
+            self.notice = Some(t!("preview.save_first").into_owned());
+            cx.notify();
+            return;
+        }
+        let mut paths = Self::shelf_look_paths(cx);
+        let key = crate::folder_views::folder_key(&path);
+        let ix = paths
+            .iter()
+            .position(|other| crate::folder_views::folder_key(other) == key);
+        let ix = match ix {
+            Some(ix) => ix,
+            // Not on the shelf any more (or a folder): just this item, so the card still opens.
+            None => {
+                paths = vec![path.clone()];
+                0
+            }
+        };
+        self.open_shelf_look(paths, ix, cx);
+    }
+
+    /// Shows `paths[ix]` as a shelf item: the shelf list Quick Look steps through and the item to
+    /// read. Replacing whatever the card showed before.
+    fn open_shelf_look(&mut self, paths: Vec<PathBuf>, ix: usize, cx: &mut Context<Self>) {
+        let Some(path) = paths.get(ix).cloned() else {
+            return;
+        };
+        self.end_shelf_look_rename(cx);
+        self.look_shelf = Some(ShelfLook { paths, ix });
+        self.look_shelf_gen += 1;
+        let generation = self.look_shelf_gen;
+        // The card opens on the item: the old one stays up (a step between items) until the new
+        // item's details land.
+        if !self.quick_look {
+            self.toggle_quick_look_now(cx);
+        }
+        let fs = Arc::clone(&self.services.fs);
+        let tx = self.events_tx.clone();
+        let stat_path = path.clone();
+        spawn_thread("shelf-look-stat", move || {
+            let entry = fs.stat(&stat_path).ok();
+            let _ = tx.send(AppEvent::ShelfLookEntry {
+                generation,
+                path: stat_path,
+                entry: entry.map(Box::new),
+            });
+        });
+        cx.notify();
+    }
+
+    /// A shelf item's details landed: the card reads it. Dropped when another item was asked for
+    /// meanwhile, or the card closed.
+    pub(super) fn handle_shelf_look_entry(
+        &mut self,
+        generation: u64,
+        path: PathBuf,
+        entry: Option<Entry>,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.look_shelf_gen || self.look_shelf.is_none() {
+            return;
+        }
+        let Some(entry) = entry else {
+            // Gone from its folder: nothing to show, and the shelf's next check marks it.
+            let fs = Arc::clone(&self.services.fs);
+            crate::shelf::ShelfStore::global(cx).update(cx, |s, cx| s.recheck(fs, cx));
+            self.notice = Some(t!("shelf.missing", path = path.display()).into_owned());
+            self.set_preview(None, cx);
+            self.close_quick_look(cx);
+            cx.notify();
+            return;
+        };
+        let target = self.pdf_target();
+        self.start_preview(path, entry, target, cx);
+    }
+
+    /// ↑/↓ and the card's previous / next buttons on a shelf item: the shelf's next file, the
+    /// folder shown staying as it is. `false` when the card isn't on a shelf item (the list's
+    /// cursor moves instead), or at the shelf's ends.
+    pub(super) fn look_shelf_step(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let Some(look) = self.look_shelf.as_ref() else {
+            return false;
+        };
+        // The shelf may have changed since the card opened (items removed): step from where the
+        // item on screen is now.
+        let paths = Self::shelf_look_paths(cx);
+        let here = self
+            .preview
+            .as_ref()
+            .map(|preview| crate::folder_views::folder_key(&preview.path));
+        let current = here
+            .and_then(|key| {
+                paths
+                    .iter()
+                    .position(|path| crate::folder_views::folder_key(path) == key)
+            })
+            .or(Some(look.ix));
+        let Some(current) = current.filter(|ix| *ix < paths.len()) else {
+            return true;
+        };
+        let next = if forward {
+            current + 1
+        } else {
+            match current.checked_sub(1) {
+                Some(prev) => prev,
+                None => return true,
+            }
+        };
+        if next >= paths.len() {
+            return true;
+        }
+        self.end_shelf_look_rename(cx);
+        self.cancel_typeahead();
+        self.open_shelf_look(paths, next, cx);
+        true
+    }
+
+    /// A name being edited in the card's title belongs to the list; a shelf item's title has no
+    /// box to be in, so an edit left over from before the card moved to the shelf ends here.
+    fn end_shelf_look_rename(&mut self, cx: &mut Context<Self>) {
+        if self.renaming.as_ref().is_some_and(|r| r.look) {
+            self.renaming = None;
+            cx.notify();
+        }
+    }
+
+    /// The item the card is on and how many the card steps through: the shelf's, while it shows a
+    /// shelf item, else the list's cursor in the list.
+    fn look_position(&self) -> (Option<usize>, usize) {
+        match &self.look_shelf {
+            Some(look) => (Some(look.ix), look.paths.len()),
+            None => (self.current_cursor(), self.list_len()),
+        }
+    }
+
     /// Auto-next: opened the first playable video after the cursor in the listing. Text, folders,
     /// remote and cloud placeholders are skipped; `false` when there is nothing to open (the
     /// ended frame stays). A title edit in progress wins: auto-next never moves the item under it.
     fn advance_to_next_video(&mut self, cx: &mut Context<Self>) -> bool {
+        // Quick Look on a shelf item: the next video there is the shelf's next file, which the
+        // step itself only opens when it is one (`sync_video_session` decides whether it plays).
+        if self.look_shelf.is_some() {
+            return self.look_shelf_step(true, cx);
+        }
         if self.search_mode || self.renaming.as_ref().is_some_and(|r| r.look) {
             return false;
         }

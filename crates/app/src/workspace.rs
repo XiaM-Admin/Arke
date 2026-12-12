@@ -515,6 +515,9 @@ pub(crate) struct Workspace {
     pin_mark: Option<pindrop::Mark>,
     /// The shelf's items are shown in the sidebar.
     shelf_open: bool,
+    /// A shelf item's first click waiting to see whether a second one makes it a double click
+    /// (which previews the file instead of going to its folder).
+    shelf_click: Option<gpui::Task<()>>,
     /// The collapsed sidebar is open over the content (pointer resting on it, or the Shelf
     /// clicked in it).
     rail_peek: bool,
@@ -1161,6 +1164,7 @@ impl Workspace {
             pin_shown: None,
             pin_mark: None,
             shelf_open: false,
+            shelf_click: None,
             rail_peek: false,
             rail_hover: 0,
             peek_closing: false,
@@ -2323,6 +2327,8 @@ impl Workspace {
 
     pub(crate) fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix < self.tabs.len() {
+            // Switching tabs drops a shelf item's pending reveal (it would navigate the wrong tab).
+            self.cancel_shelf_click();
             self.active = ix;
             self.focus_active(window, cx);
             cx.notify();
@@ -2336,15 +2342,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.tabs.get_mut(tab_ix) else {
+        if self
+            .tabs
+            .get(tab_ix)
+            .is_none_or(|tab| pane_ix >= tab.panes.len())
+        {
             return;
-        };
-        if pane_ix < tab.panes.len() {
-            tab.active_pane = pane_ix;
-            self.active = tab_ix;
-            self.focus_active(window, cx);
-            cx.notify();
         }
+        self.cancel_shelf_click();
+        self.tabs[tab_ix].active_pane = pane_ix;
+        self.active = tab_ix;
+        self.focus_active(window, cx);
+        cx.notify();
     }
 
     /// Focuses what the active tab shows: its page (Home, Settings, the Recycle Bin) when one
@@ -2681,6 +2690,8 @@ impl Workspace {
     }
 
     fn navigate_active(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // A shelf item's pending reveal must not land after this navigation.
+        self.cancel_shelf_click();
         // A pinned tab keeps what it shows, a page over it included: another folder opens beside it.
         if self.active_pinned_elsewhere(&path, cx) {
             let at = self.active + 1;

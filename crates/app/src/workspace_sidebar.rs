@@ -143,6 +143,8 @@ pub(super) enum SidebarAction {
     ShelfRemove(PathBuf),
     /// Go to a shelf item's folder and select it.
     ShelfReveal(PathBuf),
+    /// Preview a shelf item's file in this tab, keeping the folder it shows.
+    ShelfPreview(PathBuf),
     /// Enter the shelf's password to show its items again.
     ShelfUnlock,
     /// Seal the shelf again until the password is entered (it stays saved).
@@ -208,6 +210,7 @@ const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
         A::RevealFile(_) | A::ShelfReveal(_) | A::HistoryJump { .. } | A::TimelineStep { .. } => {
             Icon::Folder
         }
+        A::ShelfPreview(_) => Icon::Preview,
         A::EjectDrive(_) => Icon::ArrowUp,
         A::FormatDrive(_) => Icon::Drive,
         A::DiskCleanup(_) => Icon::Trash,
@@ -293,6 +296,7 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         | A::OpenRecycleInNewTab
         | A::OpenFile(_)
         | A::RevealFile(_)
+        | A::ShelfPreview(_)
         | A::ShelfReveal(_) => 0,
         A::TogglePin(_)
         | A::SetRecyclePinned(_)
@@ -3904,6 +3908,7 @@ impl Workspace {
             | SidebarAction::ShelfClear
             | SidebarAction::ShelfRemove(_)
             | SidebarAction::ShelfReveal(_)
+            | SidebarAction::ShelfPreview(_)
             | SidebarAction::ShelfUnlock
             | SidebarAction::ShelfLock
             | SidebarAction::ShelfSetPassword

@@ -442,39 +442,48 @@ fn shelf_collects_items_and_copies_or_moves_them(cx: &mut TestAppContext) {
     }
 }
 
-/// One click on a shelf item goes to its folder with it selected; the second click of a double
-/// click opens Quick Look on the file in the same go. Folders only reveal.
-#[gpui::test]
-fn a_shelf_item_double_click_opens_quick_look(cx: &mut TestAppContext) {
-    /// One press and release on a shelf item; `click_count` is what a repeated click reports
-    /// (2 for the second click of a double click).
-    fn click_item(cx: &mut VisualTestContext, selector: &'static str, click_count: usize) {
-        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
-        let at = cx
-            .debug_bounds(selector)
-            .expect("the item is drawn")
-            .center();
-        cx.simulate_event(MouseDownEvent {
-            button: MouseButton::Left,
-            position: at,
-            modifiers: Modifiers::none(),
-            click_count,
-            first_mouse: false,
-        });
-        cx.simulate_event(MouseUpEvent {
-            button: MouseButton::Left,
-            position: at,
-            modifiers: Modifiers::none(),
-            click_count,
-        });
+/// One press and release on a shelf item; `click_count` is what a repeated click reports
+/// (2 for the second click of a double click).
+fn click_shelf_item(cx: &mut VisualTestContext, selector: &'static str, click_count: usize) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    let at = cx
+        .debug_bounds(selector)
+        .expect("the item is drawn")
+        .center();
+    cx.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::none(),
+        click_count,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::none(),
+        click_count,
+    });
+    cx.run_until_parked();
+}
+
+fn refresh_shelf(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
         cx.run_until_parked();
     }
-    fn refresh(cx: &mut VisualTestContext) {
-        for _ in 0..3 {
-            cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
-        }
-    }
+}
+
+/// Lets the system double-click time pass, after which a pending shelf click reveals.
+fn past_shelf_click(cx: &mut VisualTestContext) {
+    cx.executor()
+        .advance_clock(crate::win::double_click_time() + Duration::from_millis(50));
+    cx.run_until_parked();
+}
+
+/// One click on a shelf file waits for the double-click time, then goes to its folder; a double
+/// click opens Quick Look without leaving the tab's folder. Folders reveal on the click.
+#[gpui::test]
+fn a_shelf_item_double_click_opens_quick_look(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\one", vec![file("a.txt", 5)]);
     fs.set_content(Path::new(r"C:\one\a.txt"), b"hello".to_vec());
@@ -496,10 +505,18 @@ fn a_shelf_item_double_click_opens_quick_look(cx: &mut TestAppContext) {
         });
     });
     ws.update(cx, Workspace::toggle_shelf_for_test);
-    refresh(cx);
+    refresh_shelf(cx);
 
-    // One click reveals: the item's folder shows with it selected, and no preview opens.
-    click_item(cx, "shelf-item-1", 1);
+    // One click alone does not navigate yet: a second click may still make it a double click.
+    click_shelf_item(cx, "shelf-item-1", 1);
+    assert!(
+        view.update(cx, |v, _| v.current_path() == Some(Path::new(r"C:\two"))),
+        "the tab stays until the double-click time passes"
+    );
+    assert!(!view.update(cx, |v, _| v.quick_look));
+
+    // After the wait, the click reveals: the item's folder shows with it selected.
+    past_shelf_click(cx);
     wait_until(cx, &view, "revealed", loaded(r"C:\one"));
     assert_eq!(view.update(cx, |v, _| selected_names(v)), ["a.txt"]);
     assert!(
@@ -507,10 +524,18 @@ fn a_shelf_item_double_click_opens_quick_look(cx: &mut TestAppContext) {
         "one click shows no preview"
     );
 
-    // The second click of a double click opens Quick Look on the file.
-    click_item(cx, "shelf-item-1", 1);
-    click_item(cx, "shelf-item-1", 2);
-    refresh(cx);
+    // Back to the other folder; a double click previews without leaving it.
+    view.update(cx, |v, cx| {
+        v.navigate(PathBuf::from(r"C:\two"), NavKind::New, cx);
+    });
+    wait_until(cx, &view, "two again", loaded(r"C:\two"));
+    click_shelf_item(cx, "shelf-item-1", 1);
+    click_shelf_item(cx, "shelf-item-1", 2);
+    refresh_shelf(cx);
+    assert!(
+        view.update(cx, |v, _| v.current_path() == Some(Path::new(r"C:\two"))),
+        "the double click keeps the tab's folder"
+    );
     assert!(
         view.update(cx, |v, _| v.quick_look),
         "the double click opens Quick Look"
@@ -520,20 +545,101 @@ fn a_shelf_item_double_click_opens_quick_look(cx: &mut TestAppContext) {
             .as_ref()
             .is_some_and(|p| p.entry.name.as_ref() == "a.txt")
     });
+    assert!(
+        view.update(cx, |v, _| v.look_shelf.is_some()),
+        "the card is on the shelf item"
+    );
 
     // Space closes it again.
     cx.simulate_keystrokes("space");
     assert!(!view.update(cx, |v, _| v.quick_look));
+    assert!(view.update(cx, |v, _| v.look_shelf.is_none()));
 
     // A folder's double click only reveals: there is nothing to preview.
-    click_item(cx, "shelf-item-0", 1);
-    click_item(cx, "shelf-item-0", 2);
+    click_shelf_item(cx, "shelf-item-0", 1);
+    click_shelf_item(cx, "shelf-item-0", 2);
     wait_until(cx, &view, "the folder selected", |v| {
         selected_names(v) == ["sub"]
     });
     assert!(
         !view.update(cx, |v, _| v.quick_look),
         "a folder has no preview"
+    );
+}
+
+/// Quick Look opened from the shelf steps through the shelf's files with ↑/↓, keeping the tab's
+/// folder; closing returns to the list.
+#[gpui::test]
+fn shelf_quick_look_steps_through_shelf_items(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\one", vec![file("a.txt", 5), file("c.txt", 3)]);
+    fs.set_content(Path::new(r"C:\one\a.txt"), b"hello".to_vec());
+    fs.set_content(Path::new(r"C:\one\c.txt"), b"bye".to_vec());
+    fs.insert_dir(r"C:\two", vec![file("b.txt", 1)]);
+    fs.set_content(Path::new(r"C:\two\b.txt"), b"mid".to_vec());
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::new(FakeShell::default()), r"C:\two");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\two"));
+    cx.update(|_, cx| {
+        ShelfStore::global(cx).update(cx, |s, cx| {
+            s.add(
+                [
+                    (PathBuf::from(r"C:\one\a.txt"), false),
+                    (PathBuf::from(r"C:\one\sub"), true),
+                    (PathBuf::from(r"C:\two\b.txt"), false),
+                    (PathBuf::from(r"C:\one\c.txt"), false),
+                ],
+                cx,
+            );
+        });
+    });
+    // The folder is not previewable, so the shelf's step list is a.txt, b.txt, c.txt.
+    ws.update(cx, Workspace::toggle_shelf_for_test);
+    refresh_shelf(cx);
+
+    click_shelf_item(cx, "shelf-item-0", 1);
+    click_shelf_item(cx, "shelf-item-0", 2);
+    wait_until(cx, &view, "preview of a.txt", |v| {
+        v.quick_look
+            && v.preview
+                .as_ref()
+                .is_some_and(|p| p.entry.name.as_ref() == "a.txt")
+    });
+    assert_eq!(
+        view.update(cx, |v, _| v.current_path().map(Path::to_path_buf)),
+        Some(PathBuf::from(r"C:\two"))
+    );
+
+    cx.simulate_keystrokes("down");
+    wait_until(cx, &view, "preview of b.txt", |v| {
+        v.preview
+            .as_ref()
+            .is_some_and(|p| p.entry.name.as_ref() == "b.txt")
+    });
+    assert_eq!(
+        view.update(cx, |v, _| v.current_path().map(Path::to_path_buf)),
+        Some(PathBuf::from(r"C:\two")),
+        "stepping keeps the tab's folder"
+    );
+
+    cx.simulate_keystrokes("down");
+    wait_until(cx, &view, "preview of c.txt", |v| {
+        v.preview
+            .as_ref()
+            .is_some_and(|p| p.entry.name.as_ref() == "c.txt")
+    });
+    cx.simulate_keystrokes("up");
+    wait_until(cx, &view, "back to b.txt", |v| {
+        v.preview
+            .as_ref()
+            .is_some_and(|p| p.entry.name.as_ref() == "b.txt")
+    });
+
+    cx.simulate_keystrokes("escape");
+    assert!(!view.update(cx, |v, _| v.quick_look));
+    assert!(
+        view.update(cx, |v, _| v.current_path() == Some(Path::new(r"C:\two"))),
+        "closing leaves the tab where it was"
     );
 }
 

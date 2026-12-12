@@ -9701,6 +9701,14 @@ shelf.remove:
   es: Quitar de la bandeja
   pt-BR: Remover da prateleira
   ja: シェルフから削除
+shelf.preview:
+  en: Preview
+  zh-TW: 預覽
+  zh-CN: 预览
+  de: Vorschau
+  es: Vista previa
+  pt-BR: Visualizar
+  ja: プレビュー
 shelf.show_in_folder:
   en: Show in folder
   zh-TW: 在資料夾中顯示
