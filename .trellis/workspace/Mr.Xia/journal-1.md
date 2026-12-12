@@ -988,3 +988,26 @@ Quick Look's video playback stopped rebuilding the window under a card that cove
 ### Status
 
 [OK] **Completed**
+
+
+## Session 35: 图片转 ICO 图标
+<!-- trellis-session: v=2 fp=2ffb89d432748701 -->
+
+**Date**: 2026-12-12
+**Task**: 图片转 ICO 图标
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+「格式转换」子菜单新增 ICO 目标：图片等比缩到 ≤256×256（不放大）后居中铺透明方形，用 image 的 IcoEncoder 写单帧 PNG 压缩 RGBA 图标；ICO 仅作目标，.ico 不作为转换源。工作区 image 依赖启用 ico 特性；新增 menu.convert_ico/access.convert_ico 7 语言文案并登记 convert_sub 访问键测试；未发布 changeset 三种语言补 ICO。core 新增 2 测试（透明方形、256 上限）、app 新增 1 端到端（PNG→ICO 读回），core 13/app 9 全绿；access_tests 16 与本地化守卫通过；全量 core 631/3、app 2025/11 与既有環境基线逐名一致；fmt 干净、本次文件 clippy 无告警。spec image-convert.md 增补 ICO 契约。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `88580d9` | feat(explorer): convert images to ICO icons from the context menu |
+
+### Status
+
+[OK] **Completed**
