@@ -965,3 +965,26 @@ Quick Look's video playback stopped rebuilding the window under a card that cove
 ### Status
 
 [OK] **Completed**
+
+
+## Session 34: 图片右键菜单格式转换
+<!-- trellis-session: v=2 fp=a1eb5eca96c3c061 -->
+
+**Date**: 2026-12-12
+**Task**: 图片右键菜单格式转换
+**Package**: arke-core
+**Branch**: `main`
+
+### Summary
+
+新增右键“格式转换”子菜单：单选或多选可解码图片（png/jpg/jpeg/jfif/gif/bmp/webp/tif/tiff）可导出为 PNG/JPEG/WebP/BMP/TIFF 新文件，原图保留、重名自动编号。新模块 arke-core::image_convert 用 decode_photo(u32::MAX) 全尺寸解码（内容嗅探、EXIF 转正），JPEG 质量 90 透明铺白、WebP 无损、BMP/TIFF RGBA；逐张内存编码后写 .partial + 改名，失败不留半成品。App 侧 MenuCommand::ConvertImage、ArchiveKind::ConvertImage、start_convert/handle_convert_done、op.convert_image，经归档队列后台执行并支持取消；批量跳过已是目标格式的源，多产物合并为一步撤销，单产物选中并进入改名。菜单纳入 Settings 右键菜单排序/隐藏（DEFAULT 与 MENU_PREFS 同步），7 语言文案与访问键。新增 core 11 + app 8 测试全绿；access_tests 16、menu_customize 5 及菜单/压缩/合并/远程等模块全绿；全量 core 629/3、app 2024/11，失败均为既有环境基线（DNS、中文 collation、进程内 DLL/全局态，单跑 11 项通过）。顺带把 tests_quick_look_text.rs 两处裸中文改为转义，修复 81146fc 起的 ui_text_comes_from_locales 守卫基线失败。沉淀 spec：arke-core/backend/image-convert.md。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `68a3ca4` | feat(explorer): convert images to another format from the context menu |
+
+### Status
+
+[OK] **Completed**

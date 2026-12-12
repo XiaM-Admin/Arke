@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 33
-- **Last Active**: 2026-12-11
+- **Total Sessions**: 34
+- **Last Active**: 2026-12-12
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~967 | Active |
+| `journal-1.md` | ~990 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 34 | 2026-12-12 | 图片右键菜单格式转换 | `68a3ca4` | `main` |
 | 33 | 2026-12-11 | Shelf idle auto-lock setting | `ea68aa9` | `main` |
 | 32 | 2026-12-11 | Shelf unlock click gesture setting | `b56550c` | `main` |
 | 31 | 2026-12-11 | 右键 Excel 压缩：ExcelCompressor 引擎移植 | `34bb24e` | `main` |
